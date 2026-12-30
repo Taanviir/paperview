@@ -1,0 +1,82 @@
+namespace font
+
+/// The character an Adobe glyph name stands for, or 0. Knows the Adobe Glyph List, Zapf Dingbats
+/// names, `uniXXXX`, `uXXXX` to `uXXXXXX`, `f_i` style ligatures that have a character of their
+/// own, and drops suffixes such as `.alt`.
+pub fn unicode_of_name(name: str) -> u32 {
+    let whole: [u8] = name
+    let n = whole.len()
+    for i in 1..whole.len() {
+        if whole[i] == '.' {
+            n = i
+            break
+        }
+    }
+    let b = whole[0..n]
+    if b.len() == 0 { return 0 }
+    if listed(b) is .Some(cp) { return cp }
+    if std.bytes.starts_with(b, b"uni") && b.len() >= 7 {
+        if hex_of(b[3..7]) is .Some(cp) { return cp }
+    }
+    if b[0] == 'u' && b.len() >= 5 && b.len() <= 7 {
+        if hex_of(b[1..]) is .Some(cp) && cp <= 0x10ffff { return cp }
+    }
+    if std.bytes.eq(b, b"f_f_i") { return 0xfb03 }
+    if std.bytes.eq(b, b"f_f_l") { return 0xfb04 }
+    if std.bytes.eq(b, b"f_f") { return 0xfb00 }
+    if std.bytes.eq(b, b"f_i") { return 0xfb01 }
+    if std.bytes.eq(b, b"f_l") { return 0xfb02 }
+    0
+}
+
+priv fn hex_of(b: [u8]) -> Option<u32> {
+    let v: u32 = 0
+    for c in b {
+        let digit: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        v = (v << 4) | digit.to_u32()
+    }
+    .Some(v)
+}
+
+priv fn listed(name: [u8]) -> Option<u32> {
+    let list: [u8] = GLYPH_LIST
+    let lo: u64 = 0
+    let hi: u64 = list.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let start = mid
+        while start > lo && list[start - 1] != '\n' { start -= 1 }
+        let end = std.bytes.find_byte(list, start, list.len(), '\n')
+        let semi = std.bytes.find_byte(list, start, end, ';')
+        match std.bytes.cmp(name, list[start..semi]) {
+            .Equal => {
+                if semi >= end { return .None }
+                return hex_of(list[semi + 1..end])
+            }
+            .Less => { hi = start }
+            .Greater => { lo = std.num.min<u64>(end + 1, hi) }
+        }
+    }
+    .None
+}
+
+priv fn mac_roman(b: u32) -> u32 {
+    if b < 128 { b } else { MAC_ROMAN_HIGH[(b - 128).to_u64() & 127].to_u32() }
+}
+
+test "names become characters" {
+    assert unicode_of_name("A") == 0x41
+    assert unicode_of_name("zukatakana") == 0x30ba
+    assert unicode_of_name("Aacute") == 0xc1
+    assert unicode_of_name("space") == 0x20
+    assert unicode_of_name("a1") == 0x2701
+    assert unicode_of_name("a.sc") == 0x61
+    assert unicode_of_name("uni0645.fina") == 0x645
+    assert unicode_of_name("u1F600") == 0x1f600
+    assert unicode_of_name("f_f_i") == 0xfb03
+    assert unicode_of_name("fi") == 0xfb01
+    assert unicode_of_name(".notdef") == 0
+    assert unicode_of_name("") == 0
+    assert unicode_of_name("g123") == 0
+    assert unicode_of_name("uniZZZZ") == 0
+}

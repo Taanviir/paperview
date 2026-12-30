@@ -1,0 +1,100 @@
+namespace voice
+
+priv fn row(v: Vec<f32>, dims: Vec<u64>) -> Tensor { Tensor { dims: dims.clone(), f: v.clone() } }
+
+test "tensors of different sizes go together" {
+    provide { std.tasks.PoolTasks } {
+        let pool = Pool {}
+        let a = row([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3])
+        assert combine("Add", a, row([10.0, 20.0, 30.0], [3]), mut pool)?.floats().to_vec() == [11.0, 22.0, 33.0, 14.0, 25.0, 36.0]
+        assert combine("Sub", a, row([1.0, 4.0], [2, 1]), mut pool)?.floats().to_vec() == [0.0, 1.0, 2.0, 0.0, 1.0, 2.0]
+        assert combine("Greater", row([3.0], []), a, mut pool)?.floats().to_vec() == [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        assert (try combine("Add", a, row([1.0, 2.0], [2]), mut pool)).is_err()
+    }
+}
+
+test "threads share out large tensors without a seam" {
+    provide { std.tasks.PoolTasks } {
+        let pool = Pool {}
+        let n: u64 = 300_007
+        let a = Tensor { dims: [n], f: [(i % 1000).to_f32() for i in 0..n] }
+        let sum = combine("Add", a, a, mut pool)?
+        let odd = function("Floor", combine("Mul", a, row([0.5], [1]), mut pool)?, mut pool)?
+        let same = true
+        for i in 0..n { same = same && sum.f[i] == (i % 1000 * 2).to_f32() && odd.f[i] == (i % 1000 / 2).to_f32() }
+        assert same
+        let wide = Tensor { dims: [n / 7, 7], f: [(i % 100).to_f32() for i in 0..n / 7 * 7] }
+        let shifted = combine("Add", wide, row([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [7]), mut pool)?
+        let square: Vec<f32> = Vec.filled(49, 0.0)
+        for i in 0u64..7 { square[i * 8] = 2.0 }
+        let twice = matmul(wide, row(square, [7, 7]), .None, mut pool)?
+        for i in 0..n / 7 * 7 { same = same && shifted.f[i] == (i % 100 + i % 7).to_f32() && twice.f[i] == (i % 100 * 2).to_f32() }
+        assert same
+    }
+}
+
+test "a filter is run along each channel" {
+    provide { std.tasks.PoolTasks } {
+        let pool = Pool {}
+        let x = row([1.0, 2.0, 3.0, 4.0, 10.0, 20.0, 30.0, 40.0], [1, 2, 4])
+        let out = convolve(x, row([1.0, 1.0, 1.0, 0.0, 1.0, 0.0], [2, 1, 3]), .Some(row([0.5, 0.0], [2])), 2, [1, 1], mut pool)?
+        assert out.floats().to_vec() == [3.5, 6.5, 9.5, 7.5, 10.0, 20.0, 30.0, 40.0]
+        let mix = convolve(x, row([1.0, 0.1], [1, 2, 1]), .None, 1, [0, 0], mut pool)?
+        assert mix.dims == [1, 1, 4] && mix.f[0] == 2.0 && mix.f[3] == 8.0
+    }
+}
+
+test "sums, means and normal rows" {
+    let pool = Pool {}
+    let a = row([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3])
+    assert reduce("ReduceSum", a, [0], false, mut pool)?.floats().to_vec() == [5.0, 7.0, 9.0]
+    assert reduce("ReduceMax", a, [-1], true, mut pool)?.dims == [2, 1]
+    let even = normalize(row([1.0, 3.0, 5.0, 5.0], [2, 2]), row([1.0, 1.0], [2]), .None, 0.0, mut pool)?
+    assert even.f[0] == -1.0 && even.f[1] == 1.0
+}
+
+/// A network with one step, y = x + w, written out by hand.
+priv fn small_network() -> Vec<u8> {
+    let node = proto.Writer.new()
+    node.string(1, "x")
+    node.string(1, "w")
+    node.string(2, "y")
+    node.string(4, "Add")
+    let w = proto.Writer.new()
+    w.packed_int64(1, [2])
+    w.int64(2, 1)
+    w.string(8, "w")
+    w.bytes(9, [0, 0, 128, 63, 0, 0, 0, 64])
+    let x = proto.Writer.new()
+    x.string(1, "x")
+    let y = proto.Writer.new()
+    y.string(1, "y")
+    let graph = proto.Writer.new()
+    graph.message(1, node.finish())
+    graph.message(5, w.finish())
+    graph.message(11, x.finish())
+    graph.message(12, y.finish())
+    let model = proto.Writer.new()
+    model.message(7, graph.finish())
+    model.finish()
+}
+
+test "a network is read and run, and a damaged one refused" {
+    provide { std.tasks.PoolTasks } {
+        let file = small_network()
+        let e = Engine.new(Net.read(file, [])?)?
+        for _ in 0u64..2 { assert e.run([row([1.0, 1.0], [2])])?[0].floats().to_vec() == [2.0, 3.0] }
+        assert (try e.run([row([1.0, 1.0, 1.0], [3])])).is_err() && (try e.run([])).is_err()
+        for n in 0..file.len() {
+            let bad = file.clone()
+            for x in [0u8, 1, 0x7f, 0xff] {
+                bad[n] = x
+                let _ = try {
+                    let broken = Engine.new(Net.read(bad, [])?)?
+                    broken.run([row([1.0, 1.0], [2])])?
+                }
+            }
+            assert (try Net.read(file[0..n], [])).is_err()
+        }
+    }
+}

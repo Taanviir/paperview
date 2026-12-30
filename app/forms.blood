@@ -1,0 +1,243 @@
+/// Filling in a PDF's own form, right on its pages. The fields stay fields in the copy that's saved.
+namespace paperview
+
+/// The field being typed in, whose words are a stamp until they're done.
+pub struct Filling { pub field: u64, pub box: u64, pub id: u64 }
+
+/// What a field holds now.
+pub fn field_value(s: State, i: u64) -> Vec<str> {
+    for x in s.pdf.fills { if x.field == i { return x.value.clone() } }
+    match s.form { .Some(f) => if i < f.fields.len() { f.fields[i].value.clone() } else { [] }, .None => [] }
+}
+
+/// The field to fill in at a point of page `i`, and which of its boxes that is.
+pub fn field_at(s: State, i: u64, x: f64, y: f64) -> Option<(u64, u64)> {
+    let .Some(f) = s.form else { return .None }
+    if !f.allowed { return .None }
+    for n in 0..f.fields.len() {
+        let d = f.fields[n]
+        if d.read_only || d.kind == .Button || d.kind == .Signature { continue }
+        for b in 0..d.boxes.len() {
+            let a = d.boxes[b].area
+            if d.boxes[b].page == i && x >= a.x && x <= a.x + a.w && y >= a.y && y <= a.y + a.h { return .Some((n, b)) }
+        }
+    }
+    .None
+}
+
+fn set_field(mut s: State, i: u64, move value: Vec<str>) {
+    if field_value(s, i) == value { return }
+    about_to(mut s, "")
+    let was: Vec<str> = match s.form { .Some(f) => f.fields[i].value.clone(), .None => [] }
+    s.pdf.fills.retain({ x => x.field != i })
+    if value != was { s.pdf.fills.push(Filled { field: i, value: move value }) }
+    s.changed = s.stamps.len() + s.pdf.fills.len() > 0
+}
+
+/// A click on a field: ticks it, opens its list, or starts typing in it.
+pub fn press_field(mut s: State, n: u64, b: u64, x: f64, y: f64) {
+    let_go(mut s)
+    s.selected = .None
+    let .Some(f) = s.form else { return }
+    let d = f.fields[n]
+    if d.kind != .Text { s.on_field = .Some((n, b)) }
+    match d.kind {
+        .Tick => { let on = d.boxes[b].on.clone(); let value: Vec<str> = []; if !field_value(s, n).contains(on) { value.push(on) }; set_field(mut s, n, move value) }
+        .Radio => { let on = d.boxes[b].on.clone(); set_field(mut s, n, [on]) }
+        .Pick | .List => s.pick = .Some((n, b))
+        .Text => type_field(mut s, n, b, .Some((x, y)))
+        _ => {}
+    }
+}
+
+fn type_field(mut s: State, n: u64, b: u64, at: Option<(f64, f64)>) {
+    let .Some(f) = s.form else { return }
+    let d = f.fields[n]
+    let a = d.boxes[b].area
+    let page = d.boxes[b].page
+    let most = std.f64.clamp((a.h - 2.0) / 1.35, 4.0, 300.0)
+    let size = if d.multi_line { if d.size > 0.0 { d.size } else { 12.0 } } else if d.size > 0.0 { std.f64.min(d.size, most) } else { most }
+    let look = Wording { size: size, rgb: 0x111111, width: if d.multi_line { a.w - 4.0 } else { 0.0 }, side: match d.align { .Center => .Center, .Right => .Right, _ => .Start } }
+    let text = std.text.join(field_value(s, n), "\n")
+    let top = if d.multi_line { a.y + 2.0 } else { a.y + (a.h - size * 1.3) / 2.0 }
+    let id = next_id(mut s)
+    let had = s.changed
+    s.stamps.push(Stamp { kind: .Text { text: text.clone(), look: look.clone() }, page: page, x: a.x + 2.0, y: top, w: 8.0, h: size * 1.3, id: id })
+    let k = s.stamps.len() - 1
+    type_on(mut s, k, at, .None)
+    s.filling = .Some(Filling { field: n, box: b, id: id })
+    if is_secret(s) { s.stamps[k].kind = .Text { text: dotted(text), look: look } }
+    s.changed = had
+}
+
+/// The size for words `w` wide in a field that lets them be as large as fits, as they'll be once it's filled in.
+fn fitting_size(s: State, now: f64, w: f64) -> Option<f64> {
+    let .Some(x) = s.filling else { return .None }
+    let .Some(f) = s.form else { return .None }
+    let d = f.fields[x.field]
+    if d.size > 0.0 || d.multi_line { return .None }
+    let a = d.boxes[x.box].area
+    .Some(std.f64.clamp(std.f64.min((a.h - 2.0) / 1.35, (a.w - 4.0) * now / std.f64.max(w, 1.0)), 4.0, 300.0))
+}
+
+/// Puts what was typed into the field. True when a field was being typed in.
+pub fn end_field(mut s: State) -> bool {
+    let .Some(x) = std.mem.take(mut s.filling) else { return false }
+    let text = ""
+    if s.pdf.typing is .Some(t) { text = t.e.text() }
+    s.pdf.typing = .None
+    if stamp_with(s, x.id) is .Some(k) { drop_quietly(mut s, k) }
+    s.changed = s.stamps.len() + s.pdf.fills.len() > 0
+    set_field(mut s, x.field, if text == "" { [] } else { [text] })
+    true
+}
+
+/// Whether a password is being typed. The page then only gets dots, and the editor holds what it is.
+pub fn is_secret(s: State) -> bool {
+    let .Some(x) = s.filling else { return false }
+    match s.form { .Some(f) => f.fields[x.field].secret, .None => false }
+}
+
+/// Whether Enter ends the typing instead of starting a line.
+pub fn is_one_line(s: State) -> bool {
+    let .Some(x) = s.filling else { return false }
+    match s.form { .Some(f) => !f.fields[x.field].multi_line, .None => false }
+}
+
+/// The boxes the keyboard goes through, in the order of the pages. Radio buttons are one stop, as the arrows go through those.
+priv fn stops(s: State) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let .Some(f) = s.form else { return out }
+    for i in 0..s.leaves.len() {
+        for n in 0..f.fields.len() {
+            let d = f.fields[n]
+            if d.read_only || d.kind == .Button || d.kind == .Signature { continue }
+            for b in 0..d.boxes.len() {
+                if d.boxes[b].page != i { continue }
+                if d.kind == .Radio && b != ticked(s, n) { continue }
+                out.push((n, b))
+            }
+        }
+    }
+    out
+}
+
+/// The radio button that's on, or the first.
+priv fn ticked(s: State, n: u64) -> u64 {
+    let .Some(f) = s.form else { return 0 }
+    let now = field_value(s, n)
+    for b in 0..f.fields[n].boxes.len() { if now.contains(f.fields[n].boxes[b].on) { return b } }
+    0
+}
+
+/// Goes on to the next field, or the one before.
+pub fn step_field(mut s: State, back: bool) {
+    let now: Option<(u64, u64)> = match s.filling { .Some(x) => .Some((x.field, x.box)), .None => s.on_field }
+    let .Some((n, b)) = now else { return }
+    let all = stops(s)
+    let exact = all.find_index({ x => x.0 == n && x.1 == b })
+    let .Some(at) = (if exact.is_some() { exact } else { all.find_index({ x => x.0 == n }) }) else { return }
+    go_field(mut s, all[if back { (at + all.len() - 1) % all.len() } else { (at + 1) % all.len() }])
+}
+
+priv fn go_field(mut s: State, to: (u64, u64)) {
+    let_go(mut s)
+    let .Some(f) = s.form else { return }
+    let d = f.fields[to.0]
+    let page = d.boxes[to.1].page
+    let y = d.boxes[to.1].area.y
+    if d.kind == .Text {
+        type_field(mut s, to.0, to.1, .None)
+        type_act(mut s, .All)
+    } else { s.on_field = .Some(to) }
+    see_place(mut s, page, y)
+}
+
+/// The arrows on radio buttons pick the next one. On a list they open it.
+fn next_of_field(mut s: State, back: bool) {
+    let .Some((n, b)) = s.on_field else { return }
+    let .Some(f) = s.form else { return }
+    let many = f.fields[n].boxes.len()
+    if f.fields[n].kind != .Radio { pdf_act(mut s, .PressField); return }
+    press_field(mut s, n, if back { (b + many - 1) % many } else { (b + 1) % many }, 0.0, 0.0)
+}
+
+/// What of `text` still goes in a field that takes only so many letters.
+fn room_for(s: State, e: Editor, text: str) -> str {
+    let .Some(x) = s.filling else { return text.clone() }
+    let .Some(f) = s.form else { return text.clone() }
+    let most = f.fields[x.field].most
+    let flat = if f.fields[x.field].multi_line { text.clone() } else { text.replace("\r", "").replace("\n", " ") }
+    if most == 0 { return flat }
+    let had = letters_in(e.text()) - letters_in(e.selected())
+    flat[0..byte_of(flat, std.num.min(most - std.num.min(had, most), letters_in(flat)))].clone()
+}
+
+/// Scrolls so that a place on a page can be seen.
+priv fn see_place(mut s: State, page: u64, y: f64) {
+    if page >= s.leaves.len() { return }
+    let at = top_of(s, page) + y.to_f32() * shown_zoom(s) * 4.0 / 3.0
+    if at > s.scroll + 20.0 && at < s.scroll + viewer_h(s) - 60.0 { return }
+    s.scroll = at - viewer_h(s) / 3.0
+    settle(mut s)
+}
+
+/// The list a field is picked from, under its box.
+pub fn open_choices(mut s: State) {
+    let .Some((n, b)) = std.mem.take(mut s.pick) else { return }
+    let .Some(f) = s.form else { return }
+    let d = f.fields[n]
+    let now = field_value(s, n)
+    let m: Vec<Entry> = []
+    if !d.needed && !d.several && now.len() > 0 { m.push(entry("", "Nothing", "", .FormPick { field: n, choice: .None })) }
+    for i in 0..std.num.min(d.choices.len(), 40) { m.push(entry(if now.contains(d.choices[i].value) { "tick" } else { "" }, cut(d.choices[i].shown, 60), "", .FormPick { field: n, choice: .Some(i) })) }
+    let unit = shown_zoom(s) * 4.0 / 3.0
+    let a = d.boxes[b].area
+    let page = d.boxes[b].page
+    let x = side_room(s) + page_left(s, page) + a.x.to_f32() * unit
+    let y = s.win_h - viewer_h(s) + top_of(s, page) - s.scroll + (a.y + a.h).to_f32() * unit
+    show_menu(mut s, move m, x, y)
+}
+
+pub fn pick_choice(mut s: State, n: u64, choice: Option<u64>) {
+    let .Some(f) = s.form else { return }
+    let d = f.fields[n]
+    let several = d.several
+    let .Some(i) = choice else { set_field(mut s, n, []); return }
+    if i >= d.choices.len() { return }
+    let one = d.choices[i].value.clone()
+    if !several { set_field(mut s, n, [one]); return }
+    let now = field_value(s, n)
+    if now.contains(one) { now.retain({ v => v != one }) } else { now.push(one) }
+    set_field(mut s, n, move now)
+}
+
+/// Tints the fields that can be filled in, and frames the one the keyboard is on.
+pub fn fields_view(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
+    let .Some(f) = s.form else { return }
+    if !f.allowed || presenting(s) || s.passive { return }
+    let on: Option<(u64, u64)> = match s.filling { .Some(x) => .Some((x.field, x.box)), .None => s.on_field }
+    let n: u64 = 0
+    for k in 0..f.fields.len() {
+        let d = f.fields[k]
+        if d.read_only || d.kind == .Button || d.kind == .Signature { continue }
+        for q in 0..d.boxes.len() {
+            let b = d.boxes[q]
+            if b.page != i { continue }
+            let here = on == .Some((k, q))
+            let at = Mark { x: b.area.x, y: b.area.y, w: b.area.w, h: b.area.h }
+            if here { framed(mut v, "ffon", 0, at, unit, 2.0, ui.Color.from_rgb(0x2b5fd9, 1.0), if d.kind == .Radio { 99.0 } else { 0.0 }) } else { mark(mut v, "ff", n, at, unit, ui.Color.from_rgb(0x2b5fd9, 0.12)) }
+            if d.needed && !here { mark(mut v, "fn", n, Mark { y: b.area.y + b.area.h - 1.5, h: 1.5, ..at }, unit, ui.Color.from_rgb(0xc4314b, 1.0)) }
+            n += 1
+        }
+        if n > 2000 { break }
+    }
+}
+
+/// The keys while the keyboard is on a field to tick or pick from.
+fn field_keys(mut v: ui.View<Msg>) {
+    v.key(.Tab, ui.Mods {}, .Pdf { act: .ToField { back: false } })
+    v.key(.Tab, ui.Mods { shift: true }, .Pdf { act: .ToField { back: true } })
+    v.key(.Space, ui.Mods {}, .Pdf { act: .PressField })
+    for (key, back) in [(ui.KeyIn.Down, false), (ui.KeyIn.Right, false), (ui.KeyIn.Up, true), (ui.KeyIn.Left, true)] { v.key(key, ui.Mods {}, .Pdf { act: .NextOfField { back: back } }) }
+}

@@ -1,0 +1,87 @@
+namespace paperview
+
+priv fn page_file(path: str, pages: u64) -> State {
+    let s = State { win_w: 1400.0, win_h: 800.0, sidebar: false, path: path.clone() }
+    for _ in 0..pages { s.leaves.push(Leaf { w: 600.0, h: 800.0 }); s.doc.pages.push(page.Page { w: 450.0, h: 600.0 }) }
+    s
+}
+
+priv fn two_files() -> State {
+    let s = page_file("/d/a.pdf", 4)
+    let o = page_file("/d/b.pdf", 6)
+    o.aside = true
+    s.beside.push(move o)
+    s.pair = true
+    fit_aside(mut s)
+    s
+}
+
+test "a second file has half the window, and scrolls and zooms by itself" {
+    let s = two_files()
+    assert viewer_w(s) == 700.0 && s.beside[0].win_w == 699.0 && viewer_h(s) == viewer_h(s.beside[0])
+    send(mut s, .Aside { act: std.Box.new(Msg.Scroll { dy: 300.0 }) })
+    assert s.beside[0].scroll == 300.0 && s.scroll == 0.0
+    send(mut s, .Aside { act: std.Box.new(Msg.ZoomIn) })
+    assert !s.beside[0].fit && s.fit
+    send(mut s, .Scroll { dy: 100.0 })
+    assert s.scroll == 100.0 && s.beside[0].scroll > 100.0
+}
+
+test "the second file is only for reading, and closes or swaps places" {
+    let s = two_files()
+    let t = tools_of(s.beside[0])
+    for p in t.start { assert !(p is .Both { .. }) }
+    send(mut s, .Aside { act: std.Box.new(Msg.AsideSwap) })
+    assert s.todo == [Todo.AsideSwap]
+    send(mut s, .Aside { act: std.Box.new(Msg.AsideShut) })
+    assert !s.pair && s.beside.is_empty() && viewer_w(s) == 1400.0
+}
+
+test "a file is picked to open beside, and comparing takes its place" {
+    let s = two_files()
+    s.tree.root = "/d"
+    send(mut s, .BesideAsk)
+    if std.mem.take(mut s.quick) is .Some(q) { q.files = ["/d/c.md"]; q.shown = [0]; s.quick = .Some(move q) }
+    quick_go(mut s, 0)
+    assert s.todo == [Todo.Aside { path: "/d/c.md" }]
+    send(mut s, .CompareWith)
+    assert s.pair && s.quick.is_some()
+}
+
+test "Ctrl+Enter in the search opens what's picked beside the file" {
+    let s = State { path: "/d/a.pdf", win_w: 1000.0, win_h: 700.0 }
+    s.quick = .Some(Quick { files: ["/d/b.txt"], shown: [0] })
+    send(mut s, .QuickBeside)
+    assert s.todo == [Todo.Aside { path: "/d/b.txt" }] && s.quick.is_none()
+}
+
+test "a video beside the open file has its own controls, and stops when it's closed" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/d/b.mp4", media.Clip { duration: 9.0 })
+        let h = media.Player.open("/d/b.mp4")?
+        let s = two_files()
+        s.beside[0].leaves.clear()
+        s.beside[0].doc = page.Doc {}
+        s.beside[0].playing = .Some(Playing { handle: h, now: media.State { has_video: true, duration: 9.0 }, cues: [] })
+        let keys: Vec<str> = [part_key(p) for p in dock_parts(s.beside[0])]
+        assert keys.contains("play") && !keys.contains("rate") && !keys.contains("full")
+        send(mut s, .Aside { act: std.Box.new(Msg.Player { ask: .PlayPause }) })
+        assert s.beside[0].todo == [Todo.Player { ask: .PlayPause }] && s.todo.is_empty()
+        send(mut s, .Aside { act: std.Box.new(Msg.AsideShut) })
+        assert s.todo.contains(Todo.AsideQuiet { player: h })
+    }
+}
+
+test "the keys go to the file that was clicked last" {
+    let s = two_files()
+    assert !aside_has_keys(s)
+    send(mut s, .Aside { act: std.Box.new(Msg.Point { x: 5.0, y: 5.0, clicks: 1 }) })
+    assert aside_has_keys(s)
+    send(mut s, .Aside { act: std.Box.new(Msg.Scroll { dy: 10.0 }) })
+    assert aside_has_keys(s)
+    send(mut s, .Point { x: 5.0, y: 5.0, clicks: 1 })
+    assert !aside_has_keys(s)
+    send(mut s, .Aside { act: std.Box.new(Msg.Point { x: 5.0, y: 5.0, clicks: 1 }) })
+    send(mut s, .Aside { act: std.Box.new(Msg.AsideShut) })
+    assert !aside_has_keys(s) && !s.pair
+}

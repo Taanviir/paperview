@@ -1,0 +1,91 @@
+namespace paperview
+
+test "text comes out of Word's XML a paragraph at a time" {
+    let x = b"<w:body><w:p><w:r><w:t>Rent &amp; </w:t></w:r><w:r><w:t xml:space=\"preserve\">fees</w:t></w:r></w:p><w:p><w:pPr/></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p></w:body>"
+    assert xml_lines(x) == ["Rent & fees", "Two"]
+}
+
+test "every file is searched, and each match says where it is" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/a.txt", "one\nThe LEASE starts\n")?
+        std.sys.write_text("/d/b.csv", "x,y\nlease,2\n")?
+        std.sys.Fs.write("/d/c.docx", tiny_word()?)?
+        std.sys.Fs.write("/d/junk.bin", [0, 1, 2, 'l', 'e', 'a', 's', 'e'])?
+        let d = Deep { query: "lease", files: ["/d/a.txt", "/d/b.csv", "/d/c.docx", "/d/junk.bin", "/d/gone.txt"] }
+        let w = DeepWork {}
+        while d.step(mut w) {}
+        assert d.hits.len() == 2
+        assert d.hits[0].place == "line 2" && d.hits[0].line == "The LEASE starts"
+        assert d.hits[1].place.ends_with("A2")
+        let e = Deep { query: "two", files: ["/d/c.docx"] }
+        while e.step(mut w) {}
+        assert e.hits.len() == 1 && e.hits[0].line == "Two"
+    }
+}
+
+test "a long line is cut around its match" {
+    let line = ""
+    for _ in 0..60u64 { line.push("مرحبا ") }
+    line.push("lease")
+    let at = line.len() - 5
+    let cut = around(line, at, 5)
+    assert cut.ends_with("lease") && cut.starts_with("…") && cut.len() < 60
+}
+
+test "an email's page is searched as it reads" {
+    assert html_lines("<html><head><style>p{color:red}</style></head><body><p>The <b>lease</b> starts&nbsp;soon</p><div>Tom &amp; Ann<br>x</div><script>no()</script></body>") == ["The lease starts soon", "Tom & Ann", "x"]
+    assert html_lines("<p>cut o") == ["cut o"] && html_lines("<p") == []
+}
+
+test "letters written as numbers in a document are read" {
+    assert xml_lines(b"<w:p><w:t>Caf&#233; &#x41;&amp;B</w:t></w:p>") == ["Café A&B"]
+    assert tag_text("<dc:title>Caf&#233;</dc:title>", "dc:title") == "Café"
+}
+
+test "small letters stay the size they were" {
+    for (given, want) in [("ABC", "abc"), ("İstanbul Office", "İstanbul office"), ("ÉCOLE Straße", "école straße")] { assert small(given) == want && small(given).len() == given.len() }
+}
+
+priv fn zipped(parts: [(str, str)]) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    for (name, said) in parts { z.put(name, std.bytes.of_str(said), .Stored)? }
+    z.to_bytes()
+}
+
+test "search finds what a document shows, also around its pages, and not what was deleted" {
+    let body = "<w:document><w:p><w:pPr><w:tabs><w:tab w:val=\"left\"/></w:tabs></w:pPr><w:r><w:t>Second</w:t><w:tab/><w:t>paragraph</w:t><w:br/><w:t>here</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del><w:r><w:instrText>PAGEREF</w:instrText></w:r><wp:posOffset>914400</wp:posOffset></w:p></w:document>"
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        std.sys.Fs.write("/a.docx", zipped([("word/header1.xml", "<x:hdr><x:p><x:r><x:t>On top</x:t></x:r></x:p></x:hdr>"), ("word/document.xml", body), ("word/endnotes.xml", "<w:p><w:t>At the end</w:t></w:p>"), ("word/styles.xml", "<w:p><w:t>top style</w:t></w:p>")])?)?
+        std.sys.Fs.write("/b.pptx", zipped([("ppt/notesSlides/notesSlide1.xml", "<a:p><a:t>Said on top</a:t></a:p>"), ("ppt/slides/slide10.xml", "<a:p><a:t>top ten</a:t></a:p>"), ("ppt/slides/slide2.xml", "<a:p><a:t>top two</a:t></a:p>")])?)?
+        for (query, want) in [("top", "On top|slide 1: top two|slide 2: top ten|notes: Said on top"), ("paragraph here", "Second paragraph here"), ("end", "At the end"), ("gone", ""), ("pageref", ""), ("914400", "")] {
+            let d = Deep { query: query.clone(), files: ["/a.docx", "/b.pptx"] }
+            let w = DeepWork {}
+            while d.step(mut w) {}
+            assert std.text.join([if h.place == "" { h.line.clone() } else { "${h.place}: ${h.line}" } for h in d.hits], "|") == want
+        }
+    }
+}
+
+
+test "past the most, what's first in the list stays" {
+    let d = Deep { query: "a" }
+    let late: Vec<(u64, DeepHit)> = []
+    for i in 0..2100 { late.push((5 + i, DeepHit { path: "late", line: "a", place: "" })) }
+    d.add(late)
+    d.add([(0, DeepHit { path: "first", line: "a", place: "" })])
+    assert d.hits.len() == 2000 && d.hits[0].path == "first" && d.from.len() == 2000
+}
+
+test "a phrase over a line's end in a PDF is found, the first time and from memory" {
+    for query in ["annual report", "recognition", "the com"] {
+        let d = Deep { query: query.clone() }
+        let found: u64 = 0
+        d.look_page("/a.pdf", ["The annual", "report of the", "company and its recog-", "nition"], "page 1", mut found)
+        assert d.hits.len() == 1 && d.hits[0].place == "page 1" && found == 1
+        let again = Deep { query: query.clone(), files: ["/a.pdf"] }
+        let w = DeepWork { known: .Some("1\tnothing\n2\tThe annual\n2\treport of the\n2\tcompany and its recog-\n2\tnition\n") }
+        provide { std.tasks.PoolTasks, std.sys.MemFs } { while again.step(mut w) {} }
+        assert again.hits.len() == 1 && again.hits[0].place == "page 2" && again.hits[0].line == d.hits[0].line
+    }
+}

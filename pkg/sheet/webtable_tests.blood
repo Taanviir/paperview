@@ -1,0 +1,102 @@
+namespace sheet
+
+priv fn told(b: Option<view Cell>) -> (str, Option<f64>) { match b { .Some(c) => (c.text.clone(), c.value), .None => ("", .None) } }
+
+test "a web page's table opens as a sheet, and its amounts add up" {
+    let page = """
+        <HTML><head><style>td{color:red}</style><script>if (a<b) "<table><td>no"</script></head><!-- <table><tr><td>no</td></tr></table> -->
+        <table border="1"><tr><th>Datum</th><th>Bedrag</th><th>Code</th></tr>
+        <tr><td>31/01/2024</td><td>1.234,50</td><td>007</td></tr>
+        <tr><td>2024-02-01<td align=right>&euro;&nbsp;2,25</td><td title="a > b">x&amp;y  <b>z</b><br>&#233;&eacute;</td></table></HTML>
+        """
+    let b = open(std.bytes.of_str(page), "xls")?
+    assert b.names() == ["Sheet1"] && b.is_plain()
+    let s = b.load(0)?
+    assert s.rows == 3 && s.cols == 3 && s.has_commas(1) && !s.cut
+    assert told(s.cell(1, 1)) == ("1.234,50", .Some(1234.5)) && told(s.cell(2, 1)) == ("€\u{a0}2,25", .Some(2.25))
+    assert told(s.cell(1, 2)) == ("007", .None) && text_at(s, 2, 2) == "x&y z\néé" && text_at(s, 1, 0) == "31/01/2024"
+}
+
+test "cells of a web page's table that span others keep their places" {
+    let s = table_of(std.bytes.of_str("<table><tr><td rowspan=2>a</td><td colspan=\"2\">b</td></tr><tr><td>c</td><td>d</td></tr><tr><td>e</td></tr></table>"), "xls")?
+    assert text_at(s, 1, 1) == "c" && text_at(s, 1, 2) == "d" && text_at(s, 2, 0) == "e"
+    assert s.merges == [Merge { row: 0, col: 0, rows: 2, cols: 1 }, Merge { row: 0, col: 1, rows: 1, cols: 2 }]
+}
+
+test "each table is a sheet, also one inside another" {
+    let b = open(std.bytes.of_str("<table><tr><td> </td><td><table><tr><td>in</td></tr></table></td></tr></table><table><tr><td>two</td></tr></table><table></table>"), "xls")?
+    assert b.names() == ["Sheet1", "Sheet2"] && text_at(b.load(0)?, 0, 0) == "in" && text_at(b.load(1)?, 0, 0) == "two"
+}
+
+test "what a cell's tag says it's worth goes before its text" {
+    let s = table_of(std.bytes.of_str("<table><tr><td x:num=\"1234.567\">1.235</td><td style='mso-number-format:\"\\@\"'>42</td><td data-t=\"n\" data-v=\"0.5\">half</td><td x:str>9</td><td x:num=45322>31/1/2024</td></tr></table>"), "xls")?
+    assert told(s.cell(0, 0)) == ("1.235", .Some(1234.567)) && told(s.cell(0, 1)) == ("42", .None) && told(s.cell(0, 2)) == ("half", .Some(0.5)) && told(s.cell(0, 3)) == ("9", .None)
+    assert s.style_at(0, 4) == AS_DATE
+}
+
+test "a web page's letters are read, whatever they're kept in" {
+    let utf16: Vec<u8> = [0xff, 0xfe]
+    for c in std.bytes.of_str("<table><tr><td>1,5</td></tr></table>") { utf16.push(c); utf16.push(0) }
+    assert text_at(table_of(utf16, "xls")?, 0, 0) == "1,5"
+    assert text_at(table_of(b"\xEF\xBB\xBF\n<table><tr><td>\xC3\xA9</td></tr></table>", "xls")?, 0, 0) == "é"
+    assert text_at(table_of(b"<meta charset=windows-1251><table><tr><td>\xCF\xF0</td></tr></table>", "xls")?, 0, 0) == "Пр"
+}
+
+test "damaged and hostile web pages end" {
+    for page in ["<table><tr><td>a", "<table><tr><td>a</table", "<table><td a=\"", "<table><tr><td>x<!--", "<table>${"<table>".repeat(3000)}<td>a", "<table>${"<tr><td rowspan=65534 colspan=1000>a".repeat(300)}", "<table><td>&#;&#x110000;&#xd800;&bogus;&"] {
+        let b: Option<Book> = try open(std.bytes.of_str(page), "xls")
+        if b is .Some(x) { for i in 0..std.num.min(x.names().len(), 3) { let _ = x.load(i)? } }
+    }
+}
+
+test "dates and times by their looks" {
+    let missed: Vec<str> = [x.clone() for x in ["2024-01-31", "2024/1/5", "31/01/2024", "1/31/24", "31.01.2024", "31-01-2024", "5 Jan 2024", "05-Jan-24", "January 5, 2024", "10:20", "10:20:30.5", "1:30 PM", "2024-01-31 10:20", "2024-01-31T10:20:30Z", "2024-01-31T10:20:30+04:00", "31/01/2024, 10:20"] if !is_dated(x)]
+    assert missed == []
+    let taken: Vec<str> = [x.clone() for x in ["", "3-4", "1/2", "1.2.3", "10.4.24", "2024", "555-1234", "13/13/2024", "2024-13-01", "10:75", "16:9", "May", "Room 5", "5 apples 2024", "2024-01-31 or so", "192.168.1.10", "1/2/3"] if is_dated(x)]
+    assert taken == []
+}
+
+priv const BOOKS: str = """
+    <?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+    <Styles><Style ss:ID="Default"><Font ss:FontName="Arial" ss:Size="10"/></Style><Style ss:ID="s1"><NumberFormat ss:Format="#,##0.00"/><Font ss:Bold="1" ss:Color="#FF0000"/><Interior ss:Color="#FFFF00" ss:Pattern="Solid"/><Alignment ss:Horizontal="Center" ss:WrapText="1"/><Borders><Border ss:Position="Top" ss:LineStyle="Continuous" ss:Weight="2"/></Borders></Style>
+    <Style ss:ID="s2"><NumberFormat ss:Format="Short Date"/></Style></Styles>
+    <Worksheet ss:Name="A &amp; B"><Table ss:DefaultColumnWidth="60"><Column ss:Index="2" ss:Width="90" ss:Span="1"/>
+    <Row ss:Height="20"><Cell ss:MergeAcross="1"><Data ss:Type="String">one&#10;two</Data><Comment><ss:Data ss:Type="String">note</ss:Data></Comment></Cell><Cell ss:StyleID="s1"><Data ss:Type="Number">1234.5</Data></Cell></Row>
+    <Row ss:Index="3"><Cell ss:StyleID="s2"><Data ss:Type="DateTime">2024-01-31T00:00:00.000</Data></Cell><Cell ss:Index="3" ss:Formula="=SUM(R[-2]C:R[-1]C)*R1C1+Two!RC[-2]&amp;&quot;RC&quot;"><Data ss:Type="Number">5</Data></Cell><Cell><Data ss:Type="Boolean">1</Data></Cell><Cell><Data ss:Type="Error">#N/A</Data></Cell></Row></Table>
+    <WorksheetOptions><FreezePanes/><SplitHorizontal>1</SplitHorizontal><DoNotDisplayGridlines/></WorksheetOptions></Worksheet>
+    <Worksheet ss:Name="Two"><Table/><WorksheetOptions><Visible>SheetHidden</Visible><SplitVertical>2</SplitVertical></WorksheetOptions></Worksheet></ss:Workbook>
+    """
+
+test "Excel 2003 XML" {
+    let b = open(std.bytes.of_str(BOOKS), "xls")?
+    assert b.names() == ["A & B", "Two"] && b.hides(1) && !b.hides(0) && !b.is_plain()
+    let s = b.load(0)?
+    assert s.rows == 3 && s.cols == 5 && s.frozen_rows == 1 && !s.grid && s.col_width == 60.0 && s.width_of(1) == 90.0 && s.width_of(2) == 90.0 && s.height_of(0) == .Some(20.0)
+    assert text_at(s, 0, 0) == "one\ntwo" && told(s.cell(0, 2)) == ("1,234.50", .Some(1234.5)) && text_at(s, 2, 0) == "1/31/2024" && text_at(s, 2, 3) == "TRUE" && text_at(s, 2, 4) == "#N/A"
+    assert b.is_date(s.style_at(2, 0)) && s.merges == [Merge { row: 0, col: 0, rows: 1, cols: 2 }]
+    assert s.formula(2, 2) == .Some("SUM(C1:C2)*$$A$$1+Two!A3&\"RC\"")
+    let look: view Style = b.styles[s.style_at(0, 2)]
+    assert look.bold && look.family == "Arial" && look.fill == .Some(rgb(0xFFFF00)) && look.color == .Some(rgb(0xFF0000)) && look.across is .Center && look.wrap && look.top.is_some()
+    assert b.load(1)?.rows == 0 && b.load(1)?.frozen_cols == 0
+}
+
+test "damaged Excel 2003 XML keeps what came before the damage" {
+    let whole = std.bytes.of_str(BOOKS)
+    let end = std.bytes.rfind(whole, b"<Data ss:Type=\"Boolean\">") ?? 0
+    let b = open(std.slice.to_vec(whole.view_of()[..end]), "xls")?
+    assert text_at(b.load(0)?, 2, 2) == "5"
+    for n in 0..60 { let x: Option<Book> = try open(std.slice.to_vec(whole.view_of()[..whole.len() * n / 60]), "xls"); if x is .Some(y) { for i in 0..y.names().len() { let _ = y.load(i)? } } }
+}
+
+test "a web page saved as CSV opens as its table, and a CSV that only starts like one doesn't" {
+    let page = "<!DOCTYPE html>\n<html><body><table><tr><td>a,b</td><td>2</td></tr></table></body></html>"
+    for ext in ["csv", ".TSV"] {
+        let b = open(std.bytes.of_str(page), ext)?
+        assert b.is_plain() && text_at(b.load(0)?, 0, 0) == "a,b" && text_at(b.load(0)?, 0, 1) == "2"
+    }
+    let wide: Vec<u8> = [0xff, 0xfe]
+    for c in std.bytes.of_str(page) { wide.push(c); wide.push(0) }
+    assert text_at(table_of(wide, "csv")?, 0, 0) == "a,b"
+    assert text_at(table_of(std.bytes.of_str("<b>,x\n<table>,y"), "csv")?, 0, 1) == "x"
+    assert text_at(table_of(std.bytes.of_str("<html>,x\n1,y"), "csv")?, 1, 1) == "y"
+}

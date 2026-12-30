@@ -1,0 +1,163 @@
+/// Text with separated columns: csv, tsv and what else saves itself that way.
+namespace sheet
+
+priv fn open_text(move raw: Vec<u8>, ext: str) -> Book {
+    let data = as_utf8(move raw)
+    // Some programs name the separator on a first line of its own.
+    let named: Option<u8> = .None
+    if word_at(data, 0, "sep=") && data.len() > 5 && (data[5] == '\n' || data[5] == '\r') {
+        named = .Some(data[4])
+        data.consume(if data[5] == '\r' && data.len() > 6 && data[6] == '\n' { 7 } else { 6 })
+    }
+    let delimiter: u8 = named ?? (if ext_is(ext, "tsv") { '\t' } else { guess_separator(data) })
+    if delimiter == '"' || delimiter == '\n' || delimiter == '\r' { delimiter = ',' }
+    let b = Book { source: .Text, data: move data, delimiter }
+    plain_styles(mut b)
+    b.tabs.push(Tab { name: "Sheet1" })
+    b
+}
+
+/// Cells of plain text that are dates, and those the file calls text however much they look like numbers.
+priv const AS_DATE: u32 = 1
+priv const AS_TEXT: u32 = 2
+
+priv fn plain_styles(mut b: Book) {
+    for code in ["General", "m/d/yyyy", "@"] {
+        b.styles.push(Style { format: b.formats.len().to_u32() })
+        b.formats.push(parse_format(code))
+    }
+}
+
+/// UTF-8 or UTF-16 by its mark or its look, and otherwise what its letters look like.
+priv fn as_utf8(move raw: Vec<u8>) -> Vec<u8> {
+    if std.bytes.starts_with(raw, b"\xEF\xBB\xBF") { raw.consume(3) }
+    else if std.bytes.starts_with(raw, b"\xFF\xFE") { return parts.from_utf16(raw.view_of()[2..], false) }
+    else if std.bytes.starts_with(raw, b"\xFE\xFF") { return parts.from_utf16(raw.view_of()[2..], true) }
+    else {
+        let head = std.num.min(raw.len(), 4096) / 2
+        let even: u64 = 0
+        let odd: u64 = 0
+        for i in 0..head {
+            if raw[i * 2] == 0 { even += 1 }
+            if raw[i * 2 + 1] == 0 { odd += 1 }
+        }
+        if head > 1 && odd * 2 > head && even * 8 < head { return parts.from_utf16(raw, false) }
+        if head > 1 && even * 2 > head && odd * 8 < head { return parts.from_utf16(raw, true) }
+    }
+    if std.bytes.is_valid_utf8(raw) { return raw }
+    std.bytes.of_str(letters.decode(raw))
+}
+
+priv const SEPARATORS: [u8; 4] = b",;\t|"
+
+/// The separator that splits the first lines most evenly.
+priv fn guess_separator(s: [u8]) -> u8 {
+    let best: u8 = ','
+    let most: u64 = 0
+    for k in 0..4 {
+        let sep = SEPARATORS[k]
+        let counts: Map<u64, u64> = Map.new()
+        let quoted = false
+        let here: u64 = 0
+        let lines: u64 = 0
+        let blank = true
+        let at: u64 = 0
+        let end = std.num.min(s.len(), 65_536)
+        while at <= end && lines < 50 {
+            let c: u8 = if at < end { s[at] } else { '\n' }
+            if c == '"' { quoted = !quoted }
+            if !quoted && c == sep { here += 1 }
+            if c == '\n' && (!quoted || at == end) {
+                if !blank {
+                    counts.insert(here, (counts.get_cloned(here) ?? 0) + 1)
+                    lines += 1
+                }
+                here = 0
+                blank = true
+            } else if c != '\r' { blank = false }
+            at += 1
+        }
+        let score: u64 = 0
+        for n in counts.keys_view() {
+            if n == 0 { continue }
+            let same = counts.get_cloned(n) ?? 0
+            // Agreement between lines first, then the number of columns.
+            if same > 0 { score = std.num.max(score, same * 1000 + n) }
+        }
+        if score > most || sep == ';' && score > 0 && score / 1000 == most / 1000 && commas_in_numbers(s) {
+            most = score
+            best = sep
+        }
+    }
+    best
+}
+
+/// Whether most of the first commas stand between digits, as in 1,5;2,5.
+priv fn commas_in_numbers(s: [u8]) -> bool {
+    let inside: u64 = 0
+    let all: u64 = 0
+    for i in 1..std.num.min(s.len(), 65_536) {
+        if s[i] != ',' { continue }
+        all += 1
+        if is_digit(s[i - 1]) && i + 1 < s.len() && is_digit(s[i + 1]) { inside += 1 }
+    }
+    inside * 2 > all
+}
+
+priv fn load_text(mut b: Book) -> Sheet {
+    let g = Grid { most_rows: b.most_rows }
+    let opts = csv.Options { delimiter: b.delimiter, track_lines: false }
+    let cur = csv.Cursor.new(0, 1)
+    let rec = csv.OwnedRecord.new()
+    let row: u32 = 0
+    let at: u64 = 0
+    while !g.full {
+        let .Ok(next) = try cur.next_record(b.data, opts, mut rec) else {
+            // A quote that never closes would swallow the rest, so from here on quotes are plain.
+            put_rest(b, mut g, row, at)
+            break
+        }
+        let .Some(got) = next else { break }
+        for i in 0..rec.len() {
+            let field = rec.field(i)
+            if field.len() > 0 {
+                put_cell(mut g, Cell { row, col: i.to_u32(), text: std.text.from_utf8_lossy(field), kind: .Text, style: 0 }, true)
+            }
+        }
+        at = got.next
+        row += 1
+    }
+    finish_plain(mut b, move g, b.delimiter == ';')
+}
+
+priv fn finish_plain(mut b: Book, move done: Grid, semicolons: bool) -> Sheet {
+    let g = done
+    read_dates(mut g)
+    let (commas, unclear) = read_numbers(mut g, semicolons)
+    let s = finish_grid(mut b, move g)
+    s.commas = move commas
+    s.unclear = move unclear
+    s
+}
+
+priv fn put_rest(b: Book, mut g: Grid, from_row: u32, from: u64) {
+    let s = b.data.view_of()
+    let row = from_row
+    let col: u32 = 0
+    let start = from
+    for at in from..s.len() + 1 {
+        if g.full { return }
+        let c: u8 = if at < s.len() { s[at] } else { '\n' }
+        if c != b.delimiter && c != '\n' { continue }
+        let field = std.bytes.trim_ascii(s[start..at])
+        if field.len() > 0 {
+            put_cell(mut g, Cell { row, col, text: std.text.from_utf8_lossy(field), kind: .Text, style: 0 }, true)
+        }
+        start = at + 1
+        col += 1
+        if c == '\n' {
+            row += 1
+            col = 0
+        }
+    }
+}

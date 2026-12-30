@@ -1,0 +1,38 @@
+/// Charts for other packages: Word's are the same parts as those on slides.
+namespace slides
+
+/// What a chart takes from the document it is in.
+pub struct Setting {
+    /// The part with the theme, among those handed over.
+    pub theme: str
+    /// dk1, lt1, dk2, lt2, accent1 to accent6, hlink, folHlink.
+    pub colors: Vec<svg.Rgba8>
+    /// Which of `colors` bg1, tx1, bg2 and tx2 are.
+    pub map: [u64; 4]
+}
+
+/// Draws the chart in the part `path`, `w` by `h` points large. `parts` has that part and those it leads
+/// to. The pictures it needs come along, and are numbered from `given`. None when it holds no chart.
+pub fn draw_figure(parts: Vec<(str, Vec<u8>)>, path: str, setting: Setting, w: f64, h: f64, given: u32, mut book: layout.Book) -> Option<(page.Page, Vec<page.Picture>)> needs { layout.FontFiles } {
+    let d = Deck { files: zip.Archive.new(), given }
+    for p in parts { let _ = try d.files.put(p.0, p.1, .Stored) }
+    let .Some(part) = load(mut d, path) else { return .None }
+    if read_chart(d, kid2(d, root(d, part), "chart", "plotArea")).series.len() == 0 { return .None }
+    let s = Scene { page: page.Page { w, h } }
+    if load(mut d, setting.theme) is .Some(t) { read_theme(d, t, mut s.theme) }
+    for i in 0..std.num.min<u64>(setting.colors.len(), 12) { s.theme.scheme[i] = color_of(setting.colors[i]) }
+    // The two count text and background the other way round.
+    for i in 0..4u64 { s.theme.map[i] = setting.map[i ^ 1].to_u8() }
+    put_chart_part(mut d, mut s, mut book, part, Placement { m: page.identity(), w, h, turn: 0.0 })
+    for x in mut s.page.spans { x.para = .None }
+    .Some((s.page, std.mem.take(mut d.made)))
+}
+
+/// Draws an EMF or WMF, `w` by `h` points large. Its pictures come along as those of a chart do. None when
+/// there is nothing in it to draw.
+pub fn draw_metafile(data: [u8], w: f64, h: f64, given: u32, mut book: layout.Book) -> Option<(page.Page, Vec<page.Picture>)> needs { layout.FontFiles } {
+    let d = Deck { files: zip.Archive.new(), given }
+    let p = play_bytes(mut d, "", data, Canvas { w, h }, mut book)
+    if p.ops.is_empty() { return .None }
+    .Some((page.Page { w, h, ops: std.mem.take(mut p.ops), spans: std.mem.take(mut p.spans) }, std.mem.take(mut d.made)))
+}

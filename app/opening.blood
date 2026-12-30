@@ -1,0 +1,261 @@
+/// Reading a file and drawing the first of it, away from the window so that never waits.
+namespace paperview
+
+/// How much of a text shows. One whose name doesn't say it's text could be a disk image, and
+/// Markdown is laid out all at once.
+pub const OTHER_LIMIT: u64 = 2097152
+priv const MARKDOWN_LIMIT: u64 = 5242880
+priv const TEXT_LIMIT: u64 = 104857600
+
+fn show_limit(path: str) -> u64 {
+    let ext = ext_of(path)
+    if ext == "md" || ext == "markdown" { MARKDOWN_LIMIT } else if kind_of(path) != .Other || holds_text(path) { TEXT_LIMIT } else { OTHER_LIMIT }
+}
+
+/// A picture with more pixels is only held whole while it's looked at closely.
+pub const ROOMY: u64 = 32000000
+/// Pixels in a picture that's kept whole.
+priv const SMALL_PICTURE: f32 = 6000000.0
+// Graphics cards take no picture larger.
+priv const MAX_ACROSS: f64 = 16384.0
+pub const MAX_FILE: u64 = 1073741824
+priv const MOST_MAIL: u64 = 268435456
+
+/// A page drawn before the window asked, at the size it's expected to ask for.
+pub struct Drawn { pub page: u64, pub sharp: f32, pub bits: paint.Bitmap }
+
+/// A file that's been read, for `give` to hand over.
+pub struct Opened {
+    pub path: str
+    pub s: State
+    pub desk: Desk
+    /// The picture as it's to be shown, which may be smaller than it is, and its own size.
+    pub picture: Option<image.Image> = .None
+    pub full_w: u32 = 0
+    pub moving: Option<Moving> = .None
+    pub full_h: u32 = 0
+    pub drawn: Vec<Drawn> = []
+    pub pack: Option<Pack> = .None
+    pub letter: Option<Letter> = .None
+    /// What it was laid out for, and the file as it was then. Only of one read ahead.
+    pub fits: str = ""
+    pub seen: str = ""
+}
+
+/// As much of the window's state as decides how a file is laid out and how large it shows.
+pub fn stand_in(s: State, path: str) -> State {
+    let o = State { path: path.clone(), dark: s.dark, scale: s.scale, win_w: s.win_w, win_h: s.win_h, sidebar: s.sidebar, alone: s.alone, side_wide: s.side_wide, right: if s.right == .Details { .Details } else { .None }, web_code: s.web_code, as_code: true, wrap_code: s.wrap_code, diff: diff_for(s, path) }
+    // The sidebar only counts when there's a folder in it, and opening a file brings one.
+    o.tree.root = if s.tree.root == "" { dir_name(path) } else { s.tree.root.clone() }
+    for p in s.spots { if p.path == path { o.spots.push(p.clone()) } }
+    o
+}
+
+/// Everything about the window that a file is laid out by.
+pub fn fit_of(s: State) -> str { "${s.win_w} ${s.win_h} ${s.scale} ${s.dark} ${s.sidebar} ${s.alone} ${s.side_wide} ${s.right == .Details} ${s.web_code} ${s.wrap_code} ${s.git.only} ${s.git.flip} ${s.git.rev}" }
+
+/// Everything that can be done to a file without the window. Trouble ends up in `note`.
+pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Opened needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs } {
+    let o = Opened { path: path.clone(), s: move s, desk: move desk }
+    if std.mem.take(mut o.s.diff) is .Some(d) {
+        if read_changes(mut o, d, path) { back_to_spot(mut o.s); first_page(mut o); return o }
+        if d.kind == .Deleted { o.s.note = "${base_name(path)} was deleted, and what it held can't be shown."; return o }
+    }
+    match kind_of(path) {
+        .Image => {
+            if read_fitting(path, o.desk.places, o.s, 0) is .Some(f) {
+                o.full_w = f.w
+                o.full_h = f.h
+                let head: Option<Vec<u8>> = if ext_of(path) == "gif" { .None } else { try photo_head(path) }
+                if ext_of(path) == "gif" || head is .Some(h) && may_move(h) {
+                    let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)
+                    if move bytes is .Some(b) { o.moving = moving_of(b.into_vec()) }
+                }
+                o.picture = .Some(image.Image { w: f.img.w, h: f.img.h, pixels: std.mem.take(mut f.img.pixels) })
+            } else { o.s.refuse(path, "no picture in it", "${base_name(path)} isn't a picture Paperview can read.") }
+            return o
+        }
+        .Media => return o
+        .Archive => {
+            try { o.pack = .Some(read_pack(path)?) } catch {
+                std.sys.IoError { kind, .. } => o.s.refuse(path, "$kind", "Couldn't read ${base_name(path)}.")
+                e => o.s.refuse(path, "$e", "${base_name(path)} is damaged, or isn't a zip.")
+            }
+            return o
+        }
+        .Mail => {
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MOST_MAIL)
+            let why = "over $MOST_MAIL bytes"
+            if move bytes is .Some(b) { match try read_letter(path, b.into_vec()) { .Ok(l) => o.letter = .Some(move l), .Err(e) => why = "$e" } }
+            if o.letter.is_none() { o.s.refuse(path, why, "${base_name(path)} isn't an email Paperview can read.") }
+            return o
+        }
+        .Web if !o.s.web_code => return o
+        .Other if is_packed(path) => { o.s.note = "Paperview doesn't open ${ext_of(path)} files."; return o }
+        .Text | .Web | .Other => {
+            let most = show_limit(path)
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, most)
+            if bytes.is_none() { bytes = try read_start(path, most); if bytes.is_some() { o.s.short = "Only the first ${most / 1048576} MB of this file is shown." } }
+            match bytes {
+                .Some(b) => {
+                    if looks_binary(b.view_of()) { o.s.note = "${base_name(path)} holds data, not text, so there's nothing to read here." }
+                    else { o.desk.open_text(mut o.s, b.view_of(), path) }
+                }
+                .None => o.s.refuse(path, "no text", "Paperview can't show ${base_name(path)}.")
+            }
+        }
+        .Word | .Slides | .Sheet | .Pdf => {
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
+            match move bytes {
+                .Some(b) => read_in(mut o.desk, mut o.s, b.into_vec(), path, password)
+                .None => o.s.refuse(path, "couldn't be read whole", "Couldn't read ${base_name(path)}.")
+            }
+        }
+    }
+    back_to_spot(mut o.s)
+    first_page(mut o)
+    o
+}
+
+/// Reads a picture for the window. One much larger than it shows is made the size it shows: the
+/// graphics card would shrink it roughly, and 24 megapixels take 96 MB.
+pub fn read_fitting(path: str, places: Places, s: State, turn: u64) -> Option<Fitting> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let side = turn % 2 == 1
+    let .Some(f) = picture_at(path, places, { w, h => if side { share_shown(s, h, w) } else { share_shown(s, w, h) } }) else { return .None }
+    if turn % 4 == 0 { return .Some(move f) }
+    .Some(Fitting { img: turn_picture(f.img, turn), w: if side { f.h } else { f.w }, h: if side { f.w } else { f.h } })
+}
+
+/// How much of its own size a picture is kept at.
+priv fn share_shown(s: State, w: u32, h: u32) -> f32 {
+    let o = State { win_w: s.win_w, win_h: s.win_h, scale: s.scale, sidebar: s.sidebar, side_wide: s.side_wide, right: if s.right == .Details { .Details } else { .None }, path: s.path.clone(), what: .Picture }
+    o.tree.root = s.tree.root.clone()
+    o.spots = s.spots.clone()
+    o.leaves.push(Leaf { w: w.to_f32(), h: h.to_f32() })
+    back_to_spot(mut o)
+    let z = shown_zoom(o) * o.scale
+    let roomy = w.to_u64() * h.to_u64() <= ROOMY
+    if ext_of(s.path) == "svg" { return std.f32.min(z, most_share(s.path, w, h)) }
+    if z < 0.7 || (!roomy && z < 1.0) { z } else { most_share(s.path, w, h) }
+}
+
+/// An SVG is drawn, so it can be larger than itself.
+pub fn most_share(path: str, w: u32, h: u32) -> f32 {
+    let most = if ext_of(path) == "svg" { std.f64.min((ROOMY.to_f64() / (w.to_f64() * h.to_f64())).sqrt(), 64.0) } else { 1.0f64 }
+    std.f64.min(MAX_ACROSS / std.num.max(w, h).to_f64(), most).to_f32()
+}
+
+/// How much of its size a picture is wanted at when it's shown `across` pixels wide: as much as shows, in steps so that
+/// zooming in doesn't read it each time. The graphics card has no trouble with a small one.
+pub fn share_wanted(path: str, l: Leaf, across: f32) -> f32 {
+    let most = most_share(path, l.w.to_u32(), l.h.to_u32())
+    if ext_of(path) != "svg" && l.w * l.h <= SMALL_PICTURE { return most }
+    for step in [0.125f32, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0] { if step < most && across <= l.w * step * 1.04 { return step } }
+    most
+}
+
+/// Draws the page that shows first, before the window asks.
+priv fn first_page(mut o: Opened) needs { std.sys.Fs, std.tasks.Tasks } {
+    let (first, end) = in_view(o.s, 0.0)
+    if first < end && first < o.s.doc.pages.len() {
+        let sharp = sharp_for(o.s, first)
+        if (o.s.what == .Slides) { o.desk.fine_as(mut o.s, (sharp * 4.0 / 3.0).to_f64()) }
+        o.desk.ready(mut o.s, first)
+        let bits: Option<paint.Bitmap> = try paint.render_page(o.s.doc.pages[first], o.s.doc, mut o.desk.faces, (sharp * 4.0 / 3.0).to_f64())
+        if bits is .Some(b) { o.drawn.push(Drawn { page: first, sharp: sharp, bits: b.clone() }) }
+    }
+}
+
+/// The most a file may be to show line by line beside what it was.
+priv const MOST_DIFFED: u64 = 2097152
+
+/// The file beside what it was. False when that can't be shown.
+priv fn read_changes(mut o: Opened, given: Diff, path: str) -> bool needs { std.sys.Fs, winshell.Programs } {
+    let d = Diff { root: given.root.clone(), id: given.id.clone(), kind: given.kind, exe: given.exe.clone(), before: given.before.clone(), unfolded: given.unfolded.clone(), moved: given.moved, on: given.on }
+    if d.before.is_none() { d.before = before_of(d.exe, d.root, d.id) }
+    let now: Option<std.bytes.Bytes> = if d.kind == .Deleted { .Some(std.bytes.Bytes.new()) } else { try std.sys.Fs.read_regular_bounded(path, MOST_DIFFED) }
+    let .Some(a) = d.before else { return false }
+    let .Some(b) = now else { return false }
+    if a.len() > MOST_DIFFED || !o.desk.open_changes(mut o.s, a.view_of(), b.view_of(), path, mut d) { return false }
+    o.s.diff = .Some(move d)
+    true
+}
+
+/// Whether an Office file has a password: then it's an old kind of file with this inside.
+pub fn is_locked(b: [u8]) -> bool {
+    if b.len < 4 || b[0] != 0xd0 || b[1] != 0xcf { return false }
+    let name: Vec<u8> = []
+    for c in std.bytes.of_str("EncryptedPackage").view_of() { name.push(c); name.push(0) }
+    std.bytes.rfind(b, name.view_of()).is_some()
+}
+
+priv fn read_in(mut desk: Desk, mut s: State, move b: Vec<u8>, path: str, password: str) needs { std.sys.Fs } {
+    let name = base_name(path)
+    match kind_of(path) {
+        .Word => { try { desk.open_word(mut s, move b)? } catch { e => {
+                if e == .Encrypted { s.note = "$name needs a password. Paperview can't open locked Word documents." }
+                else { s.refuse(path, "$e", if e == .TooLarge { "$name is too big to show." } else { "$name isn't a Word document Paperview can read." }) }
+            } } }
+        .Slides => {
+            let locked = is_locked(b.view_of())
+            try { desk.open_slides(mut s, move b)? } catch { e => if locked { s.note = "$name needs a password. Paperview can't open locked slides." } else { s.refuse(path, "$e", "$name isn't a slide deck Paperview can read.") } }
+        }
+        .Sheet => {
+            try { desk.open_sheet(mut s, move b, ext_of(path))?; desk.back_to_sheet(mut s) } catch { e => {
+                if e == .Encrypted { s.note = "$name needs a password. Paperview can't open locked spreadsheets." }
+                else { s.refuse(path, "$e", if e == .TooLarge { "$name is too big to show." } else if e == .NoSuchSheet { "$name has no cells, only charts. Paperview can't show those on their own." } else { "$name isn't a spreadsheet Paperview can read." }) }
+            } }
+        }
+        _ => {
+            try { desk.open_pdf(mut s, move b, password)? } catch { e => {
+                if e is .NeedsPassword || e is .WrongPassword { s.note = pdf_trouble(e, name); s.password = .Some("") } else { s.refuse(path, "$e", pdf_trouble(e, name)) }
+            } }
+        }
+    }
+}
+
+/// Puts what was read into the window's state, which has let go of the last file.
+pub fn Opened.give(mut o: Opened, mut s: State, mut desk: Desk) {
+    s.leaves = std.mem.take(mut o.s.leaves)
+    s.heads = std.mem.take(mut o.s.heads)
+    s.codes = std.mem.take(mut o.s.codes)
+    s.places = std.mem.take(mut o.s.places)
+    s.notes = std.mem.take(mut o.s.notes)
+    s.table = std.mem.take(mut o.s.table)
+    s.password = std.mem.take(mut o.s.password)
+    s.note = o.s.note.clone()
+    s.why = o.s.why.clone()
+    if o.s.toast != "" { s.toast = o.s.toast.clone() }
+    s.short = o.s.short.clone()
+    s.code = o.s.code
+    s.gutter = o.s.gutter
+    s.code_w = o.s.code_w
+    s.diff = std.mem.take(mut o.s.diff)
+    s.what = o.s.what
+    s.signable = o.s.signable
+    s.locked = o.s.locked
+    s.form = std.mem.take(mut o.s.form)
+    s.gone_fonts = std.mem.take(mut o.s.gone_fonts)
+    s.pack = std.mem.take(mut o.pack)
+    s.moving = std.mem.take(mut o.moving)
+    s.letter = std.mem.take(mut o.letter)
+    std.mem.swap(mut s.doc, mut o.s.doc)
+    if o.desk.library.is_empty() { o.desk.library = desk.library.clone() }
+    std.mem.swap(mut desk, mut o.desk)
+}
+
+/// The start of a file too big to show whole, up to its last line end.
+priv fn read_start(path: str, most: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let out = std.bytes.Bytes.new()
+    while out.len() < most {
+        // What was read before a fault is still worth showing.
+        let n: Option<u64> = try std.sys.Fs.read_at(fd, out.len(), most - out.len(), mut out)
+        if (n ?? 0) == 0 { break }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    let n = out.len()
+    while n > 0 && out.view_of()[n - 1] != 10 { n -= 1 }
+    if n > 0 { out.truncate(n) }
+    out
+}

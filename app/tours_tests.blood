@@ -1,0 +1,18 @@
+namespace paperview
+
+priv fn said_so(id: str, path: str, text: str, by: str = "claude") -> Comment { Comment { id: id.clone(), path: path.clone(), text: text.clone(), by: who_is(by, "") } }
+
+test "comments of one call belong together, and so do single ones soon after each other" {
+    let all: Vec<Comment> = [said_so("100-0-0", "/a", "1"), said_so("100-0-1", "/b", "2"), said_so("900000000000-1-0", "/a", "3"), said_so("900000000001-2-0", "/b", "4"), said_so("900000000002-3-0", "/b", "5", "codex"), said_so("1900000000000-4-0", "/b", "6", "codex")]
+    let got = std.text.join([std.text.join(["$i" for i in w.steps], " ") for w in walks_of(all)], ", ")
+    assert got == "0 1, 2 3, 4, 5"
+}
+
+test "a number an agent put before a step isn't said twice" {
+    for (text, n, want) in [("Step 2. The answer.", 2u64, "The answer."), ("2. The answer.", 2, "The answer."), ("3) Then this", 3, "Then this"), ("2. The answer.", 1, "2. The answer."), ("25 rows are wrong.", 2, "25 rows are wrong."), ("step 1: go", 1, "go"), ("1", 1, "1")] { assert without_number(text, n) == want }
+    assert said_place(Comment { path: "/d/a.py", anchor: Anchor { line: 4, end_line: 9 } }) == "a.py:4–9" && said_place(Comment { path: "/d/a.pdf", anchor: Anchor { page: 2 } }) == "a.pdf, page 2"
+}
+
+test "a comment that isn't being read is cut after a word" {
+    assert start_of("one two three four", 9) == "one two…" && start_of("short", 9) == "short" && start_of("今天天气很好我们去公园散步", 5) == "今天天气很…"
+}

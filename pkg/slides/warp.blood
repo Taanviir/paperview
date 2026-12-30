@@ -1,0 +1,185 @@
+/// WordArt: text bent between two curves or along a circle, a letter at a time.
+namespace slides
+
+/// How far down, from 0 to 1, the top and bottom curves of a shape are at `u` across it. `a` is
+/// its adjust value from 0 to 1.
+priv fn envelope(kind: str, a: f64, u: f64) -> Option<(f64, f64)> {
+    let peak = 1.0 - (2.0 * u - 1.0).abs()
+    let arch = std.f64.sin(PI * u)
+    let wave = std.f64.sin(2.0 * PI * u)
+    .Some(match kind {
+        "textPlain" => (0.0, 1.0)
+        "textStop" => {
+            let side = std.f64.max(std.f64.max(0.25 - u, u - 0.75), 0.0) * 4.0 * a
+            (side, 1.0 - side)
+        }
+        "textTriangle" => (a * (1.0 - peak), 1.0)
+        "textTriangleInverted" => (0.0, 1.0 - (1.0 - a) * (1.0 - peak))
+        "textChevron" => (a * (1.0 - peak), 1.0 - a * peak)
+        "textChevronInverted" => ((1.0 - a) * peak, 1.0 - (1.0 - a) * (1.0 - peak))
+        "textInflate" => (a * (1.0 - arch), 1.0 - a * (1.0 - arch))
+        "textDeflate" => (a * arch, 1.0 - a * arch)
+        "textInflateBottom" => (0.0, a + (1.0 - a) * arch)
+        "textInflateTop" => (a * (1.0 - arch), 1.0)
+        "textDeflateBottom" => (0.0, 1.0 - (1.0 - a) * arch)
+        "textDeflateTop" => (a * arch, 1.0)
+        "textCurveUp" => (a * (1.0 - u) * (1.0 - u), 1.0 - a * std.f64.sin(PI * u / 2.0) * 0.5)
+        "textCurveDown" => (a * u * u, 1.0 - a * std.f64.cos(PI * u / 2.0) * 0.5)
+        "textCanUp" => ((1.0 - a) * (1.0 - arch), a + (1.0 - a) * (1.0 - arch))
+        "textCanDown" => (a * arch, 1.0 - a * (1.0 - arch))
+        "textWave1" | "textDoubleWave1" => {
+            let s = if kind == "textWave1" { wave } else { std.f64.sin(4.0 * PI * u) }
+            (a - a * s, 1.0 - a - a * s)
+        }
+        "textWave2" | "textWave4" => {
+            let s = if kind == "textWave2" { wave } else { std.f64.sin(4.0 * PI * u) }
+            (a + a * s, 1.0 - a + a * s)
+        }
+        "textSlantUp" => (a * (1.0 - u), 1.0 - a * u)
+        "textSlantDown" => ((1.0 - a) * u, a + (1.0 - a) * u)
+        "textCascadeUp" => (a * (1.0 - u), 1.0)
+        "textCascadeDown" => (a * u, 1.0)
+        "textFadeRight" => (a * u, 1.0 - a * u)
+        "textFadeLeft" => (a * (1.0 - u), 1.0 - a * (1.0 - u))
+        "textFadeUp" | "textFadeDown" => (0.0, 1.0)
+        _ => return .None
+    })
+}
+
+priv fn usual_adjust(kind: str) -> f64 {
+    match kind {
+        "textStop" | "textChevron" => 0.25
+        "textChevronInverted" => 0.75
+        "textInflate" | "textDeflate" | "textInflateTop" => 0.1875
+        "textInflateBottom" => 0.8125
+        "textArchUp" | "textCircle" | "textArchUpPour" | "textCirclePour" | "textButton" | "textButtonPour" => 108.0
+        "textArchDown" | "textArchDownPour" => 0.0
+        "textCurveUp" | "textCurveDown" => 0.45977
+        "textCanUp" => 0.85714
+        "textCanDown" => 0.14286
+        "textWave1" | "textWave2" => 0.125
+        "textDoubleWave1" | "textWave4" => 0.065
+        "textFadeRight" | "textFadeLeft" | "textFadeUp" | "textFadeDown" => 0.33333
+        "textSlantUp" => 0.55556
+        "textSlantDown" | "textCascadeUp" | "textCascadeDown" => 0.44444
+        _ => 0.5
+    }
+}
+
+priv struct Bend {
+    kind: str
+    a: f64
+    /// The box the text fills, and the one it had.
+    to: Sides
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+    /// Text along a circle: 0 not, 1 over the top, 2 under it.
+    round: u64 = 0
+    /// How far above the first baseline a line stands, for the lines within.
+    base: f64 = 0.0
+    middle: f64 = 0.0
+    /// Where along the circle text that is set to the left begins, in 21,600,000ths over 100,000.
+    start: Option<f64> = .None
+}
+
+priv fn bend_of(d: Deck, warp: At, to: Sides, sheet: page.Page) -> Option<Bend> {
+    let kind = attr(d, warp, "prst")
+    if kind.len() == 0 || kind == "textNoShape" { return .None }
+    let a = usual_adjust(kind)
+    for g in kids(d, kid(d, warp, "avLst"), "gd") {
+        let f = attr(d, g, "fmla")
+        let name = attr(d, g, "name")
+        if (name == "adj" || name == "adj1") && f.starts_with("val ") { a = (number_of(f[4..]) ?? a * 100_000.0) / 100_000.0 }
+    }
+    let round: u64 = if kind.starts_with("textArchUp") || kind.starts_with("textCircle") || kind.starts_with("textRing") || kind.starts_with("textButton") { 1 } else if kind.starts_with("textArchDown") { 2 } else { 0 }
+    if round == 0 {
+        a = std.f64.clamp(a, -0.5, 1.5)
+        if envelope(kind, a, 0.5).is_none() { return .None }
+    }
+    let x0 = std.f64.INFINITY
+    let y0 = std.f64.INFINITY
+    let x1 = 0.0 - std.f64.INFINITY
+    let y1 = 0.0 - std.f64.INFINITY
+    let base = std.f64.INFINITY
+    let low_line = 0.0 - std.f64.INFINITY
+    for op in sheet.ops {
+        if op is .Glyphs { run } {
+            let em = run.m.d.abs()
+            y0 = std.f64.min(y0, run.m.f - em * 0.72)
+            y1 = std.f64.max(y1, run.m.f + em * 0.2)
+            base = std.f64.min(base, run.m.f)
+            low_line = std.f64.max(low_line, run.m.f)
+        }
+    }
+    for s in sheet.spans {
+        if s.w <= 0.0 { continue }
+        x0 = std.f64.min(x0, s.x)
+        x1 = std.f64.max(x1, s.x + s.w)
+    }
+    if !(x1 > x0 + 0.01) || !(y1 > y0 + 0.01) || to.r - to.l < 1.0 || to.b - to.t < 1.0 { return .None }
+    .Some(Bend { kind, a, to, x: x0, y: y0, w: x1 - x0, h: y1 - y0, round, base: if round == 2 { low_line } else { base }, middle: (x0 + x1) / 2.0 })
+}
+
+priv fn bent(q: Bend, x: f64, y: f64) -> (f64, f64) {
+    let w = q.to.r - q.to.l
+    let h = q.to.b - q.to.t
+    if q.round > 0 {
+        let up = q.round == 1
+        // A letter's height counts from the circle, its place along the line from the middle.
+        let off = (if up { q.base - y } else { y - q.base })
+        let rx = std.f64.max(w / 2.0 + off, 1.0)
+        let ry = std.f64.max(h / 2.0 + off, 1.0)
+        let arc = std.f64.max((w + h) / 4.0, 1.0)
+        let turn = (x - q.middle) / arc
+        let a = if up { 0.0 - PI / 2.0 + turn } else { PI / 2.0 - turn }
+        if q.start is .Some(from) { a = if up { radians(from * 100_000.0) + (x - q.x) / arc } else { PI - radians(from * 100_000.0) - (x - q.x) / arc } }
+        return (q.to.l + w / 2.0 + rx * std.f64.cos(a), q.to.t + h / 2.0 + ry * std.f64.sin(a))
+    }
+    let u = (x - q.x) / q.w
+    let v = (y - q.y) / q.h
+    let (top, bottom) = envelope(q.kind, q.a, std.f64.clamp(u, 0.0, 1.0)) ?? (0.0, 1.0)
+    let across = u
+    if q.kind == "textFadeUp" { across = 0.5 + (u - 0.5) * (1.0 - 2.0 * q.a * (1.0 - v)) }
+    if q.kind == "textFadeDown" { across = 0.5 + (u - 0.5) * (1.0 - 2.0 * q.a * v) }
+    (q.to.l + across * w, q.to.t + (top + (bottom - top) * v) * h)
+}
+
+/// Bends everything on the sheet, each letter turned and stretched as the shape is where it stands.
+priv fn bend(q: Bend, mut sheet: page.Page) {
+    let out: Vec<page.Op> = []
+    for op in sheet.ops {
+        let .Glyphs { run } = op else { continue }
+        for i in 0..run.glyphs.len() {
+            let g = run.glyphs[i]
+            let wide = if i + 1 < run.glyphs.len() { std.f64.clamp(run.glyphs[i + 1].x - g.x, 0.1, 1.5) } else { 0.5 }
+            let (cx, cy) = page.apply(run.m, g.x + wide / 2.0, 0.33)
+            let step = std.f64.max(q.w, q.h) * 0.002
+            let p = bent(q, cx, cy)
+            let px = bent(q, cx + step, cy)
+            let py = bent(q, cx, cy + step)
+            let j = page.Matrix { a: (px.0 - p.0) / step, b: (px.1 - p.1) / step, c: (py.0 - p.0) / step, d: (py.1 - p.1) / step }
+            let m = page.concat(page.translate(p.0, p.1), page.concat(j, page.translate(0.0 - cx, 0.0 - cy)))
+            out.push(.Glyphs { run: page.GlyphRun { font: run.font, m: page.concat(m, run.m), glyphs: [g], paint: run.paint.clone() } })
+        }
+    }
+    sheet.ops = move out
+    for s in mut sheet.spans {
+        let x0 = std.f64.INFINITY
+        let y0 = std.f64.INFINITY
+        let x1 = 0.0 - std.f64.INFINITY
+        let y1 = 0.0 - std.f64.INFINITY
+        for k in 0..12u64 {
+            let c = bent(q, s.x + s.w * (k % 6).to_f64() / 5.0, if k < 6 { s.y } else { s.y + s.h })
+            x0 = std.f64.min(x0, c.0)
+            y0 = std.f64.min(y0, c.1)
+            x1 = std.f64.max(x1, c.0)
+            y1 = std.f64.max(y1, c.1)
+        }
+        s.x = x0
+        s.y = y0
+        s.w = x1 - x0
+        s.h = y1 - y0
+    }
+}

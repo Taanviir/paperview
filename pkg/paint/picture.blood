@@ -1,0 +1,211 @@
+/// Pictures brought to the size they are drawn at: averaged over the area each pixel covers when
+/// shrinking, blended between neighbours when growing.
+namespace paint
+
+/// Source pixels `first[i]..` weighted by `w[at[i]..at[i + 1]]` make output pixel `i`.
+priv struct Taps { first: Vec<u64> = [], at: Vec<u64> = [], w: Vec<f32> = [] }
+
+/// Taps for outputs `from..to` of `dst`, out of `src` inputs.
+priv fn taps_for(src: u64, dst: u64, from: u64, to: u64) -> Taps {
+    let t = Taps {}
+    let per = src.to_f64() / dst.to_f64()
+    t.at.push(0)
+    for i in from..to {
+        if dst < src {
+            let lo = i.to_f64() * per
+            let hi = std.f64.min((i + 1).to_f64() * per, src.to_f64())
+            let j = lo.to_u64()
+            t.first.push(j)
+            while j < src && j.to_f64() < hi {
+                let a = std.f64.max(lo, j.to_f64())
+                let b = std.f64.min(hi, (j + 1).to_f64())
+                t.w.push(((b - a) / (hi - lo)).to_f32())
+                j += 1
+            }
+        } else {
+            let c = std.f64.max((i.to_f64() + 0.5) * per - 0.5, 0.0)
+            let j = std.num.min(c.to_u64(), src - 1)
+            let f = c - j.to_f64()
+            t.first.push(j)
+            if f > 0.0 && j + 1 < src {
+                t.w.push((1.0 - f).to_f32())
+                t.w.push(f.to_f32())
+            } else {
+                t.w.push(1.0f32)
+            }
+        }
+        t.at.push(t.w.len())
+    }
+    t
+}
+
+priv fn taps_end(t: Taps) -> u64 {
+    let end: u64 = 0
+    for i in 0..t.first.len() { end = std.num.max(end, t.first[i] + t.at[i + 1] - t.at[i]) }
+    end
+}
+
+priv fn premultiply(src: [u8], mut dst: [u8]) {
+    let i: u64 = 0
+    let n = std.num.min(src.len(), dst.len())
+    while i + 4 <= n {
+        let px = std.bytes.load_u32_le(src, i)
+        let a = px >> 24
+        if a != 255 { px = (scale_px(px, a) & 0x00FF_FFFF) | (a << 24) }
+        std.bytes.store_u32_le_slice(mut dst, i, px)
+        i += 4
+    }
+}
+
+priv fn is_opaque(px: [u8]) -> bool {
+    let i: u64 = 0
+    let n = px.len()
+    let all = std.simd.u32x8.splat(0xFFFF_FFFFu32)
+    while i + 32 <= n {
+        all = all & std.simd.u32x8.load(px, i)
+        i += 32
+    }
+    if std.simd.u32x8.reduce_min(all) < 0xFF00_0000 { return false }
+    while i + 4 <= n {
+        if px[i + 3] != 255 { return false }
+        i += 4
+    }
+    true
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn add_weighted(mut acc: [f32], src: [u8], w: f32) {
+    let n = acc.len()
+    if src.len() < n { return }
+    for i in 0..n { acc[i] += src[i].to_f32() * w }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pack4(v: simd<f32, 4>) -> u32 {
+    let u = std.simd.f32x4.to_u32(std.simd.f32x4.add(v, std.simd.f32x4.splat(0.5f32)))
+    std.simd.u32x4.reduce_add(u << std.simd.u32x4.from_array([0u32, 8u32, 16u32, 24u32]))
+}
+
+priv fn sound(p: page.Picture) -> bool { p.w > 0 && p.h > 0 && p.rgba.len() / 4 / p.w.to_u64() >= p.h.to_u64() }
+
+/// Columns `u0..u1` and rows `v0..v1` of `p` scaled to `dw` by `dh`, premultiplied.
+@overflow(wrap)
+priv fn resize(p: page.Picture, dw: u64, dh: u64, u0: u64, u1: u64, v0: u64, v1: u64) -> Vec<u8> {
+    let sw = p.w.to_u64()
+    let sh = p.h.to_u64()
+    let stride = sw * 4
+    let cols = u1 - u0
+    let out: Vec<u8> = Vec.filled<u8>(cols * (v1 - v0) * 4, 0)
+    if dw == sw && dh == sh {
+        for y in v0..v1 {
+            let from = y * stride + u0 * 4
+            let to = (y - v0) * cols * 4
+            premultiply(p.rgba.view_of()[from..from + cols * 4], mut out.slice_mut(to, to + cols * 4))
+        }
+        return out
+    }
+    let across = taps_for(sw, dw, u0, u1)
+    let down = taps_for(sh, dh, v0, v1)
+    let c0 = across.first[0]
+    let c1 = taps_end(across)
+    let width = (c1 - c0) * 4
+    let acc: Vec<f32> = Vec.filled<f32>(width, 0.0f32)
+    let row: Vec<u8> = []
+    for y in v0..v1 {
+        let i = y - v0
+        for k in 0..width { acc[k] = 0.0f32 }
+        for k in down.at[i]..down.at[i + 1] {
+            let from = (down.first[i] + k - down.at[i]) * stride + c0 * 4
+            let src = p.rgba.view_of()[from..from + width]
+            if is_opaque(src) { add_weighted(mut acc.slice_mut(0, width), src, down.w[k]) } else {
+                if row.len() < width { row = Vec.filled<u8>(width, 0) }
+                premultiply(src, mut row.slice_mut(0, width))
+                add_weighted(mut acc.slice_mut(0, width), row.view_of()[0..width], down.w[k])
+            }
+        }
+        let o = i * cols * 4
+        for x in 0..cols {
+            let sum = std.simd.f32x4.splat(0.0f32)
+            let from = (across.first[x] - c0) * 4
+            for k in across.at[x]..across.at[x + 1] {
+                sum = std.simd.f32x4.fma(std.simd.f32x4.load_slice(acc, from), std.simd.f32x4.splat(across.w[k]), sum)
+                from += 4
+            }
+            std.bytes.store_u32_le(mut out.items, o + x * 4, pack4(sum))
+        }
+    }
+    out
+}
+
+/// A picture sampled through any matrix.
+priv struct Sampler {
+    w: u64 = 0
+    h: u64 = 0
+    px: Vec<u8> = []
+    // Device pixels to texels.
+    inv: page.Matrix = page.Matrix {}
+    repeat: bool = false
+}
+
+priv fn target_len(src: u32, x: f64, y: f64) -> u64 {
+    let n = std.f64.ceil(std.f64.hypot(x, y) - 0.01)
+    if n >= src.to_f64() { src.to_u64() } else if n > 1.0 { n.to_u64() } else { 1 }
+}
+
+/// `m` takes the unit square to device pixels.
+priv fn sampler_of(p: page.Picture, m: page.Matrix, repeat: bool) -> Option<Sampler> {
+    if !sound(p) { return .None }
+    let .Some(inv) = inverse(m) else { return .None }
+    let w = target_len(p.w, m.a, m.b)
+    let h = target_len(p.h, m.c, m.d)
+    .Some(Sampler { w, h, px: resize(p, w, h, 0, w, 0, h), inv: page.concat(page.scale(w.to_f64(), h.to_f64()), inv), repeat })
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn wrap(i: i64, n: i64, repeat: bool) -> u64 {
+    if i >= 0 && i < n { return i.to_u64() }
+    if !repeat { return if i < 0 { 0 } else { (n - 1).to_u64() } }
+    let r = i % n
+    (if r < 0 { r + n } else { r }).to_u64()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn lerp_px(a: u32, b: u32, t: u32) -> u32 {
+    let m: u32 = 0x00FF_00FF
+    let u = 256 - t
+    let rb = (((a & m) * u + (b & m) * t + 0x0080_0080) >> 8) & m
+    let ag = (((a >> 8) & m) * u + ((b >> 8) & m) * t + 0x0080_0080) & 0xFF00_FF00
+    rb | ag
+}
+
+/// `n` premultiplied pixels from device pixel (x, y) rightwards.
+@overflow(wrap)
+priv fn sampler_row(s: Sampler, x: i64, y: i64, n: u64, mut out: [u8]) {
+    let cx = x.to_f64() + 0.5
+    let cy = y.to_f64() + 0.5
+    let u0 = s.inv.a * cx + s.inv.c * cy + s.inv.e - 0.5
+    let v0 = s.inv.b * cx + s.inv.d * cy + s.inv.f - 0.5
+    let w = s.w.to_i64()
+    let h = s.h.to_i64()
+    for i in 0..n {
+        let u = tame(u0 + s.inv.a * i.to_f64())
+        let v = tame(v0 + s.inv.b * i.to_f64())
+        let fu = std.f64.floor(u)
+        let fv = std.f64.floor(v)
+        let iu = fu.to_i64()
+        let iv = fv.to_i64()
+        let tu = ((u - fu) * 256.0).to_u32()
+        let tv = ((v - fv) * 256.0).to_u32()
+        let xa = wrap(iu, w, s.repeat) * 4
+        let xb = wrap(iu + 1, w, s.repeat) * 4
+        let ra = wrap(iv, h, s.repeat) * s.w * 4
+        let rb = wrap(iv + 1, h, s.repeat) * s.w * 4
+        let top = lerp_px(std.bytes.load_u32_le(s.px, ra + xa), std.bytes.load_u32_le(s.px, ra + xb), tu)
+        let low = lerp_px(std.bytes.load_u32_le(s.px, rb + xa), std.bytes.load_u32_le(s.px, rb + xb), tu)
+        std.bytes.store_u32_le_slice(mut out, i * 4, lerp_px(top, low, tv))
+    }
+}

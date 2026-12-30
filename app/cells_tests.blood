@@ -1,0 +1,419 @@
+namespace paperview
+
+priv const PEOPLE: str = "Name,City,Paid\nAda,Paris,10.50\nBob,Rome,20\nCleo,Paris,30\nDan,Paris,40\nEve,Rome,1000\n"
+
+priv fn sheet_open(csv: str) -> (State, Desk) needs { std.sys.Fs } fails { sheet.Error } {
+    let s = State { win_w: 900.0, win_h: 500.0, sidebar: false }
+    let d = Desk {}
+    d.open_sheet(mut s, std.bytes.of_str(csv), "csv")?
+    (s, d)
+}
+
+priv fn pick(mut s: State, b: (u64, u64, u64, u64)) { if std.mem.take(mut s.table) is .Some(t) { t.sel = .Some(b); s.table = .Some(move t) } }
+
+priv fn bar_says(s: State) -> str { let out = ""; if s.table is .Some(t) { for p in t.says { out.push(p.0) } }; out }
+
+test "several cells are added up" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        pick(mut s, (1, 2, 5, 2))
+        assert d.say_cells(mut s) && !d.say_cells(mut s)
+        assert bar_says(s) == "Sum 1,100.50   Average 220.10   Count 5"
+        pick(mut s, (1, 0, 2, 1))
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "Count 4"
+        let (t, e) = sheet_open("When,Paid\n2024-01-31,5\n2024-02-01,7\n")?
+        pick(mut t, (1, 0, 2, 1))
+        let _ = e.say_cells(mut t)
+        assert bar_says(t) == "Sum 12   Average 6   Count 4"
+    }
+}
+
+test "only the rows with a value are left, and come back" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        pick(mut s, (1, 1, 1, 1))
+        let _ = d.say_cells(mut s)
+        let .Some(t) = s.table else { assert false; return }
+        assert t.offers == [Offer.Only { text: "Paris" }, .Row]
+        let tall = t.size().1
+        d.cells(mut s, .First)?
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "3 of 5 rows"
+        let .Some(u) = s.table else { assert false; return }
+        assert u.size().1 < tall && u.only[0].head == "City" && u.ys[3] == u.ys[2]
+        // Totals and copying leave out the rows that don't show.
+        pick(mut s, (1, 2, 5, 2))
+        let _ = d.say_cells(mut s)
+        assert bar_says(s).starts_with("Sum 80.50") && d.selected_cells(s) == "10.50\r\n30\r\n40"
+        d.cells(mut s, .Drop { index: 0 })?
+        let .Some(w) = s.table else { assert false; return }
+        assert w.size().1 == tall && w.only.is_empty()
+        // A name that's there once stands for no group.
+        pick(mut s, (1, 0, 1, 0))
+        let _ = d.say_cells(mut s)
+        let .Some(x) = s.table else { assert false; return }
+        assert x.offers == [Offer.Row]
+    }
+}
+
+test "a row is read under its headings, and the next follows" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        d.cells(mut s, .Row { row: 2 })?
+        let .Some(t) = s.table else { assert false; return }
+        assert t.title == "Bob" && t.values == [("Name", "Bob"), ("City", "Rome"), ("Paid", "20")] && row_w(s) > 0.0
+        d.cells(mut s, .RowStep { down: true })?
+        let .Some(u) = s.table else { assert false; return }
+        assert u.title == "Cleo"
+        d.cells(mut s, .RowStep { down: false })?
+        d.cells(mut s, .RowStep { down: false })?
+        d.cells(mut s, .RowStep { down: false })?
+        let .Some(w) = s.table else { assert false; return }
+        assert w.row == .Some(1)
+        d.cells(mut s, .RowShut)?
+        assert row_w(s) == 0.0
+    }
+}
+
+priv fn add_part(mut z: zip.Archive, name: str, xml: str) fails { zip.Error } { z.put(name, std.bytes.of_str(xml), .Deflated)? }
+
+priv fn book_with(first: str, second: str) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    let ns = "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\""
+    add_part(mut z, "_rels/.rels", "<Relationships $ns><Relationship Id=\"r1\" Type=\"x/officeDocument\" Target=\"/xl/workbook.xml\"/></Relationships>")?
+    add_part(mut z, "xl/workbook.xml", "<workbook><sheets><sheet name=\"Totals\" r:id=\"r1\"/><sheet name=\"Bookings\" r:id=\"r2\"/></sheets></workbook>")?
+    add_part(mut z, "xl/_rels/workbook.xml.rels", "<Relationships $ns><Relationship Id=\"r1\" Type=\"x/worksheet\" Target=\"worksheets/a.xml\"/><Relationship Id=\"r2\" Type=\"x/worksheet\" Target=\"worksheets/b.xml\"/></Relationships>")?
+    add_part(mut z, "xl/worksheets/a.xml", "<worksheet><sheetData>$first</sheetData></worksheet>")?
+    add_part(mut z, "xl/worksheets/b.xml", "<worksheet><sheetData>$second</sheetData></worksheet>")?
+    zip.Archive.to_bytes(z)
+}
+
+priv fn txt(at: str, s: str) -> str { "<c r=\"$at\" t=\"str\"><v>$s</v></c>" }
+priv fn num(at: str, v: u64) -> str { "<c r=\"$at\"><v>$v</v></c>" }
+
+test "a total says in words where it's from, and leads there" {
+    let bookings = "<row r=\"1\">${txt("A1", "Status")}${txt("B1", "Price")}</row><row r=\"2\">${txt("A2", "Open")}${num("B2", 5)}</row><row r=\"3\">${txt("A3", "Paid")}${num("B3", 7)}</row><row r=\"4\">${txt("A4", "Open")}${num("B4", 9)}</row>"
+    let first = "<row r=\"1\"><c r=\"A1\"><f>SUMIFS(Bookings!B2:B4,Bookings!A2:A4,\"open\")</f><v>14</v></c><c r=\"B1\"><f>A1*2+Bookings!B2</f><v>33</v></c></row>"
+    provide { std.sys.MemFs } {
+        let s = State { win_w: 900.0, win_h: 500.0, sidebar: false }
+        let d = Desk {}
+        d.open_sheet(mut s, book_with(first, bookings)?, "xlsx")?
+        pick(mut s, (0, 0, 0, 0))
+        d.cells(mut s, .First)?
+        assert !d.say_cells(mut s)
+        assert bar_says(s) == "Adds up Price in Bookings where Status is open"
+        d.cells(mut s, .Source)?
+        let .Some(x) = s.table else { assert false; return }
+        assert x.active == 1 && x.only[0].text == "Open" && x.lit == [(1u64, 1u64, 3u64, 1u64)]
+        assert bar_says(s).starts_with("Sum 14")
+        d.show_tab(mut s, 0)?
+        pick(mut s, (0, 1, 0, 1))
+        d.cells(mut s, .First)?
+        assert bar_says(s) == "= A1*2+Bookings!B2"
+        // The filter is still there on coming back.
+        d.show_tab(mut s, 1)?
+        let .Some(y) = s.table else { assert false; return }
+        assert y.only.len() == 1
+    }
+}
+
+test "two workbooks show which sheets and cells differ" {
+    let row = "<row r=\"1\">${txt("A1", "Name")}${txt("B1", "Age")}</row>"
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, book_with(row, "$row<row r=\"2\">${txt("A2", "Ada")}${num("B2", 36)}</row><row r=\"3\">${txt("A3", "Bob")}</row>")?, "xlsx")?
+        e.open_sheet(mut b, book_with(row, "$row<row r=\"2\">${txt("A2", "Zoe")}</row><row r=\"3\">${txt("A3", "Ada")}${num("B3", 37)}</row><row r=\"4\">${txt("A4", "Bob")}</row>")?, "xlsx")?
+        assert sheets_changed(mut d, mut e) == ["Bookings"]
+        d.show_tab(mut a, 1)?
+        e.show_tab(mut b, 1)?
+        let h = mark_cells(mut d, mut e)
+        // A row put in between doesn't count against the ones after it.
+        assert h.len() == 2 && h[0].old is .None && h[0].new is .Some(_) && h[1].old is .Some(_)
+    }
+}
+
+priv fn long_rows(changed: u64) -> str {
+    let out = "Name,Amount\n"
+    for r in 2..6001u64 { out.push("Row $r,${if r == 5500 || r == 5700 { changed } else { r }}\n") }
+    out
+}
+
+test "two long sheets are compared to their last row" {
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, std.bytes.of_str(long_rows(1)), "csv")?
+        e.open_sheet(mut b, std.bytes.of_str(long_rows(7)), "csv")?
+        let h = mark_cells(mut d, mut e)
+        assert h.len() == 2
+        let .Some(last) = h[1].new else { assert false; return }
+        assert last.from.span == 5699 && last.from.at == 1
+        assert sheets_changed(mut d, mut e) == ["Sheet1"]
+    }
+}
+
+test "when every row has changed, only the cells that did are marked" {
+    let (one, two) = ("", "")
+    for r in 0..4000u64 { one.push("Row $r,$r\n"); two.push("Row $r,${r + 1}.5\n") }
+    provide { std.sys.MemFs } {
+        let (a, d) = (State {}, Desk {})
+        let (b, e) = (State {}, Desk {})
+        d.open_sheet(mut a, std.bytes.of_str(one), "csv")?
+        e.open_sheet(mut b, std.bytes.of_str(two), "csv")?
+        assert mark_cells(mut d, mut e).len() == 4000
+        let .Some(t) = d.table else { assert false; return }
+        assert t.differs.len() == 4000 && !t.differs.contains((3000, 0))
+    }
+}
+
+test "a sheet that only one of two workbooks has says so beside it" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open(PEOPLE)?
+        d.show_no_tab(mut s)
+        let _ = d.table_picture(mut s)
+        let .Some(t) = s.table else { assert false; return }
+        assert !t.has(60.0, 30.0)
+        d.show_tab(mut s, 0)?
+        let .Some(u) = s.table else { assert false; return }
+        assert u.has(60.0, 30.0)
+    }
+}
+
+test "numbers are written as a sheet has them" {
+    assert grouped(1234567.5, 2, 2) == "1,234,567.50" && grouped(0.1 + 0.2, 0, 2) == "0.3" && grouped(-1000.0, 0, 2) == "-1,000" && grouped(999.999, 0, 2) == "1,000" && grouped(5.0, 0, 0) == "5"
+    assert say_test(">=5") == ("is at least ", "5") && say_test("Open") == ("is ", "Open") && say_test("<>") == ("isn't ", "")
+}
+
+test "a sheet that can't be read leaves the open one" {
+    let row = "<row r=\"1\">${txt("A1", "Name")}</row>"
+    provide { std.sys.MemFs } {
+        let (s, d) = (State {}, Desk {})
+        d.open_sheet(mut s, book_with(row, "$row")?, "xlsx")?
+        let got: Option<()> = try d.show_tab(mut s, 9)
+        assert got is .None && s.table.is_some()
+        d.show_tab(mut s, 1)?
+    }
+}
+
+priv fn city_row(n: u64, city: str, more: str) -> str { "<row r=\"$n\" $more><c r=\"A$n\" t=\"str\"><v>id</v></c><c r=\"B$n\" t=\"str\"><v>$city</v></c><c r=\"C$n\"><v>$n</v></c></row>" }
+
+test "what a workbook hides shows in grey, and isn't added up" {
+    provide { std.sys.MemFs } {
+        let s = State { win_w: 900.0, win_h: 500.0, sidebar: false }
+        let d = Desk {}
+        let head = "<row r=\"1\"><c r=\"A1\" t=\"str\"><v>Id</v></c><c r=\"B1\" t=\"str\"><v>City</v></c><c r=\"C1\" t=\"str\"><v>Paid</v></c></row>"
+        let book = book_with("$head${city_row(2, "Paris", "")}${city_row(3, "Paris", "hidden=\"1\"")}${city_row(4, "Paris", "")}${city_row(5, "Rome", "")}", "<row r=\"1\"/>")?
+        d.open_sheet(mut s, move book, "xlsx")?
+        let .Some(t) = d.table else { assert false; return }
+        assert t.note == "1 row is hidden in this file, and shown here in grey." && t.ys[3] > t.ys[2]
+        pick(mut s, (1, 2, 4, 2))
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "Sum 11   Average 3.67   Count 3" && d.selected_cells(s) == "2\r\n3\r\n4\r\n5"
+        pick(mut s, (1, 1, 1, 1))
+        let _ = d.say_cells(mut s)
+        d.cells(mut s, .First)?
+        let _ = d.say_cells(mut s)
+        assert bar_says(s) == "3 of 4 rows"
+    }
+}
+
+priv fn said_of(csv: str, last: u64) -> str fails { sheet.Error } {
+    let t = open_table(sheet.open(std.bytes.of_str(csv), "csv")?, 0)?
+    let said = ""
+    for (text, _) in totals(t, (0, 0, last, 0)) { said.push(text) }
+    said
+}
+
+test "a total is written as its column is, and says what isn't in it" {
+    assert said_of("1.234,56;a\n10,50;b\n", 1)? == "Sum 1.245,06   Average 622,53   Count 2"
+    assert said_of("1\n2\n£5x\nAda\n", 3)? == "Sum 3   Average 1.5   Count 4   1 not added"
+    assert said_of("1,5;a\n1.5;b\n", 1)? == "Count 2   No sum, as some have a decimal comma and others a point"
+    for yes in ["EUR 1 200", "£5", "1.234,5 kr", "12345"] { assert looks_like_amount(yes) }
+    for no in ["Ada", "12:30", "2024-01-05", "Room number 5", "555-1234"] { assert !looks_like_amount(no) }
+}
+
+test "small numbers keep their digits when they're added up, and money has two" {
+    for (rows, want) in [("0.001\n0.002\n", "Sum 0.003   Average 0.0015   Count 2"), ("1200.50\n10.17\n", "Sum 1,210.67   Average 605.34   Count 2"), ("1\n2\n", "Sum 3   Average 1.5   Count 2")] {
+        let t = open_table(sheet.open(std.bytes.of_str(rows), "csv")?, 0)?
+        let said = ""
+        for (text, _) in totals(t, (0, 0, 1, 0)) { said.push(text) }
+        assert said == want
+    }
+}
+
+test "the open sheet's tab has a line under it, at the end of a bar 38 high" {
+    let row = "<row r=\"1\">${txt("A1", "Name")}</row>"
+    provide { std.sys.MemFs } {
+        let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false, path: "/a.xlsx" }
+        let d = Desk {}
+        d.open_sheet(mut s, book_with(row, row)?, "xlsx")?
+        let w = ui.Scene.open<Msg>(512, 1000.0, 700.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let names = content_id().child("tabs").child("names").child("all")
+        let .Some(first) = w.rect_of(names.index(0)) else { assert false; return }
+        let .Some(second) = w.rect_of(names.index(1)) else { assert false; return }
+        let .Some(under) = w.rect_of(names.index(0).child("in").child("under")) else { assert false; return }
+        assert first.x == 8.0 && first.y == 663.0 && first.h == 37.0 && second.x == first.x + first.w
+        assert under.w == first.w && under.h == 2.0 && under.y + under.h == 700.0
+    }
+}
+
+test "a sheet has a bar down its side and one along its foot, and dragging them moves it" {
+    provide { std.sys.MemFs } {
+        let csv = ""
+        for i in 0..400u64 { csv.push("row $i"); for k in 0..30u64 { csv.push(",value $k") }; csv.push("\n") }
+        let (s, _) = sheet_open(csv)?
+        s.win_w = 900.0
+        s.win_h = 700.0
+        let (wide, tall) = sheet_long(s)
+        assert wide > viewer_w(s) && tall > table_h(s)
+        send(mut s, .ThumbGrab { what: .Sheet })
+        send(mut s, .ThumbMove { what: .Sheet, dy: 5000.0 })
+        assert (slid_to(s).1 - (tall - table_h(s))).abs() < 1.0 && slid_to(s).0 == 0.0
+        send(mut s, .ThumbGrab { what: .Across })
+        send(mut s, .ThumbMove { what: .Across, dy: 5000.0 })
+        assert (slid_to(s).0 - (wide - viewer_w(s))).abs() < 1.0
+        send(mut s, .ThumbMove { what: .Across, dy: -5000.0 })
+        assert slid_to(s).0 == 0.0
+    }
+}
+
+test "sheets that only the other workbook has come after the open one's" {
+    let s = State { path: "/a.xlsx" }
+    s.table = .Some(TableInfo { names: ["Jan", "Feb"], active: 1 })
+    s.compare = .Some(Compare { path: "/b.xlsx", extra: ["Mar"] })
+    if s.table is .Some(t) { assert tab_names(s, t) == ["Jan", "Feb", "Mar"] && tab_on(s, t) == 1 }
+    send(mut s, .TabStep { forward: true })
+    assert s.todo == [Todo.Tab { index: 2 }]
+    if std.mem.take(mut s.compare) is .Some(c) { c.extra_on = .Some(0); s.compare = .Some(move c) }
+    s.todo.clear()
+    send(mut s, .TabStep { forward: true })
+    assert s.todo.is_empty()
+    send(mut s, .TabStep { forward: false })
+    assert s.todo == [Todo.Tab { index: 1 }]
+}
+
+/// The cells picked after some keys: `*` before one is with Ctrl, `+` with Shift.
+priv fn walked(mut s: State, mut d: Desk, keys: str) -> str needs { std.sys.Fs } fails { sheet.Error } {
+    for given in keys.split(" ") {
+        let k = given.replace("*", "").replace("+", "")
+        let key: ui.KeyIn = match k { "up" => .Up, "down" => .Down, "left" => .Left, "right" => .Right, "home" => .Home, "end" => .End, "pgdn" => .PageDown, "pgup" => .PageUp, "tab" => .Tab, _ => .Enter }
+        d.cells(mut s, .Step { key: key, far: given.contains("*"), back: given.contains("+") })?
+    }
+    let .Some(t) = s.table else { return "" }
+    let .Some(b) = t.sel else { return "" }
+    if one_cell(b) { cell_name(b.1, .Some(b.0)) } else { "${cell_name(b.1, .Some(b.0))}:${cell_name(b.3, .Some(b.2))}" }
+}
+
+test "the keyboard goes from cell to cell, as in Excel" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open("${PEOPLE}Fay,,5\n")?
+        for (keys, at) in [("down", "A1"), ("down down right", "B3"), ("*down", "B6"), ("down", "B7"), ("home", "A7"), ("end", "C7"), ("*home", "A1"), ("*end", "C7"), ("right", "C7"), ("*up", "C1"), ("tab", "C1"), ("enter", "C2"), ("+down +down", "C2:C4"), ("+left", "B2:C4"), ("+up +up +up", "B1:C2"), ("+tab", "A1"), ("+enter", "A1")] {
+            assert walked(mut s, mut d, keys)? == at
+        }
+        // Rows left out are stepped over.
+        pick(mut s, (1, 1, 1, 1))
+        d.cells(mut s, .Do { what: .Only { text: "Paris" } })?
+        pick(mut s, (1, 0, 1, 0))
+        assert walked(mut s, mut d, "down")? == "A4"
+    }
+}
+
+test "a cell the keys go to stays in view" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open("n,m\n".repeat(400))?
+        let _ = walked(mut s, mut d, "down pgdn pgdn")?
+        let .Some(t) = s.table else { assert false; return }
+        let .Some(b) = t.sel else { assert false; return }
+        let p = t.parts()
+        let h = table_h(s).to_f64() / (shown_zoom(s) * 4.0 / 3.0).to_f64()
+        assert b.0 > 10 && t.ys[b.0] + p.dy >= p.pin_end - 0.1 && t.ys[b.0 + 1] + p.dy <= h
+        assert walked(mut s, mut d, "*down")? == "A400" && walked(mut s, mut d, "*home")? == "A1"
+        assert match s.table { .Some(u) => u.y == 0.0, .None => false }
+    }
+}
+
+/// A sheet of 200 rows by 30 columns, 45 by 15 points each, with its first row as the heading.
+priv fn long_sheet() -> State {
+    let s = State { win_w: 1000.0, win_h: 800.0, sidebar: false, zoom: 1.0, fit: false }
+    let t = TableInfo { names: ["One"] }
+    t.xs = [i.to_f64() * 45.0 for i in 0..=30u64]
+    t.ys = [i.to_f64() * 15.0 for i in 0..=200u64]
+    t.first_xs = t.xs.clone()
+    t.pin = Rows { from: 0, to: 1 }
+    s.table = .Some(move t)
+    s
+}
+
+priv fn picked_in(s: State) -> (u64, u64, u64, u64) { match s.table { .Some(t) => t.sel ?? (9999, 9999, 9999, 9999), .None => (9999, 9999, 9999, 9999) } }
+
+test "cells dragged past the edge scroll the sheet, and back up stops at the headings" {
+    let s = long_sheet()
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .TablePoint { x: 200.0, y: 200.0, clicks: 1, more: false }, mut c)
+    let from = picked_in(s)
+    assert table_pull(s) == (0.0, 0.0)
+    on(mut s, .TablePoint { x: 200.0, y: table_h(s) + 30.0, clicks: 0, more: false }, mut c)
+    let first = picked_in(s).2
+    assert table_pull(s).1 > 0.0
+    for _ in 0..40u64 { on(mut s, .TablePull, mut c) }
+    assert picked_in(s).2 > first + 10 && picked_in(s).0 == from.0 && slid_to(s).1 > 100.0
+    on(mut s, .TablePoint { x: 200.0, y: 25.0, clicks: 0, more: false }, mut c)
+    // The heading isn't picked with rows out of view between.
+    assert table_pull(s).1 < 0.0 && picked_in(s).0 > 0
+    for _ in 0..400u64 { on(mut s, .TablePull, mut c) }
+    assert slid_to(s).1 == 0.0 && table_pull(s) == (0.0, 0.0)
+    on(mut s, .TableUp, mut c)
+    assert table_pull(s) == (0.0, 0.0)
+}
+
+test "a shift-click goes on from where picking began" {
+    let s = long_sheet()
+    let c = ui.Cmds<Msg>.new()
+    for (row, col, more) in [(8u64, 5u64, false), (4, 3, true), (12, 7, true)] {
+        let (x, y) = ((18.0 + 30.0 + col.to_f32() * 45.0 + 20.0) * 4.0 / 3.0, (4.5 + 16.875 + row.to_f32() * 15.0 + 7.0) * 4.0 / 3.0)
+        on(mut s, .TablePoint { x: x, y: y, clicks: 1, more: more }, mut c)
+        on(mut s, .TableUp, mut c)
+    }
+    assert picked_in(s) == (8, 5, 12, 7)
+}
+
+test "zooming a sheet leaves what's under the mouse there, and no empty desk past its end" {
+    let s = long_sheet()
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .Slide { dx: 300.0, dy: 900.0 }, mut c)
+    let (x, y) = slid_to(s)
+    on(mut s, .ZoomAt { x: 400.0, y: 300.0, dy: -10.0 }, mut c)
+    let z = shown_zoom(s)
+    assert z > 1.05 && std.f32.abs((slid_to(s).0 + 400.0) / z - (x + 400.0)) < 0.5 && std.f32.abs((slid_to(s).1 + 300.0) / z - (y + 300.0)) < 0.5
+    on(mut s, .Edge { end: true }, mut c)
+    on(mut s, .Actual, mut c)
+    assert slid_to(s).1 + table_h(s) <= sheet_long(s).1 + 0.5
+}
+
+test "many sheets' names scroll, and the open one's comes into view without moving the others about" {
+    let s = long_sheet()
+    if std.mem.take(mut s.table) is .Some(t) { t.names = ["Sheet number $i" for i in 0..40u64]; s.table = .Some(move t) }
+    let c = ui.Cmds<Msg>.new()
+    let tabs: fn(State) -> f32 = { s => match s.table { .Some(t) => t.tabs, .None => 0.0 } }
+    on(mut s, .TabsBy { dx: 500.0 }, mut c)
+    assert tabs(s) == 500.0
+    let w = ui.Scene.open<Msg>(1024, 1000.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let all = content_id().child("tabs").child("names").child("all")
+    let (.Some(first), .Some(second)) = (w.rect_of(all.index(0)), w.rect_of(all.index(1))) else { assert false; return }
+    assert first.x == 8.0 - 500.0 && second.x == first.x + first.w && first.w > 100.0
+    on(mut s, .TabsBy { dx: 1.0e6 }, mut c)
+    let end = tabs(s)
+    assert end > 2000.0 && end < 1.0e5
+    if std.mem.take(mut s.table) is .Some(t) { t.active = 38; s.table = .Some(move t) }
+    bring_tab(mut s)
+    assert tabs(s) == end
+    if std.mem.take(mut s.table) is .Some(t) { t.active = 0; s.table = .Some(move t) }
+    bring_tab(mut s)
+    assert tabs(s) == 0.0
+}

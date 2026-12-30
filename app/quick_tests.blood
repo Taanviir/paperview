@@ -1,0 +1,131 @@
+namespace paperview
+
+test "a name is found by its words in any order, or by some of its letters" {
+    let q = Quick { files: ["/d/Budget for the lease 2026.xlsx", "/d/Lease v1.md", "/d/annual report.pdf", "/d/report 2026.pdf", "/lease/plan.txt"] }
+    for (typed, wants) in [("lease budget", "/d/Budget for the lease 2026.xlsx"), ("LEASE v", "/d/Lease v1.md"), ("rep", "/d/report 2026.pdf"), ("anrep", "/d/annual report.pdf")] {
+        q.query = typed.clone()
+        q.pick()
+        assert !q.shown.is_empty() && q.files[q.shown[0]] == wants
+    }
+    // The folder it's in doesn't count.
+    q.query = "lease"
+    q.pick()
+    assert q.shown.len() == 2
+    q.query = "xyz"
+    q.pick()
+    assert q.shown.is_empty()
+}
+
+test "files are found through all folders but the ones programs keep" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d/a/b")?
+        std.sys.Fs.make_dir_all("/d/node_modules/z")?
+        std.sys.write_text("/d/a/b/lease.docx", "")?
+        std.sys.write_text("/d/node_modules/z/lease.js", "")?
+        std.sys.write_text("/d/release.txt", "")?
+        let q = start_quick("/d", Rules {})
+        q.query = "lease"
+        while q.walk_on() {}
+        q.pick()
+        assert q.shown.len() == 2
+        assert q.files[q.shown[0]] == "/d/a/b/lease.docx"
+    }
+}
+
+test "arrows and Enter open the file picked" {
+    let s = State { tree: Tree { root: "/d" } }
+    send(mut s, .QuickOpen)
+    let .Some(q) = std.mem.take(mut s.quick) else { assert false; return }
+    q.files = ["/d/one.txt", "/d/two.txt"]
+    q.query = "txt"
+    q.pick()
+    s.quick = .Some(move q)
+    send(mut s, .QuickMove { down: true })
+    send(mut s, .Enter)
+    assert s.quick.is_none()
+    assert s.todo.len() == 1 && s.todo[0] == .OpenPath { path: "/d/two.txt" }
+}
+
+test "to compare with, other versions of the file come first, then what's beside it" {
+    for (a, b) in [("/x/Lease v1.md", "/x/lease_final.md"), ("/x/deck (2).pptx", "/y/Deck.pptx"), ("/x/deal old.docx", "/x/deal new.docx")] { assert kin_name(a) == kin_name(b) }
+    assert kin_name("/x/2026.pdf") == "2026" && kin_name("/x/report 2025.pdf") == kin_name("/x/report-2026.pdf")
+    let q = Quick { without: "/d/Lease v1.md", ..start_quick("/d", Rules {}) }
+    q.add(["/d/a.txt", "/d/Lease v1.md", "/d/sub/Lease.md", "/d/z.md", "/d/Lease v2.md"])
+    let seen = [base_name(q.files[i]) for i in q.shown]
+    assert seen == ["Lease v2.md", "Lease.md", "z.md", "a.txt"]
+}
+
+test "files of the same name in the folders beside this one's are found" {
+    provide { std.sys.MemFs } {
+        for d in ["before", "after", "other"] { std.sys.Fs.make_dir_all("/d/$d")? }
+        for p in ["/d/before/a.docx", "/d/after/a.docx"] { std.sys.write_text(p, "x")? }
+        assert twins_of("/d/after/a.docx") == ["/d/before/a.docx"]
+    }
+}
+
+test "a file that isn't in the listed folder can be compared too" {
+    let s = State { path: "/e/a.txt", what: .Text }
+    s.doc = sample()
+    send(mut s, .CompareWith)
+    assert (match s.quick { .Some(q) => q.dirs.clone(), .None => [] }) == ["/e"]
+}
+
+test "one search lists files, folders, and what else can be done with the words" {
+    let s = State { path: "/d/a.pdf" }
+    s.tree.root = "/d"
+    s.doc = sample()
+    let q = Quick { query: "con", files: ["/d/icons.txt"], shown: [0], places: [PanelRow { path: "/d/Contracts", name: "Contracts" }, PanelRow { path: "/d/bacon", name: "bacon" }] }
+    // A folder that starts with it comes first.
+    assert found_rows(s, q) == [Listed.Place { i: 0 }, .File { i: 0 }, .Place { i: 1 }, .Inside]
+    s.quick = .Some(move q)
+    send(mut s, .QuickPick { index: 0 })
+    assert s.quick.is_none() && s.todo == [Todo.GoTo { dir: "/d/Contracts" }]
+    // Looking inside the files keeps the box, and Escape goes back to the names.
+    s.quick = .Some(Quick { query: "rent", files: ["/d/icons.txt"] })
+    send(mut s, .QuickPick { index: 0 })
+    assert inside(s)
+    send(mut s, .Escape)
+    assert !inside(s) && s.quick.is_some()
+}
+
+test "a folder right under the drive has its whole name" {
+    let s = State {}
+    for (root, dir, says) in [("/", "/عقود", "عقود"), ("C:\\", "C:\\Users", "Users"), ("/d", "/d/a/b", "a/b"), ("/d", "/d", "")] {
+        s.tree.root = root.clone()
+        assert place_of(s, dir) == says
+    }
+}
+
+test "a long list is taken in a part at a time" {
+    let all: Vec<str> = []
+    for i in 0..9000u64 { all.push("/d/note-$i.txt") }
+    let q = recent_quick("/d", ["/d/a.txt"], Rules {})
+    let at = q.add_some(all, 0)
+    assert at < 9000 && q.files.len() == at
+    while at < all.len() { at = q.add_some(all, at) }
+    assert q.files == all
+}
+
+test "the folders to start with come from the list, without reading the disk" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "/d/a.txt" }
+        s.tree.root = "/d"
+        s.tree.rows = [Row { path: "/d/one", name: "one", depth: 0, is_dir: true, open: true }, Row { path: "/d/one/in", name: "in", depth: 1, is_dir: true }, Row { path: "/d/a.txt", name: "a.txt", depth: 0, is_dir: false }]
+        let p = Panel {}
+        folders_here(mut p, s)
+        assert p.rows.len() == 1 && p.rows[0].path == "/d/one"
+        s.path = "/d/one/b.txt"
+        folders_here(mut p, s)
+        assert p.rows.len() == 1 && p.rows[0].path == "/d/one/in"
+    }
+}
+
+test "with no folder open, the search looks through the open file's own" {
+    let s = State { path: "/d/notes.md" }
+    send(mut s, .QuickOpen)
+    assert s.quick is .Some(q) && q.dirs == ["/d"]
+    s.quick = .None
+    s.tree.root = "/work"
+    send(mut s, .QuickOpen)
+    assert s.quick is .Some(q) && q.dirs == ["/work"]
+}

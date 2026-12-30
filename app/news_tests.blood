@@ -1,0 +1,67 @@
+namespace paperview
+
+test "versions compare by number" {
+    assert is_newer("0.10.0", "0.9.9") && is_newer("1.0", "0.9") && !is_newer("0.5.0", "0.5.0") && !is_newer("0.4.9", "0.5")
+}
+
+priv fn listed_release(tag: str, name: str, url: str, digest: str) -> str { "{\"tag_name\":\"$tag\",\"draft\":false,\"prerelease\":false,\"body\":\"x\",\"assets\":[{\"name\":\"$name\",\"browser_download_url\":\"$url\",\"digest\":\"$digest\",\"size\":5,\"state\":\"uploaded\"}]}" }
+
+test "only this program's own installer with a checksum counts as an update" {
+    let sha = "sha256:${"ab".repeat(32)}"
+    let good = "https://github.com/Taanviir/paperview/releases/download/v9.1.0/Paperview-Setup.exe"
+    let .Some(.Some(f)) = newest("[${listed_release("v9.0.0", SETUP_FILE, good, sha)},${listed_release("v9.1.0", SETUP_FILE, good, sha)}]") else { assert false; return }
+    assert f.version == "9.1.0" && f.sha == "ab".repeat(32)
+    for bad in [listed_release("v9.0.0", "Paperview-portable.zip", good, sha), listed_release("v9.0.0", SETUP_FILE, good, ""), listed_release("v9.0.0", SETUP_FILE, "https://evil.example/x.exe", sha), listed_release("v0.1.0", SETUP_FILE, good, sha)] {
+        let .Some(got) = newest("[$bad]") else { assert false; return }
+        assert got.is_none()
+    }
+    assert newest("<html>").is_none()
+}
+
+test "a download that isn't what GitHub said is thrown away" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Host.Memory } {
+        let s = State { installed: true }
+        let u = Updater {}
+        // Nothing is asked for until the user says so.
+        u.step(mut s, 1000, false)
+        assert s.update is .Unknown
+        u.ask()
+        // Not while the voice is coming, but as soon as it's here.
+        u.step(mut s, 1000, true)
+        assert s.update is .Unknown
+        u.step(mut s, 1000, false)
+        assert s.update is .Asking
+        std.sys.write_text(list_file(), "[${listed_release("v9.0.0", SETUP_FILE, "https://github.com/Taanviir/paperview/releases/download/v9.0.0/$SETUP_FILE", "sha256:${"ab".repeat(32)}")}]")?
+        u.step(mut s, 1001, false)
+        assert s.update is .Getting { .. }
+        std.sys.write_text(setup_file(), "not it")?
+        u.step(mut s, 1002, false)
+        assert s.update is .Failed && !std.sys.Fs.exists(setup_file())?
+    }
+}
+
+test "a new version is put in on closing, once it's checked, and isn't fetched twice" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Host.Memory } {
+        let sha = hash_of(b"the installer")
+        let list = "[${listed_release("v9.0.0", SETUP_FILE, "https://github.com/Taanviir/paperview/releases/download/v9.0.0/$SETUP_FILE", "sha256:$sha")}]"
+        std.sys.Fs.make_dir_all(dir_name(setup_file()))?
+        std.sys.write_text(setup_file(), "the installer")?
+        let s = State { installed: true, auto_update: true }
+        let u = Updater {}
+        u.step(mut s, 1000, false)
+        std.sys.write_text(list_file(), list)?
+        u.step(mut s, 1001, false)
+        // Kept from the last time, so it's ready at once.
+        assert s.update is .Ready { .. }
+        for (auto, installed, held, runs) in [(false, true, "the installer", 0u64), (true, false, "the installer", 0), (true, true, "something else", 0), (true, true, "the installer", 1)] {
+            std.sys.write_text(setup_file(), held)?
+            s.auto_update = auto
+            s.installed = installed
+            u.put_in(s)
+            assert [c.clone() for c in winshell.MemoryControl.calls() if c.starts_with("run_setup")].len() == runs
+        }
+        s.update = .Unknown
+        u.put_in(s)
+        assert [c.clone() for c in winshell.MemoryControl.calls() if c.starts_with("run_setup")].len() == 1
+    }
+}

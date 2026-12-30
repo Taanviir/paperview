@@ -1,0 +1,104 @@
+/// Paths as an agent writes them, which may be Linux ones from inside WSL, and as Paperview does.
+namespace agents
+
+/// What the agent, or whoever uses it, should know went wrong.
+@derive(Eq, Show)
+pub struct Wrong { pub why: str }
+
+/// Where an agent runs: its WSL distribution, or "" on Windows, and its folder, as it writes it.
+pub struct Side { pub distro: str = "", pub cwd: str = "" }
+
+priv fn has_drive(p: str) -> bool { p.len() >= 2 && std.text.is_ascii_alpha(p.byte(0)) && p.byte(1) == ':' }
+
+/// The part of a Windows path that `..` never leaves, and the rest.
+priv fn rooted(path: str) -> (str, str) {
+    let p = path.replace("/", "\\")
+    if p.starts_with("\\\\") {
+        let host = p.find_from("\\", 2) ?? p.len()
+        let share = if host < p.len() { p.find_from("\\", host + 1) ?? p.len() } else { host }
+        return (if share < p.len() { p[0..share + 1].clone() } else { "$p\\" }, if share < p.len() { p[share + 1..p.len()].clone() } else { "" })
+    }
+    // An agent can write a drive small, and Paperview's own paths have it large.
+    if has_drive(p) && p.len() > 2 && p.byte(2) == '\\' { return ("${std.text.ascii_upper_str(p[0..2].clone())}\\", p[3..p.len()].clone()) }
+    ("", p)
+}
+
+/// Joins two paths and takes out `.` and `..`.
+priv fn folded(base: str, more: str, by: str) -> str {
+    let kept: Vec<str> = []
+    for path in [base.clone(), more.clone()] {
+        for part in path.split(by) {
+            if part == "" || part == "." { continue }
+            if part == ".." { let _ = try kept.pop(); continue }
+            kept.push(part.clone())
+        }
+    }
+    std.text.join(kept, by)
+}
+
+priv fn on_windows(p: str, cwd: str) -> str {
+    let (root, rest) = rooted(p)
+    if root != "" { return "$root${folded("", rest, "\\")}" }
+    let (home, below) = rooted(cwd)
+    if has_drive(rest) {
+        let drive = std.text.ascii_upper_str(rest[0..2].clone())
+        let same = home.starts_with(drive)
+        return "$drive\\${folded(if same { below } else { "" }, rest[2..rest.len()].clone(), "\\")}"
+    }
+    "$home${folded(if rest.starts_with("\\") { "" } else { below }, rest, "\\")}"
+}
+
+pub fn to_paperview(p: str, side: Side) -> str fails { Wrong } {
+    if p.trim() == "" || p.contains("\0") { fail Wrong { why: "A path is missing." } }
+    if side.distro == "" || p.starts_with("\\\\") || has_drive(p) && p.len() > 2 && (p.byte(2) == '\\' || p.byte(2) == '/') { return on_windows(p, side.cwd) }
+    let full = "/${folded(if p.starts_with("/") { "" } else { side.cwd }, p, "/")}"
+    let n = full.len()
+    if n >= 6 && full.starts_with("/mnt/") && std.text.is_ascii_lower(full.byte(5)) && (n == 6 || full.byte(6) == '/') {
+        return "${std.text.ascii_upper_str(full[5..6].clone())}:${if n == 6 { "\\" } else { winshell.from_wsl(full[6..n].clone()) }}"
+    }
+    "\\\\wsl.localhost\\${side.distro}${winshell.from_wsl(full)}"
+}
+
+pub fn to_agent(p: str, side: Side) -> str {
+    if side.distro == "" { return p.clone() }
+    if winshell.in_wsl(p) is .Some((distro, inside)) { return if std.text.eq_ignore_ascii_case(distro, side.distro) { inside } else { p.clone() } }
+    if has_drive(p) && p.len() > 2 && p.byte(2) == '\\' { return "/mnt/${std.text.ascii_lower_str(p[0..1].clone())}${winshell.to_linux(p[2..p.len()])}" }
+    p.clone()
+}
+
+/// Copies JSON with every path in it, under `path` or in `files`, in the way of whoever reads it.
+fn push_mapped(mut out: std.bytes.Bytes, n: std.json.DocNode, side: Side, to_app: bool) fails { Wrong } {
+    if n.is_object() {
+        out.push_byte('{')
+        let it = n.fields()
+        let first = true
+        while it.next(n) is .Some(f) {
+            if !first { out.push_byte(',') }
+            first = false
+            let key = f.key_str()
+            std.json.push_str(mut out, key)
+            out.push_byte(':')
+            if key == "path" && f.value.is_str() { push_path(mut out, f.value, side, to_app)?; continue }
+            if key == "files" && f.value.is_array() { push_list(mut out, f.value, side, to_app, true)?; continue }
+            push_mapped(mut out, f.value, side, to_app)?
+        }
+        out.push_byte('}')
+    } else if n.is_array() { push_list(mut out, n, side, to_app, false)? } else { n.encode_into(mut out) }
+}
+
+priv fn push_path(mut out: std.bytes.Bytes, n: std.json.DocNode, side: Side, to_app: bool) fails { Wrong } {
+    let p = n.as_str() ?? ""
+    std.json.push_str(mut out, if to_app { to_paperview(p, side)? } else { to_agent(p, side) })
+}
+
+priv fn push_list(mut out: std.bytes.Bytes, n: std.json.DocNode, side: Side, to_app: bool, paths: bool) fails { Wrong } {
+    out.push_byte('[')
+    let it = n.elems()
+    let first = true
+    while it.next(n) is .Some(e) {
+        if !first { out.push_byte(',') }
+        first = false
+        if paths && e.is_str() { push_path(mut out, e, side, to_app)? } else { push_mapped(mut out, e, side, to_app)? }
+    }
+    out.push_byte(']')
+}

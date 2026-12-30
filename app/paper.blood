@@ -1,0 +1,129 @@
+/// The open PDF or slides, kept by the crew: it draws the pages, so scrolling never waits for one.
+namespace paperview
+
+pub struct Paper { pub path: str, pub seen: str = "", pub s: State, pub desk: Desk, turn: u64 = 0, sharp: Vec<f64> = [] }
+
+/// A page that's been drawn. `page` has its words and links, without what it's drawn from.
+pub struct Painted { pub path: str, pub turn: u64, pub i: u64, pub sharp: f32, pub page: page.Page, pub notes: Vec<(u64, Mark, str)> = [], pub missing: Vec<str> = [], pub bits: Option<paint.Bitmap> = .None }
+
+/// The most decoded pictures the crew holds on to. The drawn pages are with the graphics card, so
+/// these are only wanted again after a zoom.
+priv const HELD: u64 = 64000000
+
+/// Leaves the file with the crew. What goes to the window has the pages' sizes, and opens the file
+/// for itself only to print or search it.
+pub fn keep_paper(mut o: Opened) -> Option<Paper> {
+    if !o.desk.by_page() || o.s.doc.pages.is_empty() { return .None }
+    let light = State {}
+    o.s.gone_fonts = o.desk.missing_fonts()
+    for p in o.s.doc.pages { light.doc.pages.push(page.Page { w: p.w, h: p.h, spans: p.spans.clone(), links: p.links.clone() }) }
+    let away = o.desk.away()
+    let mine = State { path: o.path.clone(), what: o.s.what }
+    std.mem.swap(mut mine.doc, mut o.s.doc)
+    std.mem.swap(mut light.doc, mut o.s.doc)
+    std.mem.swap(mut away, mut o.desk)
+    let sharp = Vec.filled<f64>(mine.doc.pages.len(), 0.0)
+    for d in o.drawn { sharp[d.page] = (d.sharp * 4.0 / 3.0).to_f64() }
+    .Some(Paper { path: o.path.clone(), s: move mine, desk: move away, sharp: move sharp })
+}
+
+pub fn Paper.paint(mut p: Paper, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs, std.tasks.Tasks } {
+    let out = Painted { path: p.path.clone(), turn: turn, i: i, sharp: sharp, page: page.Page { w: 0.0, h: 0.0 } }
+    if i >= p.s.doc.pages.len() { return out }
+    if turn != p.turn {
+        p.desk.turn_pages(mut p.s, (turn + 4 - p.turn) % 4)
+        p.turn = turn
+        for k in 0..p.sharp.len() { p.sharp[k] = 0.0 }
+    }
+    let scale = (sharp * 4.0 / 3.0).to_f64()
+    p.desk.drop_past(mut p.s, HELD)
+    // Its pictures were read for a smaller size.
+    if scale > p.sharp[i] * 1.25 { p.desk.unmake(i); p.sharp[i] = scale }
+    p.desk.fine_as(mut p.s, scale)
+    p.s.notes.clear()
+    p.desk.ready(mut p.s, i)
+    let bits: Option<paint.Bitmap> = try paint.render_page(p.s.doc.pages[i], p.s.doc, mut p.desk.faces, scale)
+    out.bits = move bits
+    out.notes = p.s.notes.clone()
+    out.missing = p.desk.missing_fonts()
+    let from = p.s.doc.pages[i]
+    out.page = page.Page { w: from.w, h: from.h, spans: from.spans.clone(), links: from.links.clone() }
+    out
+}
+
+/// Asks for the pages that show and aren't drawn at this zoom, then the ones next to them, a couple
+/// at a time so that what's asked for is still wanted when its turn comes.
+pub fn next_page(s: State, asked: Vec<(u64, f32)>) -> Option<(u64, f32)> {
+    if asked.len() >= 2 { return .None }
+    let (first, end) = in_view(s, 0.0)
+    let (near, near_end) = in_view(s, drawn_ahead(s))
+    for (from, to) in [(first, end), (end, near_end), (near, first)] {
+        for i in from..to {
+            if s.zooming && !s.leaves[i].image.is_none() { continue }
+            let want = (i, sharp_for(s, i))
+            if s.leaves[i].edits == "" && (s.leaves[i].sharp != want.1 || s.leaves[i].lit != lit_on(s, i)) && !asked.contains(want) { return .Some(want) }
+        }
+    }
+    .None
+}
+
+/// A number for what's found on page `i`, or 0 when nothing is. White on dark can't be marked by darkening it.
+pub fn lit_on(s: State, i: u64) -> u64 {
+    if s.what == .Text && s.dark || s.what == .Picture || s.table.is_some() { return 0 }
+    let out: u64 = 14695981039346656037
+    let any = false
+    for (m, on, shape) in marks_on(s, i) {
+        if shape == .Box { continue }
+        any = true
+        for n in [(m.x * 10.0).to_u64(), (m.y * 10.0).to_u64(), (m.w * 10.0).to_u64(), if on { 1 } else { 0 }] { out = (out ^ n).wrapping_mul(1099511628211) }
+    }
+    for m in highlighter(s, i) { any = true; for n in [(m.0.x * 10.0).to_u64(), (m.0.y * 10.0).to_u64(), (m.0.w * 10.0).to_u64(), m.1.to_u64()] { out = (out ^ n).wrapping_mul(1099511628211) } }
+    let .Some(f) = s.find else { return if any { out } else { 0 } }
+    for k in 0..f.hits.len() {
+        let h = f.hits[k]
+        if h.from.page > i { break }
+        if h.to.page < i { continue }
+        any = true
+        for n in [h.from.page, h.from.span, h.from.at, h.to.page, h.to.span, h.to.at, if k == f.now { 1 } else { 0 }] { out = (out ^ n).wrapping_mul(1099511628211) }
+    }
+    if any { out } else { 0 }
+}
+
+/// Marks what's found on page `i` in its picture, and what agents say something about, as a pen would:
+/// the letters stay as dark as they were.
+pub fn light_up(s: State, i: u64, mut rgba: Vec<u8>, w: u64, h: u64) {
+    if lit_on(s, i) == 0 || i >= s.doc.pages.len() { return }
+    for (m, on, shape) in marks_on(s, i) {
+        let ink: [u64; 3] = match shape { .Box => continue, .Lines => if on { [255, 244, 209] } else { [255, 249, 229] }, .Words => if on { [255, 219, 100] } else { [255, 238, 182] } }
+        // The picture can be a pixel longer than the page.
+        let long = if m.y + m.h > s.doc.pages[i].h - 0.5 { Mark { h: m.h + 10.0, ..m } } else { m }
+        marker(mut rgba, w, h, w.to_f64() / s.doc.pages[i].w, long, ink)
+    }
+    for m in highlighter(s, i) { marker(mut rgba, w, h, w.to_f64() / s.doc.pages[i].w, m.0, mark_ink(.Highlight, m.1)) }
+    let .Some(f) = s.find else { return }
+    let p = s.doc.pages[i]
+    let unit = w.to_f64() / p.w
+    for k in 0..f.hits.len() {
+        if f.hits[k].from.page > i { break }
+        if f.hits[k].to.page < i { continue }
+        for m in marks(p, i, f.hits[k]) { marker(mut rgba, w, h, unit, m, if k == f.now { [255, 169, 64] } else { [255, 237, 140] }) }
+    }
+}
+
+/// What the user highlighted on page `i`, and in what colour.
+priv fn highlighter(s: State, i: u64) -> Vec<(Mark, u32)> {
+    let out: Vec<(Mark, u32)> = []
+    for t in s.stamps { if t.page == i && t.kind is .Highlight { how: .Highlight, boxes, rgb, .. } { for b in boxes { out.push((b, rgb)) } } }
+    out
+}
+
+priv fn marker(mut rgba: Vec<u8>, w: u64, h: u64, unit: f64, m: Mark, ink: [u64; 3]) {
+    let x0 = (std.f64.max(m.x, 0.0) * unit).to_u64()
+    let x1 = std.num.min((std.f64.max(m.x + m.w, 0.0) * unit).ceil().to_u64(), w)
+    let y0 = (std.f64.max(m.y, 0.0) * unit).to_u64()
+    let y1 = std.num.min((std.f64.max(m.y + m.h, 0.0) * unit).ceil().to_u64(), h)
+    for y in y0..y1 { for x in x0..x1 { for c in 0..3u64 {
+        let at = (y * w + x) * 4 + c
+        rgba[at] = (rgba[at].to_u64() * ink[c] / 255).to_u8()
+    } } }
+}

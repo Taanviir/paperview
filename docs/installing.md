@@ -1,59 +1,61 @@
-# Installing, updating and removing
+# Installing
 
-## Install
+The files are with the [latest release](https://github.com/Taanviir/paperview/releases/latest). To make them yourself, see [Development](development.md).
 
-1. [Download Paperview](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe) and open the file.
-2. If Windows says it "protected your PC", click **More info**, then **Run anyway**. Paperview has no paid certificate, so Windows doesn't know it yet.
-3. Wait for it to open by itself. That takes about a minute, most of it Windows checking the new files.
+## Windows: the installer
 
-The first time, Paperview asks which folders to keep in the sidebar, whether to open your files with it, and whether to update by itself.
+Run `Paperview-Setup.exe`. Windows warns the first time, because the app isn't signed. Click "More info", then "Run anyway".
 
-It installs only for you, without admin rights. You get shortcuts in the Start menu and on the desktop, **Open with Paperview** when you right-click a Word document, PDF or slide deck, and **Open folder in Paperview** on a folder.
+It installs for your Windows user, without admin rights, into `%LOCALAPPDATA%\Programs\Paperview`. It adds:
 
-Files that open in Paperview get an icon for their type in File Explorer: red for PDFs, blue for Word, green for spreadsheets and so on. If yours shows Paperview's own icon, it was set with **Open with**. Choose Paperview for that type in Windows Settings, under **Apps > Default apps > Paperview**, and it gets its own.
+- Paperview under "Open with" for the file types it opens
+- "Open with Paperview" in the right-click menu of .docx, .pdf and .pptx files
+- "Open folder in Paperview" when you right-click a folder, or empty space inside one. On Windows 11 that's under "Show more options".
+- Start menu and desktop shortcuts
+- an entry in Windows Settings, under Apps
 
-### Open PDFs and other files with Paperview
+Windows doesn't let an app make itself the default. **Settings** in Paperview has **Choose in Windows Settings**, where you can pick it for each file type.
 
-Windows lets only you decide this. Open **⋯ → Settings → Choose files…**, click a type such as .pdf in the list, and pick Paperview.
+## Windows: the zip
 
-## Update
-
-Paperview looks for a new version when you ask: **⋯ → Settings → Check for updates**. Look now and then, as new versions also fix problems.
-
-Or say yes to automatic updates when Paperview first asks, or later in Settings (Ctrl+,). It then looks when it starts and every few hours, downloads a new version in the background, and updates the next time you close it.
-
-To update right away, click **Update ready** in the top bar, then **Restart to update**. Paperview closes, updates, and opens again where you were.
-
-**Settings** also shows your version, and **What's new** at its foot. Paperview asks GitHub for the newest version, and sends nothing about you or your files. [What Paperview sends and keeps](https://taanviir.github.io/paperview/privacy.html) has the rest.
-
-## Remove
-
-If you switched on **Agents**, switch it off first. That takes away what Paperview added to Claude Code, Codex and Pi.
-
-1. Open Windows **Settings → Apps → Installed apps**, find Paperview, and choose **Uninstall**.
-2. Paperview asks once. Your documents always stay where they are.
-3. Tick **Also delete my signatures, pinned folders and settings** if you want those gone too. Leave it unticked if you might come back.
-
-## The portable version
-
-[The portable version](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-portable.zip) runs without installing, for example from a USB stick. Right-click the zip, choose **Extract All**, and open `Paperview.exe` in the Paperview folder. Keep the folder together.
-
-It can't update itself. It looks for a new version when you press **Check for updates**, or by itself if you allowed that. If there is one, a button in the top bar opens About, which has the download page. To remove it, delete the folder. Its settings are in `%APPDATA%\Paperview`.
+`Paperview-portable.zip` runs without installing. Extract it and open `Paperview.exe`.
 
 ## Linux
 
-It's for 64-bit Intel and AMD PCs. Download the file for yours, and install it from the folder it's in:
+There are three files, for Ubuntu 24.04, Debian 13, Fedora 39 or anything newer:
 
-| System | File | Install |
-| --- | --- | --- |
-| Debian, Ubuntu | [Paperview-amd64.deb](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-amd64.deb) | `sudo apt install ./Paperview-amd64.deb` |
-| Red Hat, Fedora | [Paperview-x86_64.rpm](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.rpm) | `sudo dnf install ./Paperview-x86_64.rpm` |
-| Others | [Paperview-x86_64.AppImage](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-x86_64.AppImage) | `chmod +x Paperview-x86_64.AppImage`, then open it |
+- **.deb**, for Ubuntu, Debian and Mint: `sudo apt install ./Paperview-amd64.deb`
+- **.rpm**, for Fedora: `sudo dnf install ./Paperview-x86_64.rpm`
+- **AppImage**, for the rest. Make it executable and open it.
 
-Quick look and agents only work on Windows. Paperview can tell you when a new version is out, but doesn't install it: download the new file and install it the same way.
+The first two also install what plays videos (GStreamer) and shows web pages and emails (WebKitGTK). The AppImage uses the ones you have. Without them everything else still works.
 
-To remove it, run `sudo apt remove paperview` or `sudo dnf remove paperview`, or delete the AppImage. Your settings stay in `~/.config/Paperview` until you delete that folder.
+Word and Excel files look closest to the original with the Carlito font, `fonts-crosextra-carlito` on Ubuntu. Chinese, Japanese and Korean need a font too, such as `fonts-noto-cjk`.
 
-## Building it yourself
+Some things work only on Windows: Quick look, updating by itself, and choosing file types in Settings.
 
-See [development.md](development.md). `pnpm build:win` makes the installer and `pnpm install:win` runs it.
+## Updates
+
+Paperview looks for a new release when you click **Check for updates** in Settings.
+
+In an installed copy you can switch on **Update automatically**. It then asks GitHub when it starts and every six hours, and puts a new version in when you close Paperview.
+
+An installed copy downloads the update, checks that it arrived whole, and shows **Update** at the top. It's kept until it's installed, so it isn't downloaded again. A copy from the zip shows **New version**, and you download that one yourself.
+
+## Your settings
+
+Settings, signatures, earlier versions and unsaved edits are in `%LOCALAPPDATA%\Paperview`, or `~/.local/share/Paperview` on Linux.
+
+## Coming from 0.10 or older
+
+Up to 0.10, Paperview was another program, built on Electron. It finds this one as an update, or you run the installer over it. The first time it starts, this one brings over your theme, signatures, pinned folders, earlier versions of files, unsaved text, agents and their comments, and whether quick look and automatic updates were on.
+
+These start over: hidden folders, the width of the sidebar, the speed and voice of Read aloud, and where you were in each file. What you'd put on a page or filled in and not saved when it crashed doesn't come along either, so open that file and save it before you update.
+
+The older one's own copy stays in `%APPDATA%\Paperview`, or `~/.config/Paperview` on Linux, and nothing writes to it. To go back, uninstall Paperview without ticking the box and install [0.10.0](https://github.com/Taanviir/paperview/releases/tag/v0.10.0). Then switch **Agents** off and on, if you use them. Once you're sure, you can delete that folder.
+
+## Removing it
+
+If you switched on **Agents**, switch it off in Settings first: uninstalling leaves Claude Code, Codex and Pi set up to start Paperview.
+
+On Windows, uninstall it in Windows Settings, under Apps. Tick "My signatures, earlier versions and settings" to delete those too. If you used the zip, switch off **Quick look** first, then delete its folder and `%LOCALAPPDATA%\Paperview`.

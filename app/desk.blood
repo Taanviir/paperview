@@ -1,0 +1,1237 @@
+/// Reading the open document a page at a time, with the fonts its pages use.
+namespace paperview
+
+pub struct Desk {
+    pub faces: paint.Faces = paint.Faces.new()
+    pub pdf: Option<pdfpage.File> = .None
+    /// The computer's font files, and what's in them once that's been needed.
+    pub places: Places = Places {}
+    /// Every page is wanted at once, so none is let go of to make room.
+    priv whole: bool = false
+    pub library: font.Library = font.Library.new()
+    /// What sets the text of a document Paperview lays out itself. Its fonts are in `faces`, but for
+    /// while it's out.
+    priv book: Option<layout.Book> = .None
+    priv plain: Option<textpage.Plain> = .None
+    priv changes: Option<textpage.Changes> = .None
+    /// Its lines are the file's own, which those of JSON that was laid out aren't.
+    priv whole_lines: bool = false
+    priv table: Option<Table> = .None
+    priv deck: Option<slides.Deck> = .None
+    /// Where the open Word document's paragraphs start, to hang signatures from.
+    priv starts: Vec<word.Start> = []
+    priv pictures: word.Pictures = word.Pictures {}
+    /// What the open PDF was unlocked with, needed again to save it.
+    priv password: str = ""
+    /// The fonts typed text is set in, tried in order for each letter.
+    priv typed: Option<paint.Faces> = .None
+    /// What was asked for besides the usual ones.
+    priv typed_as: Vec<pdfsave.Wanted> = []
+    /// The fonts of `State.doc` that `faces` has, by place.
+    priv have: Vec<bool> = []
+    /// The pages of `State.doc` that have been read.
+    priv made: Vec<bool> = []
+    /// The crew has the open PDF or slides. This desk reads the file for itself when it has to.
+    pub is_away: bool = false
+    /// The pages whose words are in `State.doc`.
+    priv worded: Vec<bool> = []
+    /// The crew is reading the words of every page.
+    pub wording: bool = false
+}
+
+/// Decoded pictures past this are let go of, and read again if their page comes back.
+priv const MAX_PICTURES: u64 = 400000000
+
+pub fn Desk.clear(mut d: Desk) {
+    d.pdf = .None
+    d.faces = paint.Faces.new()
+    d.have.clear()
+    d.made.clear()
+    d.book = .None
+    d.plain = .None
+    d.changes = .None
+    d.table = .None
+    d.deck = .None
+    d.starts.clear()
+    d.pictures = word.Pictures {}
+    d.password = ""
+    d.is_away = false
+    d.worded.clear()
+    d.wording = false
+}
+
+/// Takes the book out to set text with, fonts and all. `book_in` puts it back.
+fn Desk.book_out(mut d: Desk) -> Option<layout.Book> {
+    let .Some(b) = std.mem.take(mut d.book) else { return .None }
+    std.mem.swap(mut b.painter, mut d.faces)
+    .Some(move b)
+}
+
+fn Desk.book_in(mut d: Desk, move b: layout.Book) {
+    std.mem.swap(mut b.painter, mut d.faces)
+    d.book = .Some(move b)
+}
+
+/// Has what the editor sets its text with. A page that was shown by the browser came without.
+pub fn Desk.for_editing(mut d: Desk) needs { std.sys.Fs } {
+    if d.book.is_some() { return }
+    d.list_fonts()
+    d.book_in(layout.Book.new(d.library.clone()))
+}
+
+/// Reads font files for `layout`.
+pub layer DiskFonts: layout.FontFiles needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { layout.Unreadable } {
+        let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        match move got { .Some(b) => b, .None => fail layout.Unreadable { path: path.clone() } }
+    }
+}
+
+pub const MAX_PICTURE_FILE: u64 = 100000000
+priv const MAX_CARD_FILE: u64 = 20000000
+
+/// Pictures a Markdown file shows from its own folder. Nothing is fetched from the internet.
+pub layer Beside(dir: str, places: Places): textpage.Pictures needs { std.sys.Fs, std.tasks.Tasks } {
+    fn load(src: str) -> Option<page.Picture> {
+        if src.contains(":") || src.starts_with("//") || src.starts_with("\\") { return .None }
+        let path = join(dir, from_url(src))
+        let img: Option<image.Image> = try load_image(path, places)
+        match move img { .Some(i) => .Some(page.Picture { w: i.w, h: i.h, rgba: move i.pixels }), .None => .None }
+    }
+}
+
+/// Only Windows can read these.
+pub fn needs_windows(path: str) -> bool { ext_of(path) == "avif" || ext_of(path) == "ico" }
+
+pub fn any_picture(path: str, places: Places) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let .Some(f) = picture_at(path, places, { _w, _h => 1.0 }) else { return .None }
+    .Some(move f.img)
+}
+
+pub fn load_image(path: str, places: Places) -> image.Image needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+    if ext_of(path) == "svg" { return draw_svg(path, places, { _w, _h => 1.0 })?.img }
+    let (img, tag) = load_raw(path)?
+    upright(move img, tag)
+}
+
+/// A picture as the file has it, and the tag that says which way up it goes.
+pub fn load_raw(path: str) -> (image.Image, u64) needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)?
+    if ext_of(path) == "heic" || ext_of(path) == "heif" {
+        let got: Option<heic.Photo> = try heic.decode(bytes.view_of())
+        let .Some(p) = std.mem.take(mut got) else { fail image.Error.Unsupported }
+        return (image.Image { w: p.w, h: p.h, pixels: std.mem.take(mut p.rgba) }, 1)
+    }
+    let img = image.decode(bytes.view_of(), image.Caps.default())?
+    if icc.in_picture(bytes.view_of()) is .Some(p) { p.over(mut img.pixels) }
+    (move img, tag_of(bytes.view_of()))
+}
+
+/// Draws an SVG at the share of its size that `share` gives, which can be more than 1.
+pub fn draw_svg(path: str, places: Places, share: |u32, u32| -> f32) -> Fitting needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)?
+    let book = layout.Book.new(if svgpage.has_words(bytes.view_of()) { read_library(places) } else { font.Library.new() })
+    let read: Option<svgpage.Drawing> = provide { DiskFonts } { try svgpage.open(bytes.view_of(), mut book) }
+    let .Some(d) = move read else { fail image.Error.Malformed }
+    let drawn: Option<paint.Bitmap> = try paint.render_clear(d.doc.pages[0], d.doc, mut book.painter, share(d.w, d.h).to_f64())
+    let .Some(b) = move drawn else { fail image.Error.PixelLimit { w: d.w, h: d.h } }
+    Fitting { img: image.Image { w: b.w, h: b.h, pixels: move b.rgba }, w: d.w, h: d.h }
+}
+
+/// The width of a text page, in points: 820 window units.
+priv const TEXT_W: f64 = 615.0
+priv const SMALL_W: f64 = 450.0
+
+/// Shows a text, code or Markdown file.
+pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs { std.tasks.Tasks, std.sys.Fs } {
+    d.list_fonts()
+    let book = layout.Book.new(d.library.clone())
+    let text = letters.decode(bytes)
+    // Old Macs end a line with this alone.
+    if text.contains("\r") { text = text.replace("\r\n", "\n").replace("\r", "\n") }
+    let laid = false
+    if ext_of(path) == "json" { if textpage.lay_json(text) is .Some(t) { text = t.clone(); laid = true } }
+    let look = if s.dark { textpage.dark() } else { textpage.light() }
+    let ext = ext_of(path)
+    provide { DiskFonts, Beside(dir_name(path), d.places) } {
+        if ext == "md" || ext == "markdown" {
+            let r = textpage.markdown(text, look, if s.small { SMALL_W } else { TEXT_W }, mut book)
+            for p in r.doc.pages { d.lay(mut s, p.w, p.h); d.made[d.made.len() - 1] = true }
+            for h in r.headings { s.heads.push(Lead { title: h.text.clone(), depth: std.num.max(h.level, 1) - 1, page: h.page.to_u64(), down: h.y }) }
+            s.codes = r.code.clone()
+            for p in r.places { s.places.push((p.id.clone(), p.page.to_u64(), p.y)) }
+            s.doc = r.doc.clone()
+        } else {
+            s.code = s.as_code && is_code(path)
+            s.code_w = viewer_w(s)
+            d.whole_lines = !laid
+            let p = if s.code { textpage.Plain.open_code(move text, base_name(path), look, textpage.Code { wrap: if s.wrap_code { .Some((s.code_w * 0.75).to_f64()) } else { .None }, numbers: !laid }, mut book) } else { textpage.Plain.open(move text, base_name(path), look, TEXT_W, mut book) }
+            s.gutter = if s.code { p.left } else { 0.0 }
+            for i in 0..p.count() {
+                let (w, h) = p.size(i)
+                s.doc.pages.push(page.Page { w: w, h: h })
+                d.lay(mut s, w, h)
+            }
+            d.plain = .Some(move p)
+        }
+    }
+    s.what = .Text
+    d.book_in(move book)
+}
+
+/// Shows a file beside what it was in the last commit. False when they aren't both text.
+pub fn Desk.open_changes(mut d: Desk, mut s: State, before: [u8], now: [u8], path: str, mut diff: Diff) -> bool needs { std.sys.Fs } {
+    if looks_binary(before) || looks_binary(now) { return false }
+    d.list_fonts()
+    let book = layout.Book.new(d.library.clone())
+    s.gutter = 0.0
+    s.code_w = viewer_w(s)
+    d.whole_lines = false
+    let look = if s.dark { textpage.dark() } else { textpage.light() }
+    let c = provide { DiskFonts } { textpage.Changes.open(letters.decode(before), letters.decode(now), base_name(path), look, ((s.code_w - LANE - 2.0 * MARGIN).floor() * 0.75).to_f64(), diff.unfolded, diff.moved, mut book) }
+    diff.steps = c.steps.clone()
+    for i in 0..c.count() {
+        let (w, h) = c.size(i)
+        s.doc.pages.push(page.Page { w: w, h: h })
+        d.lay(mut s, w, h)
+    }
+    d.changes = .Some(move c)
+    s.what = .Text
+    d.book_in(move book)
+    true
+}
+
+priv fn Desk.lay(mut d: Desk, mut s: State, w: f64, h: f64) {
+    s.leaves.push(Leaf { w: (w * 4.0 / 3.0).to_f32(), h: (h * 4.0 / 3.0).to_f32() })
+    d.made.push(false)
+}
+
+pub fn Desk.open_sheet(mut d: Desk, mut s: State, move bytes: Vec<u8>, ext: str) needs { std.sys.Fs } fails { sheet.Error } {
+    let b = sheet.open(move bytes, ext)?
+    let info = TableInfo { names: b.names(), active: b.first() }
+    for i in 0..info.names.len() { info.hides.push(b.hides(i)) }
+    d.list_fonts()
+    let book = layout.Book.new(d.library.clone())
+    let t = provide { DiskFonts } { fitted_table(move b, info.active, mut book)? }
+    t.tell(mut info)
+    info.first_xs = t.xs.clone()
+    s.table = .Some(move info)
+    bring_tab(mut s)
+    note_cut(mut s, t)
+    d.table = .Some(move t)
+    d.book_in(move book)
+}
+
+pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { std.sys.Fs } fails { word.Error } {
+    d.list_fonts()
+    let book = layout.Book.new(d.library.clone())
+    let w = provide { DiskFonts } { word.open(move bytes, mut book)? }
+    for p in w.pages.pages { d.lay(mut s, p.w, p.h) }
+    s.doc = move w.pages
+    d.starts = move w.starts
+    for h in w.headings { s.heads.push(Lead { title: h.title.clone(), depth: std.num.max(h.depth, 1) - 1, page: h.page.to_u64(), down: h.y }) }
+    for p in w.places { s.places.push((p.0.clone(), p.1.to_u64(), p.2)) }
+    d.pictures = move w.pictures
+    if w.left_out { s.short = "Part of this document is a web page inside it, which isn't shown." }
+    s.what = .Word
+    s.signable = true
+    d.book_in(move book)
+}
+
+pub fn Desk.open_slides(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { std.sys.Fs } fails { slides.Error } {
+    let k = slides.open(move bytes)?
+    let (w, h) = k.size()
+    for _ in 0..k.count() {
+        s.doc.pages.push(page.Page { w: w, h: h })
+        d.lay(mut s, w, h)
+    }
+    d.list_fonts()
+    d.book_in(layout.Book.new(d.library.clone()))
+    d.deck = .Some(move k)
+    s.signable = true
+    s.what = .Slides
+}
+
+pub fn Desk.show_tab(mut d: Desk, mut s: State, i: u64) needs { std.sys.Fs } fails { sheet.Error } {
+    if s.table.is_none() { return }
+    // One that can't be read leaves the sheet that's open where it is.
+    let t = match d.table { .Some(old) => open_table(old.book.clone(), i)?, .None => return }
+    if d.book_out() is .Some(book) {
+        provide { DiskFonts } { t.lay_out(mut book) }
+        d.book_in(move book)
+    }
+    let .Some(info) = std.mem.take(mut s.table) else { return }
+    let was = info.active
+    let back = KeptSheet { tab: i }
+    for k in info.kept { if k.tab == i { back = k.clone() } }
+    info.kept.retain({ k => k.tab != was && k.tab != i })
+    info.kept.push(KeptSheet { tab: was, x: info.x, y: info.y, only: info.only.clone() })
+    t.leave_only(back.only)
+    info.only = back.only.clone()
+    info.active = i
+    info.x = back.x
+    info.y = back.y
+    info.row = .None
+    info.lit.clear()
+    info.said_for = .None
+    t.tell(mut info)
+    info.first_xs = t.xs.clone()
+    info.rev = 0
+    info.sel = .None
+    info.grip = .None
+    info.drawn = .None
+    if s.find is .Some(f) { s.find = .Some(Find { query: f.query.clone() }) }
+    s.table = .Some(move info)
+    bring_tab(mut s)
+    note_cut(mut s, t)
+    d.table = .Some(move t)
+}
+
+/// For a sheet that only the other of two workbooks has.
+pub fn Desk.show_no_tab(mut d: Desk, mut s: State) {
+    if std.mem.take(mut d.table) is .Some(t) {
+        t.gone = true
+        t.note = ""
+        t.xs = [0.0, 0.0]
+        t.ys = [0.0, 0.0]
+        t.pin = Rows {}
+        if std.mem.take(mut s.table) is .Some(info) {
+            t.tell(mut info)
+            info.frozen_cols = 0
+            info.sel = .None
+            info.drawn = .None
+            s.table = .Some(move info)
+        }
+        d.table = .Some(move t)
+    }
+}
+
+/// Opens on the sheet that was shown last, where it was left.
+pub fn Desk.back_to_sheet(mut d: Desk, mut s: State) needs { std.sys.Fs } {
+    for p in s.spots.clone() {
+        if p.path != s.path { continue }
+        let (n, now) = match s.table { .Some(t) => (t.names.len(), t.active), .None => (0u64, 0u64) }
+        if p.tab != now && p.tab < n { let _: Option<()> = try d.show_tab(mut s, p.tab) }
+        if p.zoom > 0.0 { s.zoom = p.zoom.to_f32() }
+        if std.mem.take(mut s.table) is .Some(t) { if t.active == p.tab { t.x = p.across; t.y = p.at }; s.table = .Some(move t) }
+        slide(mut s, 0.0, 0.0)
+    }
+}
+
+priv fn note_cut(mut s: State, t: Table) {
+    s.short = if t.sheet.cut { "This sheet is too big or damaged to show whole. It stops at row ${t.sheet.rows}." } else { "" }
+}
+
+/// Wraps the text again in a column that has another width. A long sheet waits for that until the mouse lets go.
+priv fn Desk.fit_rows(mut d: Desk, mut s: State) needs { std.sys.Fs } {
+    let .Some(info) = std.mem.take(mut s.table) else { return }
+    let .Some(book) = d.book_out() else { s.table = .Some(move info); return }
+    if std.mem.take(mut d.table) is .Some(t) {
+        if info.xs != t.xs { t.xs = info.xs.clone(); t.stale = true }
+        if t.stale && !t.gone && (t.sheet.rows < 20000 || info.grip is .None) {
+            provide { DiskFonts } { t.set_rows(mut book) }
+            t.stale = false
+            info.ys = t.ys.clone()
+        }
+        d.table = .Some(move t)
+    }
+    d.book_in(move book)
+    s.table = .Some(move info)
+}
+
+/// The sheet as the window shows it now, if that has changed since it was last drawn.
+pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> needs { std.sys.Fs } {
+    d.fit_rows(mut s)
+    let .Some(info) = s.table else { return .None }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let said = marked_cells(s)
+    let shot = TableShot { x: info.x, y: info.y, w: viewer_w(s), h: table_h(s), sharp: shown_zoom(s) * s.scale, dark: s.dark, active: info.active, sel: info.sel, reading: info.row.is_some(), rev: info.rev, lit: info.lit.len(), said: said_code(said) }
+    if info.drawn == .Some(shot) || shot.w < 1.0 || shot.h < 1.0 { return .None }
+    let .Some(book) = d.book_out() else { return .None }
+    let out: Option<paint.Bitmap> = .None
+    if std.mem.take(mut d.table) is .Some(k) {
+        k.sel = info.sel
+        k.reading = info.row.is_some()
+        k.lit = info.lit.clone()
+        k.said = said.clone()
+        d.table = .Some(move k)
+    }
+    let made: Option<page.Page> = .None
+    if d.table is .Some(t) {
+        made = .Some(provide { DiskFonts } { draw_table(t, shot.w.to_f64() / unit, shot.h.to_f64() / unit, shot.x, shot.y, shot.dark, mut book) })
+    }
+    d.book_in(move book)
+    if made is .Some(p) { out = try paint.render(p, page.Doc {}, mut d.faces, unit * s.scale.to_f64(), 0, .None) }
+    if std.mem.take(mut s.table) is .Some(now) {
+        now.drawn = .Some(shot)
+        s.table = .Some(move now)
+    }
+    out
+}
+
+/// Shows a line of the open text, from 1, and selects it.
+pub fn Desk.go_to_line(mut d: Desk, mut s: State, line: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+    if !d.whole_lines || line == 0 || s.edit.is_some() { return }
+    let .Some(p) = d.plain else { return }
+    let .Some(book) = d.book_out() else { return }
+    let (i, y) = provide { DiskFonts } { p.place_of(line - 1, mut book) }
+    d.book_in(move book)
+    if i >= s.leaves.len() { return }
+    d.ready(mut s, i)
+    s.scroll = top_of(s, i) + y.to_f32() * shown_zoom(s) * 4.0 / 3.0 - viewer_h(s) / 3.0
+    settle(mut s)
+    if line_beside(s.doc.pages[i], y) is .Some((a, b)) { s.selected = .Some(Range { from: Spot { page: i, span: a, at: 0 }, to: Spot { page: i, span: b, at: s.doc.pages[i].spans[b].text.len() } }) }
+}
+
+/// Back from the editor, the line that was at its top is at the top here.
+pub fn Desk.stay_at(mut d: Desk, mut s: State, at: (u64, f64, f64)) needs { std.sys.Fs } {
+    if s.leaves.is_empty() { return }
+    let laid: Option<(u64, f64)> = .None
+    if d.whole_lines && d.plain.is_some() && at.0 > 0 {
+        if d.book_out() is .Some(book) {
+            if d.plain is .Some(p) { laid = .Some(provide { DiskFonts } { p.top_of(at.0, mut book) }) }
+            d.book_in(move book)
+        }
+    }
+    s.scroll = match laid {
+        .Some(p) => top_of(s, p.0) + (p.1 + at.1).to_f32() * shown_zoom(s) * 4.0 / 3.0
+        .None => at.2.to_f32() * std.f32.max(content_h(s) - viewer_h(s), 0.0)
+    }
+    settle(mut s)
+}
+
+/// The editor as the window shows it now, if that has changed since it was last drawn.
+/// The line of the file at the top of the view, from 0, and how far into it that is, in points.
+pub fn Desk.line_in_view(mut d: Desk, s: State) -> Option<(u64, f64)> needs { std.sys.Fs } {
+    let (i, _) = in_view(s, 0.0)
+    if !d.whole_lines || i >= s.leaves.len() || (i == 0 && s.scroll <= 0.0) { return .None }
+    let .Some(p) = d.plain else { return .None }
+    let .Some(book) = d.book_out() else { return .None }
+    let y = std.f32.max(s.scroll - top_of(s, i), 0.0) / shown_zoom(s) * 0.75
+    let at = provide { DiskFonts } { p.line_at(i, y.to_f64(), mut book) }
+    d.book_in(move book)
+    .Some(at)
+}
+
+pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> needs { std.sys.Fs } {
+    // Asked while the state still has the editor, as its size and zoom depend on there being one.
+    let zoom = shown_zoom(s)
+    let unit = (zoom * 4.0 / 3.0).to_f64()
+    let w = viewer_w(s)
+    let h = viewer_h(s) - STATUS_H
+    let .Some(t) = std.mem.take(mut s.edit) else { return .None }
+    if !t.measured { if d.book_out() is .Some(book) { t.cell = provide { DiskFonts } { cell_of(mut book) }; d.book_in(move book); t.measured = true } }
+    let cols = std.f64.max((w.to_f64() / unit - t.gutter() - 12.0) / t.cell, 10.0).to_u64()
+    t.wide = w.to_f64() / unit
+    t.tall = h.to_f64() / unit
+    t.lay_out(cols)
+    if std.mem.take(mut t.start_at) is .Some((line, down)) {
+        let k = std.num.min(line, t.e.lines.len() - 1)
+        t.e.put(Pos { line: k, at: 0 }, false)
+        t.scroll = t.tops[k].to_f64() * ROW + ABOVE + down
+    }
+    if std.mem.take(mut t.start_share) is .Some(share) {
+        t.scroll = share * std.f64.max(t.height() - t.tall, 0.0)
+        // The caret is in view, so the first key doesn't jump back up.
+        let k = t.top_line().0
+        t.e.put(Pos { line: if share > 0.0 { std.num.min(k + 1, t.e.lines.len() - 1) } else { k }, at: 0 }, false)
+    }
+    t.keep_in(h.to_f64() / unit)
+    let shot = EditShot { looked: t.e.looked, side: t.side, wrap: t.wrap, on_clash: t.on_clash, clashes: t.clash.len(), rev: t.e.rev, caret: t.e.caret, anchor: t.e.anchor, scroll: t.scroll, w: w, h: h, sharp: zoom * s.scale, dark: s.dark }
+    let out: Option<paint.Bitmap> = .None
+    if t.drawn != .Some(shot) && w > 1.0 && h > 1.0 {
+        if d.book_out() is .Some(book) {
+            let p = provide { DiskFonts } { draw_editor(mut t, s.path, w.to_f64() / unit, h.to_f64() / unit, s.dark, mut book) }
+            d.book_in(move book)
+            out = try paint.render(p, page.Doc {}, mut d.faces, unit * s.scale.to_f64(), 0, .None)
+        }
+        t.drawn = .Some(shot)
+    }
+    s.edit = .Some(move t)
+    out
+}
+
+/// A small picture of a file for its card: the picture itself, or its first page.
+pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    match kind_of(path) {
+        .Image => {
+            let .Some(f) = picture_at(path, d.places, { w, h => thumb_size(w.to_f64(), h.to_f64()).0.to_f32() / w.to_f32() }) else { return .None }
+            .Some(move f.img)
+        }
+        .Sheet => {
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_CARD_FILE)
+            let .Some(b) = move bytes else { return .None }
+            let read: Option<sheet.Book> = try sheet.open(b.into_vec(), ext_of(path))
+            let .Some(k) = move read else { return .None }
+            let first = k.first()
+            k.most_rows = 60
+            d.for_editing()
+            let .Some(book) = d.book_out() else { return .None }
+            let made: Option<page.Page> = provide { DiskFonts } { try { table_card(fitted_table(move k, first, mut book)?, dark, mut book) } }
+            d.book_in(move book)
+            let .Some(p) = made else { return .None }
+            let drawn: Option<paint.Bitmap> = try paint.render(p, page.Doc {}, mut d.faces, CARD_SHEET_W * 2.0 / p.w, 0, .None)
+            match move drawn { .Some(x) => .Some(image.Image { w: x.w, h: x.h, pixels: move x.rgba }), .None => .None }
+        }
+        .Pdf | .Word | .Slides | .Text => {
+            let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind_of(path) == .Pdf { MAX_PICTURE_FILE } else { MAX_CARD_FILE })
+            let .Some(b) = move bytes else { return .None }
+            // A desk of its own, so the open file's pages and fonts are left alone.
+            let own = Desk { places: d.places.clone(), library: d.library.clone() }
+            let s = State { path: path.clone(), dark: dark }
+            if kind_of(path) == .Text { if looks_binary(b.view_of()) { return .None }; own.open_text(mut s, b.view_of(), path) } else { read_in(mut own, mut s, b.into_vec(), path, "") }
+            let out: Option<image.Image> = .None
+            if s.doc.pages.len() > 0 {
+                own.ready(mut s, 0)
+                // Text can be one long page: its start says enough.
+                let p = page.Page { h: std.f64.min(s.doc.pages[0].h, s.doc.pages[0].w * ((THUMB_H - LEAF_TOP) / LEAF_W).to_f64()), ..s.doc.pages[0].clone() }
+                let w = LEAF_W.to_f64() * 2.0
+                let drawn: Option<paint.Bitmap> = try paint.render(p, s.doc, mut own.faces, w / p.w, 0, .None)
+                if move drawn is .Some(x) { out = .Some(image.Image { w: x.w, h: x.h, pixels: move x.rgba }) }
+            }
+            if d.library.is_empty() { d.library = own.library.clone() }
+            out
+        }
+        _ => .None
+    }
+}
+
+/// What to say when a PDF won't open.
+pub fn pdf_trouble(e: pdfpage.Error, name: str) -> str {
+    match e {
+        .NeedsPassword => ""
+        .WrongPassword => "That password doesn't open it."
+        .NotPdf => "$name isn't a PDF."
+        .Unsupported { .. } => "$name uses something Paperview can't read yet."
+        _ => "$name is damaged."
+    }
+}
+
+pub fn Desk.open_pdf(mut d: Desk, mut s: State, move data: Vec<u8>, password: str) fails { pdfpage.Error } {
+    let f = pdfpage.File.open(move data, password)?
+    d.password = password.clone()
+    s.signable = true
+    s.locked = !pdfsave.allowed(f).change
+    let form = pdfsave.form(mut f)
+    s.form = if form.fields.is_empty() { .None } else { .Some(move form) }
+    for i in 0..f.count() {
+        let (w, h) = f.size(i)
+        s.doc.pages.push(page.Page { w: w, h: h })
+        d.lay(mut s, w, h)
+    }
+    d.pdf = .Some(move f)
+}
+
+/// Reads page `i` if it hasn't been, and sees that its fonts are ready to draw with.
+pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+    if i < d.made.len() && !d.made[i] {
+        if !d.whole { d.drop_past(mut s, MAX_PICTURES) }
+        d.fetch(mut s)
+        d.made[i] = true
+        // All at once they'd take more memory than there is, so each gets its share.
+        d.pictures.read(s.doc.pages[i], if d.whole { MAX_PICTURES / std.num.max(d.pictures.count(), 1) } else { std.u64.MAX }, mut s.doc.images)
+        if std.mem.take(mut d.pdf) is .Some(f) {
+            for n in f.want_fonts(i, mut s.doc) {
+                if d.load_named(s.doc, n) is .Some(got) {
+                    f.give_font(n, got.face.clone())
+                    d.put(n.to_u64(), move got)
+                }
+            }
+            let got: Option<page.Page> = if s.form is .Some(form) && form.draws_on(i) {
+                d.typed_fonts()
+                match d.typed { .Some(faces) => try pdfsave.shown(mut f, i, pdfsave.Edits {}, form, [], faces, mut s.doc), .None => try f.page(i, mut s.doc) }
+            } else { try f.page(i, mut s.doc) }
+            if move got is .Some(p) { s.doc.pages[i] = move p }
+            s.notes.retain({ n => n.0 != i })
+            for n in f.notes_on(i) { s.notes.push((i, Mark { x: n.0.x0, y: n.0.y0, w: n.0.x1 - n.0.x0, h: n.0.y1 - n.0.y0 }, n.1.clone())) }
+            d.pdf = .Some(move f)
+        }
+        if d.book_out() is .Some(b) {
+            if std.mem.take(mut d.deck) is .Some(k) {
+                let got: Option<page.Page> = provide { DiskFonts } { try k.page(i, mut s.doc, mut b) }
+                if got is .Some(p) { s.doc.pages[i] = p.clone() }
+                d.deck = .Some(move k)
+            }
+            if d.plain is .Some(p) { s.doc.pages[i] = provide { DiskFonts } { p.page(i, mut b) } }
+            if d.changes is .Some(p) { s.doc.pages[i] = provide { DiskFonts } { p.page(i, mut b) } }
+            d.book_in(move b)
+        }
+    }
+    if d.book.is_some() { return }
+    d.have_fonts(s.doc)
+}
+
+/// Loads the fonts of the document that aren't here yet, and those typed text is in.
+priv fn Desk.have_fonts(mut d: Desk, doc: page.Doc) needs { std.sys.Fs } {
+    for n in 0..doc.fonts.len() {
+        if n < d.have.len() && d.have[n] { continue }
+        let got: Option<Loaded> = match doc.fonts[n] {
+            .Data { bytes } => {
+                let face: Option<font.Face> = try font.Face.parse(bytes.clone(), 0)
+                match move face { .Some(f) => .Some(Loaded { face: move f, bold: false, italic: false }), .None => .None }
+            }
+            .Named { family, .. } => if family.starts_with(pdfsave.TYPED) { d.typed_face(family) } else { d.load_named(doc, n.to_u32()) }
+        }
+        match got {
+            .Some(l) => d.put(n, move l)
+            .None => d.mark(n)
+        }
+    }
+}
+
+priv fn Desk.typed_face(d: Desk, name: str) -> Option<Loaded> {
+    let k: Option<u64> = try std.num.parse_u64(name[pdfsave.TYPED.len()..name.len()])
+    let .Some(i) = k else { return .None }
+    let .Some(f) = d.typed else { return .None }
+    if i >= f.fonts.len() { return .None }
+    let one = f.fonts[f.real(i)]
+    match one.face { .Some(x) => .Some(Loaded { face: x.clone(), bold: f.fonts[i].bold, italic: f.fonts[i].italic }), .None => .None }
+}
+
+priv fn Desk.put(mut d: Desk, n: u64, move l: Loaded) {
+    d.faces.set(n.to_u32(), move l.face, l.bold, l.italic)
+    d.mark(n)
+}
+
+priv fn Desk.mark(mut d: Desk, n: u64) {
+    while d.have.len() <= n { d.have.push(false) }
+    d.have[n] = true
+}
+
+/// Whether this is a file the crew can keep, reading its pages one at a time.
+pub fn Desk.by_page(d: Desk) -> bool { d.pdf.is_some() || d.deck.is_some() }
+
+/// A desk for the window while the crew has the file this one read.
+pub fn Desk.away(d: Desk) -> Desk {
+    Desk { places: d.places.clone(), library: d.library.clone(), password: d.password.clone(), is_away: true, made: Vec.filled<bool>(d.made.len(), false), worded: d.made.clone() }
+}
+
+/// What the open PDF was unlocked with.
+pub fn Desk.secret(d: Desk) -> str { d.password.clone() }
+
+/// Shows the sheet as the window had it: which one, and how wide its columns are.
+pub fn Desk.set_sheet(mut d: Desk, mut s: State, active: u64, xs: Vec<f64>) needs { std.sys.Fs } fails { sheet.Error } {
+    if match s.table { .Some(t) => t.active != active, .None => false } { d.show_tab(mut s, active)? }
+    if std.mem.take(mut s.table) is .Some(i) { if xs.len() == i.xs.len() { i.xs = xs.clone() }; s.table = .Some(move i) }
+    d.fit_rows(mut s)
+}
+
+/// The page is read again before it's drawn.
+pub fn Desk.unmake(mut d: Desk, i: u64) { if i < d.made.len() { d.made[i] = false } }
+
+/// Pictures are read for this many pixels to a point.
+pub fn Desk.fine_as(mut d: Desk, mut s: State, scale: f64) {
+    if std.mem.take(mut d.pdf) is .Some(f) { f.density = std.f64.max(scale, 1.0); d.pdf = .Some(move f) }
+    let grown = false
+    if std.mem.take(mut d.deck) is .Some(k) {
+        // Room for a picture that's cut on its slide. Slides share pictures, so all are read again to grow.
+        let (w, h) = k.size()
+        let want = std.num.clamp((w * h * scale * scale * 2.0).to_u64(), 1000000, slides.MAX_PICTURE)
+        grown = want > k.most + k.most / 2
+        if grown || s.doc.images.is_empty() { k.most = want }
+        d.deck = .Some(move k)
+    }
+    if grown { d.drop_past(mut s, 0) }
+}
+
+/// Opens the file the crew has, for what the window does with it.
+pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
+    if !d.is_away || d.pdf.is_some() || d.deck.is_some() { return }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(s.path)
+    let .Some(b) = move bytes else { return }
+    if (s.what == .Slides) {
+        let again: Option<slides.Deck> = try slides.open(move b)
+        if std.mem.take(mut again) is .Some(k) {
+            d.list_fonts()
+            d.book_in(layout.Book.new(d.library.clone()))
+            d.deck = .Some(move k)
+        }
+        return
+    }
+    let got: Option<pdfpage.File> = try pdfpage.File.open(move b, d.password)
+    if std.mem.take(mut got) is .Some(f) {
+        if s.turn != 0 { f.turn_all(s.turn) }
+        d.pdf = .Some(move f)
+    }
+}
+
+/// Sees that page `i` has its words. For a PDF that skips the pictures, so it's quick.
+pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+    if !d.is_away { d.ready(mut s, i); return }
+    if (s.what == .Slides) { if i < d.worded.len() && !d.worded[i] { d.worded[i] = true; d.ready(mut s, i) }; return }
+    if i >= d.worded.len() || d.worded[i] { return }
+    d.fetch(mut s)
+    d.worded[i] = true
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        f.words_only = true
+        let scrap = page.Doc {}
+        let got: Option<page.Page> = try f.page(i, mut scrap)
+        f.words_only = false
+        f.forget()
+        if got is .Some(p) { s.doc.pages[i].spans = p.spans.clone(); s.doc.pages[i].links = p.links.clone() }
+        d.pdf = .Some(move f)
+    }
+}
+
+/// Whether the crew has to be asked for the words of the pages still to search.
+pub fn Desk.wants_words(d: Desk, s: State) -> bool {
+    if s.agents.reading && d.is_away && !d.wording && s.what != .Slides && d.worded.contains(false) { return true }
+    let .Some(f) = s.find else { return false }
+    d.is_away && !d.wording && s.what != .Slides && f.query != "" && f.read < d.worded.len() && !d.worded[f.read]
+}
+
+pub fn Desk.give_words(mut d: Desk, mut s: State, from: u64, pages: Vec<(Vec<page.Span>, Vec<page.Link>)>) {
+    // The file is gone: its pages have no words then.
+    if pages.is_empty() { for i in 0..d.worded.len() { d.worded[i] = true } }
+    for k in 0..pages.len() {
+        let i = from + k
+        if i >= d.worded.len() || d.worded[i] || i >= s.doc.pages.len() { continue }
+        d.worded[i] = true
+        s.doc.pages[i].spans = pages[k].0.clone()
+        s.doc.pages[i].links = pages[k].1.clone()
+    }
+}
+
+/// A page the crew drew has come, words and all.
+pub fn Desk.take_words(mut d: Desk, i: u64) { if i < d.worded.len() { d.worded[i] = true } }
+
+/// Starts the document's pictures and fonts afresh once they take too much memory.
+pub fn Desk.drop_past(mut d: Desk, mut s: State, most: u64) {
+    let held: u64 = 0
+    for p in s.doc.images { held += p.rgba.len() }
+    if held < most { return }
+    if d.pictures.count() > 0 {
+        d.pictures.forget(mut s.doc.images)
+        for k in 0..d.made.len() { d.made[k] = false }
+        return
+    }
+    if d.pdf is .None && d.deck is .None { return }
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        f.forget()
+        d.pdf = .Some(move f)
+    }
+    if std.mem.take(mut d.deck) is .Some(k) {
+        k.forget(mut s.doc)
+        d.deck = .Some(move k)
+    } else {
+        s.doc.images.clear()
+        s.doc.fonts.clear()
+        d.faces = paint.Faces.new()
+        d.have.clear()
+    }
+    for k in 0..d.made.len() {
+        d.made[k] = false
+        s.doc.pages[k].ops.clear()
+    }
+}
+
+/// The fonts the open document or sheet has asked for so far that aren't on this PC. Those it brings
+/// itself don't count.
+pub fn Desk.missing_fonts(d: Desk) -> Vec<str> {
+    if d.plain.is_some() || d.changes.is_some() { return [] }
+    match d.book { .Some(b) => b.missing.clone(), .None => [] }
+}
+
+/// Uses the fonts another desk has listed.
+pub fn Desk.share_fonts(mut d: Desk, from: Desk) { d.places = from.places.clone(); if d.library.is_empty() { d.library = from.library.clone() } }
+
+/// Lists the computer's fonts, the first time it's asked.
+priv fn Desk.list_fonts(mut d: Desk) needs { std.sys.Fs } { if d.library.is_empty() { d.library = read_library(d.places) } }
+
+/// The face for a font named but not held in the document.
+priv fn Desk.load_named(mut d: Desk, doc: page.Doc, n: u32) -> Option<Loaded> needs { std.sys.Fs } {
+    let .Named { family, bold, italic } = doc.fonts[n.to_u64()] else { return .None }
+    d.list_fonts()
+    let low = family.lower()
+    let like = if low.contains("mono") || low.contains("cour") { "monospace" } else if low.contains("serif") && !low.contains("sans") { "serif" } else { "sans-serif" }
+    let hit = d.library.find(family, bold, italic)
+    if hit is .None { hit = d.library.find(like, bold, italic) }
+    let .Some((path, index, fake_bold, fake_italic)) = hit else { return .None }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(b) = move bytes else { return .None }
+    let face: Option<font.Face> = try font.Face.parse(move b, index)
+    match move face {
+        .Some(f) => .Some(Loaded { face: move f, bold: fake_bold, italic: fake_italic })
+        .None => .None
+    }
+}
+
+/// A face, and whether it must be thickened or slanted to stand in for the one asked for.
+priv struct Loaded { face: font.Face, bold: bool, italic: bool }
+
+/// Searches a few more pages for what is typed in the find bar. True while there are more to do.
+pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+    let .Some(f) = std.mem.take(mut s.find) else { return false }
+    if s.table.is_some() {
+        // A cell's place goes in as a span and a letter: its row and its column.
+        if f.query == "" || f.read > 0 { s.find = .Some(move f); return false }
+        f.read = 1
+        let want = wanted(f.query)
+        if d.table is .Some(t) {
+            for r in 0..t.sheet.rows { if t.is_out(r) { continue }; for c in t.sheet.row(r) { if c.text != "" && f.hits.len() < 5000 && want.is_in(c.text) { let at = Spot { page: 0, span: r, at: c.col.to_u64() }; f.hits.push(Range { from: at, to: at }) } } }
+        }
+        let first: Option<Range> = if f.hits.len() > 0 { .Some(f.hits[0]) } else { .None }
+        let placed = f.placed
+        s.find = .Some(move f)
+        if first is .Some(r) && !placed { show(mut s, r) }
+        return true
+    }
+    let some: u64 = 0
+    while f.query != "" && f.read < s.doc.pages.len() && some < 64 {
+        if d.is_away && s.what != .Slides && f.read < d.worded.len() && !d.worded[f.read] { s.find = .Some(move f); return false }
+        d.words(mut s, f.read)
+        search_page(mut f, s.doc.pages[f.read], f.read)
+        f.read += 1
+        some += 1
+    }
+    let more = f.query != "" && f.read < s.doc.pages.len()
+    let first: Option<Range> = .None
+    if !f.placed && f.hits.len() > 0 {
+        let from = page_under(s, 0.0, 0.0) ?? (0, 0.0, 0.0)
+        for k in 0..f.hits.len() {
+            let at = f.hits[k].from
+            if at.page < from.0 || at.page == from.0 && s.doc.pages[at.page].spans[at.span].y + s.doc.pages[at.page].spans[at.span].h < from.2 { continue }
+            f.now = k
+            f.placed = true
+            break
+        }
+        // There's none from here on, so it's the first.
+        if !more { f.placed = true }
+        if f.placed { first = .Some(f.hits[f.now]) }
+    }
+    s.find = .Some(move f)
+    if first is .Some(r) { show(mut s, r) }
+    more
+}
+
+priv const TYPED: [str; 4] = ["Arial", "Segoe UI", "Microsoft YaHei", "Segoe UI Symbol"]
+
+priv fn Desk.typed_fonts(mut d: Desk) needs { std.sys.Fs } {
+    if d.typed.is_some() { return }
+    d.list_fonts()
+    let faces = paint.Faces.new()
+    let n: u32 = 0
+    for name in TYPED {
+        let .Some((path, index, _, _)) = d.library.find(name, false, false) else { continue }
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(b) = move bytes else { continue }
+        let face: Option<font.Face> = try font.Face.parse(move b, index)
+        if move face is .Some(f) { faces.set(n, move f, false, false); n += 1 }
+    }
+    d.typed = .Some(move faces)
+}
+
+priv const COMMON_FONTS: [str; 13] = ["Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Times New Roman", "Verdana", "Liberation Sans", "Liberation Serif", "Liberation Mono", "DejaVu Sans", "Noto Sans", "Noto Serif"]
+
+/// The fonts this computer has, the usual ones first with nothing after them.
+pub fn Desk.families(mut d: Desk) -> Vec<str> needs { std.sys.Fs } {
+    d.list_fonts()
+    let out: Vec<str> = []
+    for name in COMMON_FONTS { if d.library.has(name) { out.push(name.clone()) } }
+    out.push("")
+    for f in d.library.families() { if !out.contains(f) { out.push(f.clone()) } }
+    out
+}
+
+/// Has the fonts that words on the pages are in, also bold and slanted.
+priv fn Desk.fonts_like(mut d: Desk, stamps: Vec<Stamp>) needs { std.sys.Fs } {
+    d.typed_fonts()
+    let wanted: Vec<pdfsave.Wanted> = []
+    for t in stamps {
+        let .Text { look, .. } = t.kind else { continue }
+        if look.family == "" && !look.bold && !look.italic { continue }
+        wanted.push(pdfsave.Wanted { family: if look.family == "" { TYPED[0] } else { look.family }, bold: look.bold, italic: look.italic })
+    }
+    d.want_typed(wanted)
+}
+
+priv fn Desk.want_typed(mut d: Desk, wanted: Vec<pdfsave.Wanted>) needs { std.sys.Fs } {
+    let .Some(faces) = std.mem.take(mut d.typed) else { return }
+    for w in wanted {
+        if d.typed_as.contains(w) { continue }
+        d.typed_as.push(w.clone())
+        let hit = d.library.find(w.family, w.bold, w.italic)
+        if hit.is_none() { hit = d.library.find(TYPED[0], w.bold, w.italic) }
+        if hit.is_none() { hit = d.library.find("sans-serif", w.bold, w.italic) }
+        let .Some((path, index, fake_bold, fake_italic)) = hit else { continue }
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+        let .Some(b) = move bytes else { continue }
+        let face: Option<font.Face> = try font.Face.parse(move b, index)
+        if move face is .Some(f) {
+            let n = faces.fonts.len().to_u32()
+            faces.set(n, move f, fake_bold, fake_italic)
+            faces.stand_for(n, w.family)
+        }
+    }
+    d.typed = .Some(move faces)
+}
+
+/// Draws the stamps that changed, and gives words the size they take. Pictures are as they are.
+pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.tasks.Tasks, std.sys.Fs } {
+    let any = false
+    for k in 0..s.stamps.len() {
+        if s.stamps[k].stale && s.stamps[k].kind is .Note { .. } { if s.stamps[k].picture.w == 0 { s.stamps[k].picture = bubble() } }
+        if s.stamps[k].stale && s.stamps[k].kind is .Text { .. } | .Shape { .. } { any = true }
+    }
+    if !any { return }
+    d.fonts_like(s.stamps)
+    d.fetch(mut s)
+    // What isn't a PDF was set with fonts of its own, by their place in `faces`. These go somewhere else.
+    let apart = d.pdf.is_none()
+    let doc = if apart { page.Doc {} } else { std.mem.replace(mut s.doc, page.Doc {}) }
+    let (faces, have) = (paint.Faces.new(), Vec.new<bool>())
+    if apart { std.mem.swap(mut d.faces, mut faces); std.mem.swap(mut d.have, mut have) }
+    for k in 0..s.stamps.len() {
+        if !s.stamps[k].stale || s.stamps[k].kind is .Signature { continue }
+        let t = s.stamps[k]
+        let made: Option<pdfsave.ItemPage> = match pdf_item(t) {
+            .Some(item) => if t.kind is .Text { .. } | .Shape { .. } { d.item_alone(item, mut doc) } else { .None }
+            // Words that say nothing still have a caret.
+            .None => if t.kind is .Text { text: _, look } { .Some(pdfsave.ItemPage { sheet: page.Page { w: 0.0, h: 0.0 }, x: t.x, y: t.y, carets: [pdfsave.Caret { at: 0, x: 0.0, y: 0.0, h: look.size * 1.3 }] }) } else { .None }
+        }
+        d.have_fonts(doc)
+        d.set_stamp(mut s, k, made, doc)
+    }
+    if apart { std.mem.swap(mut d.faces, mut faces); std.mem.swap(mut d.have, mut have) } else { s.doc = move doc }
+}
+
+/// The speech bubble a note shows as.
+priv fn bubble() -> page.Picture {
+    let faces = paint.Faces.new()
+    let cmds: Vec<svg.PathCmd> = [.Move { x: 4.0, y: 4.0 }, .Line { x: 20.0, y: 4.0 }, .Line { x: 20.0, y: 16.0 }, .Line { x: 9.0, y: 16.0 }, .Line { x: 4.0, y: 20.0 }, .Close]
+    let sheet = page.Page { w: 24.0, h: 24.0 }
+    sheet.ops.push(.Fill { cmds: cmds.clone(), rule: .NonZero, paint: .Solid { color: svg.rgba(255, 214, 51, 255) } })
+    sheet.ops.push(.Stroke { cmds: cmds, style: svg.StrokeStyle { width: 1.3, cap: .Butt, join: .Round, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: .Solid { color: svg.rgba(163, 123, 0, 255) } })
+    let bits: Option<paint.Bitmap> = try paint.render_clear(sheet, page.Doc {}, mut faces, 4.0)
+    match bits { .Some(b) => page.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() }, .None => page.Picture { w: 0, h: 0, rgba: [] } }
+}
+
+priv fn Desk.item_alone(mut d: Desk, item: pdfsave.Item, mut doc: page.Doc) -> Option<pdfsave.ItemPage> needs { std.tasks.Tasks } {
+    let none = paint.Faces.new()
+    let faces = std.mem.take(mut d.typed) ?? none
+    let out: Option<pdfsave.ItemPage> = .None
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        out = pdfsave.item_page(mut f, item, faces, mut doc)
+        d.pdf = .Some(move f)
+    } else if d.blank_pdf() is .Some(f) { out = pdfsave.item_page(mut f, item, faces, mut doc) }
+    d.typed = .Some(move faces)
+    out
+}
+
+/// A PDF with nothing in it, for words that go on a picture or a document.
+priv fn Desk.blank_pdf(d: Desk) -> Option<pdfpage.File> {
+    let faces = paint.Faces.new()
+    let made = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 10.0, h: 10.0 }] }, faces, pdfsave.Extras {})
+    let f: Option<pdfpage.File> = try pdfpage.File.open(move made, "")
+    f
+}
+
+priv fn Desk.set_stamp(mut d: Desk, mut s: State, k: u64, made: Option<pdfsave.ItemPage>, doc: page.Doc) {
+    let .Some(p) = made else { return }
+    let id = s.stamps[k].id
+    let kind = s.stamps[k].kind.clone()
+    let (left, top, wide) = (s.stamps[k].x, s.stamps[k].y, s.stamps[k].w)
+    let sharp = std.f64.clamp((shown_zoom(s) * s.scale * 4.0 / 3.0).to_f64(), 1.0, 8.0)
+    s.stamps[k].picture = page.Picture { w: 0, h: 0, rgba: [] }
+    if p.sheet.w > 0.0 {
+        let bits: Option<paint.Bitmap> = try paint.render_clear(p.sheet, doc, mut d.faces, sharp)
+        if bits is .Some(b) { s.stamps[k].picture = page.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() } }
+    }
+    if kind is .Text { text, look } {
+        // The room around the words that item_page leaves.
+        let room = if text.trim() == "" { 0.0 } else { std.f64.max(p.sheet.w - 1.0, 0.0).min(look.size * 0.5) }
+        let w = std.f64.max(p.sheet.w - room * 2.0, 8.0)
+        let h = std.f64.max(p.sheet.h - room * 2.0, look.size * 1.3)
+        if look.stands || look.ends {
+            let kept = look.clone()
+            kept.stands = false
+            kept.ends = false
+            let words = text.clone()
+            s.stamps[k].x = p.x + room
+            s.stamps[k].y = p.y + room
+            s.stamps[k].kind = .Text { text: words, look: move kept }
+            if std.mem.take(mut s.pdf.typing) is .Some(q) { if q.id == id && q.first.is_some() { q.first = .Some(s.stamps[k].kind.clone()) }; s.pdf.typing = .Some(move q) }
+        } else if look.width == 0.0 && wide > 8.0 {
+            // Words set from the right or in the middle grow from there.
+            let part = match look.side { .Right => 1.0, .Center => 0.5, .Start => if look.rtl == .Some(true) { 1.0 } else { 0.0 }, .Left => 0.0 }
+            s.stamps[k].x += (wide - w) * part
+        }
+        s.stamps[k].w = w
+        s.stamps[k].h = h
+        s.stamps[k].shown = Mark { x: 0.0 - room, y: 0.0 - room, w: p.sheet.w, h: p.sheet.h }
+        // A dot is three bytes, and the caret goes by the letters it stands for.
+        let real = if is_secret(s) && (s.filling is .Some(x) && x.id == id) && s.pdf.typing is .Some(q) { q.e.text() } else { "" }
+        s.stamps[k].carets = [(if real == "" { c.at } else { byte_of(real, c.at / 3) }, c.x - room, c.y - room, c.h) for c in p.carets]
+        place_caret(mut s, k)
+    } else { s.stamps[k].shown = Mark { x: p.x - left, y: p.y - top, w: p.sheet.w, h: p.sheet.h } }
+}
+
+/// Draws the page as the edits so far leave it: without what was taken out, and with what's filled in.
+pub fn Desk.edited_page(mut d: Desk, mut s: State, i: u64, sharp: f64) -> Option<paint.Bitmap> needs { std.tasks.Tasks, std.sys.Fs } {
+    d.fetch(mut s)
+    d.typed_fonts()
+    let .Some(f) = std.mem.take(mut d.pdf) else { return .None }
+    let doc = std.mem.replace(mut s.doc, page.Doc {})
+    for n in f.want_fonts(i, mut doc) {
+        if d.load_named(doc, n) is .Some(got) {
+            f.give_font(n, got.face.clone())
+            d.put(n.to_u64(), move got)
+        }
+    }
+    let edits = pdfsave.Edits { items: page_items(s, i), fills: [pdfsave.Fill { field: x.field, value: x.value.clone() } for x in s.pdf.fills] }
+    let form = std.mem.take(mut s.form) ?? pdfsave.Form { fields: [], allowed: false }
+    let hide: Vec<u64> = match s.filling { .Some(x) => [x.field], .None => [] }
+    let out: Option<paint.Bitmap> = .None
+    if d.typed is .Some(faces) {
+        let got: Option<page.Page> = try pdfsave.shown(mut f, i, edits, form, hide, faces, mut doc)
+        if got is .Some(p) { doc.pages[i] = p.clone() }
+    }
+    d.pdf = .Some(move f)
+    s.form = if form.fields.is_empty() { .None } else { .Some(move form) }
+    d.have_fonts(doc)
+    out = try paint.render(doc.pages[i], doc, mut d.faces, sharp, 0, .None)
+    // Only its words are needed from here on.
+    doc.pages[i].ops.clear()
+    s.doc = move doc
+    if i < d.worded.len() { d.worded[i] = true }
+    d.unmake(i)
+    out
+}
+
+/// What goes from page `i`. What's added is shown over it.
+priv fn page_items(s: State, i: u64) -> Vec<pdfsave.Item> {
+    let out: Vec<pdfsave.Item> = []
+    for t in s.stamps { if t.kind is .Text { look, .. } { if look.was.len() > 0 && look.of == i { out.push(.TakeOut { page: i, areas: areas_of(look.was) }) } } }
+    out
+}
+
+/// Finds the lines and paragraphs of a page that can be changed. What's gone or covered isn't there any more.
+pub fn Desk.find_blocks(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+    d.fetch(mut s)
+    let out: Vec<BlockAt> = []
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        for b in pdfsave.blocks(mut f, i) {
+            let many = b.lines.len() > 1
+            let last = b.lines[b.lines.len() - 1]
+            let top = b.lines[0].base - b.size * 0.95
+            out.push(BlockAt {
+                x: b.area.x - 2.0, y: top, w: b.area.w + 4.0, h: last.base + b.size * 0.3 - top, text: b.text.clone()
+                left: if b.rtl && !many { b.area.x + b.area.w } else { b.area.x }, top: b.lines[0].base
+                look: Wording {
+                    size: b.size, rgb: (b.color.r.to_u32() << 16) | (b.color.g.to_u32() << 8) | b.color.b.to_u32(), family: b.family.clone(), bold: b.bold, italic: b.italic
+                    width: if many { b.area.w + 1.0 } else { 0.0 }, lead: b.lead, gap: b.gap, rtl: if b.rtl { .Some(true) } else { .None }, own: b.own
+                    was: [Mark { x: a.x, y: a.y, w: a.w, h: a.h } for a in b.spots], of: i, stands: true, ends: b.rtl && !many
+                }
+            })
+        }
+        // Its fonts were numbered for a document of its own.
+        f.forget()
+        d.pdf = .Some(move f)
+    }
+    s.pdf.blocks.retain({ b => b.0 != i })
+    if s.pdf.blocks.len() > 12 { let _ = s.pdf.blocks.try_remove(0) }
+    s.pdf.blocks.push((i, move out))
+}
+
+/// Replaces a word everywhere in the PDF, and in what was added to it. How many places that changed.
+pub fn Desk.replace_everywhere(mut d: Desk, mut s: State, w: Swap) -> u64 needs { std.tasks.Tasks, std.sys.Fs } {
+    d.fetch(mut s)
+    let how = pdfsave.How { whole: w.whole, case: w.case }
+    let .Some(f) = std.mem.take(mut d.pdf) else { return 0 }
+    let made = pdfsave.replace_all(mut f, w.find, w.by, how, pdf_items(s.stamps).view_of())
+    f.forget()
+    d.pdf = .Some(move f)
+    let count = made.count
+    about_to(mut s, "")
+    for t in mut s.stamps {
+        let .Text { text, look } = t.kind else { continue }
+        let (now, n) = pdfsave.replace_in(text, w.find, w.by, how)
+        if n == 0 { continue }
+        let kept = look.clone()
+        t.kind = .Text { text: now, look: move kept }
+        t.stale = true
+        count += n
+    }
+    let gone: Option<(u64, Vec<Mark>)> = .None
+    for item in made.items {
+        match item {
+            .TakeOut { page, areas } => {
+                if std.mem.take(mut gone) is .Some(g) { let _ = put_on(mut s, Stamp { page: g.0, x: 0.0, y: 0.0, w: 8.0, h: 8.0, kind: .Text { text: "", look: Wording { was: g.1.clone(), of: g.0 } } }) }
+                gone = .Some((page, [Mark { x: a.x, y: a.y, w: a.w, h: a.h } for a in areas]))
+            }
+            .Text { page, x, y, size, text, color, family, bold, italic, align: _, width, rtl, lead, gap, stands, ends, own } => {
+                let was: Vec<Mark> = []
+                if std.mem.take(mut gone) is .Some(g) { if g.0 == page { was = g.1.clone() } }
+                let look = Wording { size: size, rgb: (color.r.to_u32() << 16) | (color.g.to_u32() << 8) | color.b.to_u32(), family: family.clone(), bold: bold, italic: italic, width: width, rtl: rtl, lead: lead, gap: gap, own: own, stands: stands, ends: ends, was: move was, of: page }
+                let _ = put_on(mut s, Stamp { page: page, x: x, y: y, w: 8.0, h: 8.0, kind: .Text { text: text.clone(), look: move look } })
+            }
+            _ => {}
+        }
+    }
+    if gone is .Some(g) { let _ = put_on(mut s, Stamp { page: g.0, x: 0.0, y: 0.0, w: 8.0, h: 8.0, kind: .Text { text: "", look: Wording { was: g.1.clone(), of: g.0 } } }) }
+    s.picked = .None
+    if count == 0 { drop_last_past(mut s) }
+    s.changed = s.stamps.len() + s.pdf.fills.len() > 0
+    count
+}
+
+/// The stamps hung from the paragraphs they stand by, so Word keeps them there.
+priv fn Desk.word_items(d: Desk, stamps: Vec<Stamp>) -> Vec<word.Item> fails { word.Error, image.Error } {
+    let doc = word.Doc { starts: d.starts.clone() }
+    let out: Vec<word.Item> = []
+    for t in stamps {
+        let what: word.Added = match t.kind {
+            .Signature => .Picture { png: image.png_encode(image.Image { w: t.picture.w, h: t.picture.h, pixels: t.picture.rgba.clone() })? }
+            .Text { text, look } => {
+                if text.trim() == "" { continue }
+                .Text { text: text.clone(), family: "Segoe UI", size: look.size, bold: look.bold, italic: look.italic, color: ink_of(look.rgb) }
+            }
+            _ => continue
+        }
+        let hook = doc.hang(t.page.to_u32(), t.x, t.y, t.w)
+        let .Some(h) = hook else { fail word.Error.NotWord }
+        out.push(word.Item { para: h.para, x: h.x, y: h.y, w: t.w, h: t.h, what: move what, from_end: h.from_end })
+    }
+    out
+}
+
+/// Page `i` as it's printed, at 200 dots to the inch.
+pub fn Desk.printed(mut d: Desk, mut s: State, i: u64) -> winshell.PrintPage needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let p = s.doc.pages[i]
+    let w = p.w.to_f32()
+    let h = p.h.to_f32()
+    let img = image.Image { w: 1, h: 1, pixels: [255, 255, 255, 255] }
+    let unit = 0.36f64
+    if (s.what == .Picture) {
+        let got: Option<image.Image> = any_picture(s.path, d.places)
+        if std.mem.take(mut got) is .Some(g) { img = turn_picture(g, s.turn) }
+        unit = 0.75
+    } else {
+        d.ready(mut s, i)
+        let drawn: Option<paint.Bitmap> = try paint.render(s.doc.pages[i], s.doc, mut d.faces, 1.0 / unit, 0, .None)
+        if std.mem.take(mut drawn) is .Some(b) { img = image.Image { w: b.w, h: b.h, pixels: b.rgba.clone() } }
+    }
+    let _: Option<()> = try stamp_picture(mut img, s.stamps, i, unit)
+    winshell.PrintPage { picture: winshell.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() }, w_pt: w, h_pt: h }
+}
+
+/// Turns the open PDF's pages, which are then drawn again.
+pub fn Desk.turn_pages(mut d: Desk, mut s: State, quarters: u64) {
+    if std.mem.take(mut d.pdf) is .Some(f) {
+        f.turn_all(quarters)
+        for i in 0..s.doc.pages.len() {
+            let (w, h) = f.size(i)
+            s.doc.pages[i] = page.Page { w: w, h: h }
+            d.made[i] = false
+            // The crew's copy has no leaves: those are what the window shows.
+            if i >= s.leaves.len() { continue }
+            if !s.leaves[i].image.is_none() { s.loose.push(s.leaves[i].image) }
+            s.leaves[i] = Leaf { w: (w * 4.0 / 3.0).to_f32(), h: (h * 4.0 / 3.0).to_f32() }
+        }
+        d.pdf = .Some(move f)
+    } else if d.is_away {
+        for i in 0..s.doc.pages.len() {
+            let p = s.doc.pages[i]
+            let (w, h) = if quarters % 2 == 1 { (p.h, p.w) } else { (p.w, p.h) }
+            s.doc.pages[i] = page.Page { w: w, h: h }
+            d.made[i] = false
+            // The crew's copy has no leaves: those are what the window shows.
+            if i >= s.leaves.len() { continue }
+            if !s.leaves[i].image.is_none() { s.loose.push(s.leaves[i].image) }
+            s.leaves[i] = Leaf { w: (w * 4.0 / 3.0).to_f32(), h: (h * 4.0 / 3.0).to_f32() }
+        }
+    }
+    for k in 0..d.worded.len() { d.worded[k] = false }
+    d.wording = false
+    s.notes.clear()
+}
+
+/// The selected cells' text.
+pub fn Desk.selected_cells(d: Desk, s: State) -> str {
+    let .Some(i) = s.table else { return "" }
+    let .Some(sel) = i.sel else { return "" }
+    match d.table { .Some(t) => cells_text(t, sel), .None => "" }
+}
+
+/// Everything as a PDF, with what was added. Text goes on white when `s` was read for
+/// the light look.
+pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
+    let title = base_name(s.path)
+    if s.table.is_some() {
+        let doc = d.sheet_pages()
+        let out = pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title })
+        return out
+    }
+    if (s.what == .Picture) {
+        let .Some(whole) = any_picture(s.path, d.places) else { fail image.Error.Unsupported }
+        let img = turn_picture(whole, s.turn)
+        stamp_picture(mut img, s.stamps, 0, 0.75)?
+        let w = img.w.to_f64() * 0.75
+        let h = img.h.to_f64() * 0.75
+        let doc = page.Doc { pages: [page.Page { w: w, h: h, ops: [.Image { image: 0, m: page.scale(w, h), alpha: 1.0 }] }], images: [page.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() }] }
+        return pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title })
+    }
+    if d.pdf.is_some() { return d.copy_of(mut s, now)? }
+    d.whole = true
+    for i in 0..s.doc.pages.len() { d.ready(mut s, i) }
+    d.whole = false
+    let doc = s.doc.clone()
+    let places = [pdfsave.Place { id: p.0.clone(), page: p.1.to_u32(), y: p.2 } for p in s.places]
+    let plain = pdfsave.from_pages(doc, d.faces, pdfsave.Extras { title: title, places: places })
+    if s.stamps.is_empty() { return plain }
+    d.typed_fonts()
+    let none = paint.Faces.new()
+    pdfsave.add(plain.view_of(), "", pdf_items(s.stamps).view_of(), match d.typed { .Some(f) => f, .None => none }, now)?
+}
+
+/// The open sheet cut into landscape pages of A4, its headings on each.
+pub fn Desk.sheet_pages(mut d: Desk) -> page.Doc needs { std.sys.Fs } {
+    let doc = page.Doc {}
+    let .Some(book) = d.book_out() else { return doc }
+    if std.mem.take(mut d.table) is .Some(t) {
+        // What's picked in the window isn't part of the sheet.
+        let (sel, lit) = (std.mem.take(mut t.sel), std.mem.take(mut t.lit))
+        provide { DiskFonts } { for p in paper_pages(t, mut book) { doc.pages.push(p.clone()) } }
+        t.sel = sel
+        t.lit = move lit
+        d.table = .Some(move t)
+    }
+    d.book_in(move book)
+    doc
+}
+
+/// Page `i` of a document that isn't the open one, as it's printed.
+pub fn Desk.printed_of(mut d: Desk, doc: page.Doc, i: u64) -> winshell.PrintPage {
+    let p = doc.pages[i]
+    let drawn: Option<paint.Bitmap> = try paint.render(p, doc, mut d.faces, 1.0 / 0.36, 0, .None)
+    let pic = if drawn is .Some(b) { winshell.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() } } else { winshell.Picture { w: 1, h: 1, rgba: [255, 255, 255, 255] } }
+    winshell.PrintPage { picture: move pic, w_pt: p.w.to_f32(), h_pt: p.h.to_f32() }
+}
+
+/// The open file with what was added. The file itself isn't touched.
+pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
+    if (s.what == .Word) { return word.stamp(std.sys.Fs.read(s.path)?.view_of(), d.word_items(s.stamps)?)? }
+    if (s.what == .Picture) {
+        let .Some(whole) = any_picture(s.path, d.places) else { fail image.Error.Unsupported }
+        let img = turn_picture(whole, s.turn)
+        stamp_picture(mut img, s.stamps, 0, 0.75)?
+        let e = ext_of(s.path)
+        return if e == "jpg" || e == "jpeg" { image.jpeg_encode(img, 95)? } else if e == "webp" { image.webp_encode(img)? } else { image.png_encode(img)? }
+    }
+    if d.pdf.is_some() {
+        let original = std.sys.Fs.read(s.path)?
+        let items = pdf_items(s.stamps)
+        d.fonts_like(s.stamps)
+        if std.mem.take(mut d.pdf) is .Some(f) { let more = pdfsave.fonts_for(mut f, items.view_of()); f.forget(); d.pdf = .Some(move f); d.want_typed(more) }
+        let none = paint.Faces.new()
+        // A signature goes on a locked one too, as it always has.
+        let changes = s.pdf.fills.len() > 0
+        for x in items { if x is .WhiteOut { .. } | .TakeOut { .. } { changes = true } }
+        if changes {
+            let edits = pdfsave.Edits { quarters: s.turn, items: move items, fills: [pdfsave.Fill { field: x.field, value: x.value.clone() } for x in s.pdf.fills] }
+            return pdfsave.save(original.view_of(), d.password, edits, match d.typed { .Some(f) => f, .None => none }, now)?.bytes
+        }
+        return pdfsave.add_turned(original.view_of(), d.password, s.turn, pdf_items(s.stamps).view_of(), match d.typed { .Some(f) => f, .None => none }, now)?
+    }
+    d.as_pdf(mut s, now)?
+}

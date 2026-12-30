@@ -1,0 +1,147 @@
+/// Finding in the text being edited: in any case or not, whole words, or by a regular expression.
+namespace paperview
+
+@derive(Copy, Eq, Show)
+pub struct FindHow { pub exact: bool = false, pub word: bool = false, pub pattern: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum WayPart { Exact, Word, Pattern }
+
+pub struct Seeker {
+    pub text: str = ""
+    pub how: FindHow = FindHow {}
+    priv want: Option<Want> = .None
+    priv matcher: Option<regex.Matcher> = .None
+}
+
+pub fn seeker(text: str, how: FindHow) -> Seeker {
+    let k = Seeker { text: text.clone(), how }
+    if text == "" { return k }
+    if how.pattern {
+        let made: Option<regex.Matcher> = try regex.Matcher.compile(if how.exact { text.clone() } else { "(?i)$text" }, regex.CompileOptions { word: how.word })
+        k.matcher = move made
+    } else if !how.exact { k.want = .Some(wanted(text)) }
+    k
+}
+
+/// It's meant as a regular expression, and isn't one.
+pub fn Seeker.is_wrong(k: Seeker) -> bool { k.text != "" && k.how.pattern && k.matcher.is_none() }
+
+/// The places in a line from byte `from` on, at most so many: where each starts and ends.
+pub fn Seeker.all(k: Seeker, s: str, from: u64, most: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if k.text == "" { return out }
+    if k.matcher is .Some(m) {
+        let at = from
+        while out.len() < most && at <= s.len() {
+            let .Some(hit) = m.find_bytes_at(s, at) else { break }
+            // One that's found where nothing is would be found for ever.
+            if hit.hi > hit.lo { out.push((hit.lo, hit.hi)); at = hit.hi } else { at = if hit.hi < s.len() { s.next_grapheme(hit.hi) } else { s.len() + 1 } }
+        }
+        return out
+    }
+    if k.how.pattern { return out }
+    let hits: Vec<(u64, u64)> = []
+    if k.want is .Some(w) { hits = w.all(s, from, if k.how.word { std.u64.MAX } else { most }) } else {
+        let at = from
+        loop {
+            let hit: Option<u64> = try s.find_from(k.text, at)
+            let .Some(i) = hit else { break }
+            hits.push((i, i + k.text.len()))
+            at = i + k.text.len()
+            if hits.len() >= most && !k.how.word { break }
+        }
+    }
+    for h in hits {
+        if out.len() >= most { break }
+        let inside = k.how.word && (h.0 > 0 && wordy(s.byte(h.0 - 1)) && wordy(s.byte(h.0)) || h.1 < s.len() && wordy(s.byte(h.1)) && wordy(s.byte(h.1 - 1)))
+        if !inside { out.push(h) }
+    }
+    out
+}
+
+/// What takes the place of a hit. After a regular expression, $1 is its first group and $& all of it.
+pub fn Seeker.swap(k: Seeker, s: str, hit: (u64, u64), with: str) -> str {
+    let .Some(m) = k.matcher else { return with.clone() }
+    let .Some(found) = m.captures_at(s, hit.0) else { return with.clone() }
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i + 1 < with.len() {
+        let (c, d) = (with.byte(i), with.byte(i + 1))
+        let put: Option<str> = .None
+        if c == '$' && d >= '0' && d <= '9' { put = .Some(found.text(s, (d - '0').to_u64()) ?? "") }
+        else if c == '$' && d == '&' { put = .Some(s[hit.0..hit.1].clone()) }
+        else if c == '$' && d == '$' { put = .Some("$$") }
+        else if c == '\\' && d == 'n' { put = .Some("\n") }
+        else if c == '\\' && d == 't' { put = .Some("\t") }
+        else if c == '\\' && d == '\\' { put = .Some("\\") }
+        if put is .Some(x) { out.push(with[from..i]); out.push(x); i += 2; from = i } else { i += 1 }
+    }
+    out.push(with[from..])
+    out
+}
+
+/// Selects the next place, going round at the end. False if it's nowhere.
+pub fn Editor.seek(mut e: Editor, k: Seeker, forward: bool) -> bool {
+    if k.text == "" { return false }
+    e.one_caret()
+    let n = e.lines.len()
+    let (a, b) = e.span()
+    for step in 0..=n {
+        let i = if forward { (b.line + step) % n } else { (a.line + n + n - step) % n }
+        let hit: Option<(u64, u64)> = .None
+        if forward {
+            for x in k.all(e.lines[i], if step == 0 { b.at } else { 0 }, 1) { hit = .Some(x) }
+        } else {
+            for x in k.all(e.lines[i], 0, std.u64.MAX) { if step > 0 || x.0 < a.at { hit = .Some(x) } }
+        }
+        if hit is .Some(h) {
+            e.put(Pos { line: i, at: h.0 }, false)
+            e.put(Pos { line: i, at: h.1 }, true)
+            return true
+        }
+    }
+    false
+}
+
+/// Swaps the selection, when it's one of the places.
+pub fn Editor.swap_one(mut e: Editor, k: Seeker, with: str) {
+    let (a, b) = e.span()
+    if a.line != b.line || a == b { return }
+    for h in k.all(e.lines[a.line], 0, std.u64.MAX) { if h == (a.at, b.at) { let text = k.swap(e.lines[a.line], h, with); e.replace(text, false); return } }
+}
+
+/// Swaps every place, as one change. How many there were.
+pub fn Editor.swap_all(mut e: Editor, k: Seeker, with: str) -> u64 {
+    e.one_caret()
+    let n: u64 = 0
+    let at = e.caret
+    // The lines from the first that changes to the last go in as one change, however many there are.
+    let rows: Vec<str> = []
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for i in 0..e.lines.len() {
+        let s = e.lines[i].clone()
+        let out = ""
+        let from: u64 = 0
+        for h in k.all(s, 0, std.u64.MAX) {
+            out.push(s[from..h.0])
+            out.push(k.swap(s, h, with))
+            from = h.1
+            n += 1
+        }
+        out.push(s[from..s.len()])
+        if from > 0 { last = i; if first.is_none() { first = .Some(i) } }
+        if first.is_some() { rows.push(out) }
+    }
+    let .Some(top) = first else { return 0 }
+    rows.truncate(last + 1 - top)
+    e.note_carets()
+    e.put(Pos { line: top, at: 0 }, false)
+    e.put(Pos { line: last, at: e.lines[last].len() }, true)
+    e.replace(std.text.join(rows, "\n"), false)
+    let line = std.num.min(at.line, e.lines.len() - 1)
+    e.put(Pos { line: line, at: e.lines[line].floor_char_boundary(std.num.min(at.at, e.lines[line].len())) }, false)
+    n
+}

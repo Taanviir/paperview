@@ -1,0 +1,175 @@
+/// What changed between two versions of a document, word by word.
+namespace paperview
+
+/// A change: what the older file had there, and what the newer has.
+pub struct Hunk { pub old: Option<Range> = .None, pub new: Option<Range> = .None }
+
+pub struct Compare {
+    pub path: str
+    /// The open file is the older one, on the left.
+    pub open_is_old: bool = true
+    pub hunks: Vec<Hunk> = []
+    pub on: u64 = 0
+    /// The sheets that differ, of two workbooks.
+    pub sheets: Vec<str> = []
+    /// Those that only the other workbook has, which come after the open one's, and which of them is shown.
+    pub extra: Vec<str> = []
+    pub extra_on: Option<u64> = .None
+    /// The open file is beside an earlier version of it.
+    pub version: Option<KeptAt> = .None
+    /// The words are still being read, for the comparison with this number. 0 before that's begun.
+    pub busy: bool = false
+    pub run: u64 = 0
+    /// What it's beside is the open file as Git has it.
+    pub before: bool = false
+    /// Where the open file was when it started.
+    pub scroll: f32 = 0.0
+}
+
+pub struct Words { pub text: Vec<str> = [], pub at: Vec<Range> = [] }
+
+pub fn words_in(doc: page.Doc) -> Words {
+    let w = Words {}
+    for i in 0..doc.pages.len() {
+        let (text, starts) = page_text(doc.pages[i])
+        let from: Option<u64> = .None
+        for k in 0..=text.len() {
+            let gap = k == text.len() || text.byte(k) == ' ' || text.byte(k) == '\n' || text.byte(k) == '\t'
+            // A sentence in Chinese has no spaces, so it goes letter by letter.
+            let alone = !gap && text.is_char_boundary(k) && (textpage.goes_unspaced(std.text.scalar_at(text, k)) || from is .Some(a) && textpage.goes_unspaced(std.text.scalar_at(text, a)))
+            if !gap && !(alone && from.is_some()) { if from is .None { from = .Some(k) }; continue }
+            if from is .Some(a) {
+                w.text.push(text[a..k].clone())
+                w.at.push(Range { from: spot_in(starts, i, a, false), to: spot_in(starts, i, k, true) })
+            }
+            from = if gap { .None } else { .Some(k) }
+        }
+    }
+    w
+}
+
+/// Neighbouring changed words as one change.
+pub fn hunks_of(a: Words, b: Words) -> Vec<Hunk> {
+    let (gone, new) = textpage.diff_words(a.text, b.text, textpage.MOST_EDITS)
+    let out: Vec<Hunk> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.text.len() || j < b.text.len() {
+        let i0 = i
+        let j0 = j
+        while i < a.text.len() && gone[i] { i += 1 }
+        while j < b.text.len() && new[j] { j += 1 }
+        if i > i0 || j > j0 {
+            out.push(Hunk {
+                old: if i > i0 { .Some(Range { from: a.at[i0].from, to: a.at[i - 1].to }) } else { .None }
+                new: if j > j0 { .Some(Range { from: b.at[j0].from, to: b.at[j - 1].to }) } else { .None }
+            })
+        } else { i += 1; j += 1 }
+    }
+    out
+}
+
+priv const EARLY: [str; 9] = ["before", "old", "orig", "original", "previous", "prev", "draft", "base", "baseline"]
+priv const LATE: [str; 9] = ["after", "new", "latest", "final", "current", "update", "updated", "revised", "newer"]
+
+/// Whether the first file is the older, going by words such as before and after, old and new, or v1 and v2,
+/// then by when each was saved. What both paths have, such as a folder, says nothing.
+pub fn is_older(a: str, b: str, saved_a: i64, saved_b: i64) -> bool {
+    let all = [path_words(a), path_words(b)]
+    let x = [w.clone() for w in all[0] if !all[1].contains(w)]
+    let y = [w.clone() for w in all[1] if !all[0].contains(w)]
+    let p = age_in(x)
+    let q = age_in(y)
+    if p > 0 && q > 0 && p != q { return p < q }
+    p = version_in(x)
+    q = version_in(y)
+    if p > 0 && q > 0 && p != q { return p < q }
+    saved_a <= saved_b
+}
+
+fn path_words(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in path.lower().chars() {
+        if c == '\\' || c == '/' || c == '_' || c == '.' || c == ' ' || c == '-' { out.push(std.mem.take(mut word)) } else { word.push_scalar(c) }
+    }
+    out.push(word)
+    out
+}
+
+/// "old", "final", "v2", "3".
+fn tells_age(w: str) -> bool {
+    if age_in([w.clone()]) > 0 || version_in([w.clone()]) > 0 { return true }
+    let n: Option<u64> = try std.num.parse_u64(w)
+    n.is_some()
+}
+
+/// 1 for the older of two, 2 for the newer, and 0 when the words don't say.
+priv fn age_in(words: Vec<str>) -> u64 {
+    for w in words { for e in EARLY { if w == e { return 1 } } }
+    for w in words { for l in LATE { if w == l { return 2 } } }
+    0
+}
+
+/// 1 more than the number in a word such as v2, or 0.
+priv fn version_in(words: Vec<str>) -> u64 {
+    for w in words {
+        if !w.starts_with("v") || w.len() > 8 { continue }
+        let n: Option<u64> = try std.num.parse_u64(w[1..w.len()])
+        if n is .Some(k) { return k + 1 }
+    }
+    0
+}
+
+/// Keeps the file beside the open one at the same place, zoom and size.
+pub fn follow_beside(mut s: State) {
+    let .Some(o) = s.beside.try_pop() else { return }
+    o.win_w = viewer_w(s)
+    o.win_h = viewer_h(s) + bar_h(s)
+    o.scale = s.scale
+    o.dark = s.dark
+    o.fit = s.fit
+    o.zoom = s.zoom
+    if s.table is .Some(t) {
+        if std.mem.take(mut o.table) is .Some(u) { u.x = t.x; u.y = t.y; o.table = .Some(move u) }
+        slide(mut o, 0.0, 0.0)
+        s.beside.push(move o)
+        return
+    }
+    let mine = content_h(s) - viewer_h(s)
+    let theirs = content_h(o) - viewer_h(o)
+    o.scroll = if mine > 0.5 { s.scroll / mine * theirs } else { 0.0 }
+    settle(mut o)
+    s.beside.push(move o)
+}
+
+/// Goes to a change in both files. The comparison stays in place meanwhile, as the zoom depends on it.
+pub fn go_hunk(mut s: State, on: u64) {
+    let mine: Option<Range> = .None
+    let theirs: Option<Range> = .None
+    if s.compare is .Some(c) { if c.hunks.len() > 0 {
+        let h = c.hunks[on % c.hunks.len()]
+        mine = if c.open_is_old { h.old } else { h.new }
+        theirs = if c.open_is_old { h.new } else { h.old }
+    } }
+    if mine.is_none() && theirs.is_none() { s.differ_on = .None; follow_beside(mut s); return }
+    if std.mem.take(mut s.compare) is .Some(c) { c.on = on % c.hunks.len(); s.compare = .Some(move c) }
+    s.differ_on = mine
+    // Both have the same size first.
+    follow_beside(mut s)
+    if s.beside.try_pop() is .Some(o) { o.differ_on = theirs; s.beside.push(move o) }
+    if mine is .Some(r) { show(mut s, r) }
+    if theirs is .Some(q) && (mine.is_none() || s.table.is_some()) { if s.beside.try_pop() is .Some(o) {
+        show(mut o, q)
+        if mine.is_none() {
+            if std.mem.take(mut s.table) is .Some(t) { if o.table is .Some(u) { t.x = u.x; t.y = u.y; t.sel = .None }; s.table = .Some(move t) }
+            else {
+                let room = content_h(o) - viewer_h(o)
+                if room > 0.5 { s.scroll = o.scroll / room * (content_h(s) - viewer_h(s)) }
+                settle(mut s)
+            }
+        }
+        s.beside.push(move o)
+    } }
+    follow_beside(mut s)
+}

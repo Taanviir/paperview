@@ -1,0 +1,41 @@
+/// Pictures as image objects.
+namespace pdfsave
+
+/// The object of `doc.images[image]`, none if its pixels are not all there.
+fn Press.image(mut p: Press, doc: page.Doc, image: u32) -> Option<u32> {
+    if p.images.lookup(image) is .Some(n) { return .Some(n) }
+    if image >= doc.images.len() { return .None }
+    let pic = doc.images[image.to_u64()]
+    let count = pic.w.to_u64() * pic.h.to_u64()
+    if count == 0 || pic.rgba.len() / 4 < count { return .None }
+    let px = pic.rgba.view_of()[0..count * 4]
+    let gray = true
+    let solid = true
+    for i in 0..count {
+        let at = i * 4
+        if px[at + 3] != 255 { solid = false }
+        if px[at] != px[at + 1] || px[at] != px[at + 2] { gray = false }
+    }
+    let num = p.b.take()
+    p.images.insert(image, num)
+    let dict: Vec<u8> = std.bytes.of_str("/Type/XObject/Subtype/Image/Width ${pic.w}/Height ${pic.h}/BitsPerComponent 8")
+    if !solid {
+        let mask = p.b.take()
+        let alpha: Vec<u8> = Vec.with_capacity_u8(count)
+        for i in 0..count { alpha.push(px[i * 4 + 3]) }
+        let own: Vec<u8> = dict.clone()
+        own.push_str("/ColorSpace/DeviceGray")
+        p.b.stream(mask, own, alpha)
+        dict.push_str("/SMask $mask 0 R")
+    }
+    let data: Vec<u8> = Vec.with_capacity_u8(if gray { count } else { count * 3 })
+    if gray {
+        for i in 0..count { data.push(px[i * 4]) }
+        dict.push_str("/ColorSpace/DeviceGray")
+    } else {
+        for i in 0..count { data.push_bytes(px[i * 4..i * 4 + 3]) }
+        dict.push_str("/ColorSpace/DeviceRGB")
+    }
+    p.b.stream(num, dict, data)
+    .Some(num)
+}

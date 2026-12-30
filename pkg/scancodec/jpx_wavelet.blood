@@ -1,0 +1,170 @@
+/// The inverse wavelets of JPEG 2000 (T.800 annex F).
+///
+/// Low and high coefficients stay apart while they are lifted. An item is one sample when working along
+/// a row, and a strip of a row when working down columns, so the same loops serve both.
+namespace scancodec
+
+/// Columns worked on together.
+priv const STRIP: u64 = 16
+priv const SPARE: u64 = 16
+
+/// The size and the first coordinates of one resolution, and how much of it is low coefficients.
+@derive(Copy)
+struct Level { x: u64, y: u64, w: u64, h: u64, low_w: u64, low_h: u64 }
+
+/// Rebuilds one resolution in the top left of `data` from the four bands there.
+@overflow(wrap)
+fn whole(mut data: Vec<i32>, stride: u64, l: Level) {
+    let longest = (std.num.max(l.w, l.h) + 3) * STRIP + SPARE
+    let low: Vec<i32> = Vec.filled(longest, 0)
+    let high: Vec<i32> = Vec.filled(longest, 0)
+    let high_w = l.w - l.low_w
+    let high_h = l.h - l.low_h
+    let odd = l.x & 1
+    for y in 0..l.h {
+        let row: [i32] = data.items.slice_mut(y * stride, y * stride + l.w)
+        let _ = std.slice.copy_from(mut low.items.slice_mut(1, 1 + l.low_w), row[..l.low_w])
+        let _ = std.slice.copy_from(mut high.items.slice_mut(1, 1 + high_w), row[l.low_w..])
+        whole_line(mut low, mut high, l.low_w, high_w, odd, 1)
+        for i in 0..l.low_w { row[i * 2 + odd] = low[i + 1] }
+        for i in 0..high_w { row[i * 2 + 1 - odd] = high[i + 1] }
+    }
+    odd = l.y & 1
+    let x: u64 = 0
+    while x < l.w {
+        let u = std.num.min(l.w - x, STRIP)
+        for i in 0..l.low_h { let _ = std.slice.copy_from(mut low.items.slice_mut((i + 1) * u, (i + 2) * u), data[i * stride + x..i * stride + x + u]) }
+        for i in 0..high_h { let _ = std.slice.copy_from(mut high.items.slice_mut((i + 1) * u, (i + 2) * u), data[(l.low_h + i) * stride + x..(l.low_h + i) * stride + x + u]) }
+        whole_line(mut low, mut high, l.low_h, high_h, odd, u)
+        for i in 0..l.low_h { let _ = std.slice.copy_from(mut data.items.slice_mut((i * 2 + odd) * stride + x, (i * 2 + odd) * stride + x + u), low[(i + 1) * u..(i + 2) * u]) }
+        for i in 0..high_h { let _ = std.slice.copy_from(mut data.items.slice_mut((i * 2 + 1 - odd) * stride + x, (i * 2 + 1 - odd) * stride + x + u), high[(i + 1) * u..(i + 2) * u]) }
+        x += u
+    }
+}
+
+/// Lifts `n_low` and `n_high` items of `u` samples, which start one item in.
+@overflow(wrap)
+priv fn whole_line(mut low: [i32], mut high: [i32], n_low: u64, n_high: u64, odd: u64, u: u64) {
+    if n_low == 0 || n_high == 0 {
+        for i in 0..n_high * u { high[u + i] = high[u + i] >> 1 }
+        return
+    }
+    whole_edges(mut high, n_high, u)
+    whole_low(mut low, high, n_low * u, odd * u, u)
+    whole_edges(mut low, n_low, u)
+    whole_high(mut high, low, n_high * u, (1 - odd) * u, u)
+}
+
+/// Repeats the outer items, which is what mirroring the joined samples comes to.
+@inline
+@overflow(wrap)
+priv fn whole_edges(mut a: [i32], n: u64, u: u64) {
+    for i in 0..u {
+        a[i] = a[u + i]
+        a[(n + 1) * u + i] = a[n * u + i]
+    }
+}
+
+/// Takes a quarter of the high neighbours from each low item.
+@overflow(wrap)
+priv fn whole_low(mut to: [i32], from: [i32], n: u64, at: u64, u: u64) {
+    let two = std.simd.i32x8.splat(2)
+    let i: u64 = 0
+    while i < n {
+        let sum = std.simd.i32x8.load_slice(from, at + i) + std.simd.i32x8.load_slice(from, at + u + i) + two
+        std.simd.i32x8.store_slice(std.simd.i32x8.load_slice(to, u + i) - (sum >> two), mut to, u + i)
+        i += 8
+    }
+}
+
+/// Adds half of the low neighbours to each high item.
+@overflow(wrap)
+priv fn whole_high(mut to: [i32], from: [i32], n: u64, at: u64, u: u64) {
+    let one = std.simd.i32x8.splat(1)
+    let i: u64 = 0
+    while i < n {
+        let sum = std.simd.i32x8.load_slice(from, at + i) + std.simd.i32x8.load_slice(from, at + u + i)
+        std.simd.i32x8.store_slice(std.simd.i32x8.load_slice(to, u + i) + (sum >> one), mut to, u + i)
+        i += 8
+    }
+}
+
+/// Rebuilds one resolution in the top left of `data` from the four bands there.
+@overflow(wrap)
+fn real(mut data: Vec<f32>, stride: u64, l: Level) {
+    let longest = (std.num.max(l.w, l.h) + 3) * STRIP + SPARE
+    let low: Vec<f32> = Vec.filled(longest, 0.0)
+    let high: Vec<f32> = Vec.filled(longest, 0.0)
+    let high_w = l.w - l.low_w
+    let high_h = l.h - l.low_h
+    let odd = l.x & 1
+    for y in 0..l.h {
+        let row: [f32] = data.items.slice_mut(y * stride, y * stride + l.w)
+        let _ = std.slice.copy_from(mut low.items.slice_mut(1, 1 + l.low_w), row[..l.low_w])
+        let _ = std.slice.copy_from(mut high.items.slice_mut(1, 1 + high_w), row[l.low_w..])
+        real_line(mut low, mut high, l.low_w, high_w, odd, 1)
+        for i in 0..l.low_w { row[i * 2 + odd] = low[i + 1] }
+        for i in 0..high_w { row[i * 2 + 1 - odd] = high[i + 1] }
+    }
+    odd = l.y & 1
+    let x: u64 = 0
+    while x < l.w {
+        let u = std.num.min(l.w - x, STRIP)
+        for i in 0..l.low_h { let _ = std.slice.copy_from(mut low.items.slice_mut((i + 1) * u, (i + 2) * u), data[i * stride + x..i * stride + x + u]) }
+        for i in 0..high_h { let _ = std.slice.copy_from(mut high.items.slice_mut((i + 1) * u, (i + 2) * u), data[(l.low_h + i) * stride + x..(l.low_h + i) * stride + x + u]) }
+        real_line(mut low, mut high, l.low_h, high_h, odd, u)
+        for i in 0..l.low_h { let _ = std.slice.copy_from(mut data.items.slice_mut((i * 2 + odd) * stride + x, (i * 2 + odd) * stride + x + u), low[(i + 1) * u..(i + 2) * u]) }
+        for i in 0..high_h { let _ = std.slice.copy_from(mut data.items.slice_mut((i * 2 + 1 - odd) * stride + x, (i * 2 + 1 - odd) * stride + x + u), high[(i + 1) * u..(i + 2) * u]) }
+        x += u
+    }
+}
+
+/// Lifts `n_low` and `n_high` items of `u` samples, which start one item in.
+@overflow(wrap)
+priv fn real_line(mut low: [f32], mut high: [f32], n_low: u64, n_high: u64, odd: u64, u: u64) {
+    if n_low == 0 || n_high == 0 { return }
+    real_scale(mut low, n_low * u, u, 1.230174105)
+    real_scale(mut high, n_high * u, u, 1.625732422)
+    let to_low = odd * u
+    let to_high = (1 - odd) * u
+    real_edges(mut high, n_high, u)
+    real_lift(mut low, high, n_low * u, to_low, u, 0.443506852)
+    real_edges(mut low, n_low, u)
+    real_lift(mut high, low, n_high * u, to_high, u, 0.882911075)
+    real_edges(mut high, n_high, u)
+    real_lift(mut low, high, n_low * u, to_low, u, -0.052980118)
+    real_edges(mut low, n_low, u)
+    real_lift(mut high, low, n_high * u, to_high, u, -1.586134342)
+}
+
+/// Repeats the outer items, which is what mirroring the joined samples comes to.
+@inline
+@overflow(wrap)
+priv fn real_edges(mut a: [f32], n: u64, u: u64) {
+    for i in 0..u {
+        a[i] = a[u + i]
+        a[(n + 1) * u + i] = a[n * u + i]
+    }
+}
+
+@overflow(wrap)
+priv fn real_scale(mut a: [f32], n: u64, u: u64, by: f32) {
+    let k = std.simd.f32x8.splat(by)
+    let i: u64 = 0
+    while i < n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(a, u + i) * k, mut a, u + i)
+        i += 8
+    }
+}
+
+/// Takes `by` times the neighbours from each item.
+@overflow(wrap)
+priv fn real_lift(mut to: [f32], from: [f32], n: u64, at: u64, u: u64, by: f32) {
+    let k = std.simd.f32x8.splat(by)
+    let i: u64 = 0
+    while i < n {
+        let sum = std.simd.f32x8.load_slice(from, at + i) + std.simd.f32x8.load_slice(from, at + u + i)
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(to, u + i) - sum * k, mut to, u + i)
+        i += 8
+    }
+}

@@ -1,0 +1,111 @@
+/// Compound files: streams with names, in folders, made of sectors in chains.
+namespace ole
+
+@derive(Copy, Eq, Show)
+pub enum Error { Malformed }
+
+/// A stream. `path` has a slash after each folder it's in.
+pub struct Item { pub path: str, pub size: u64, priv first: u64 }
+
+pub struct Files {
+    pub items: Vec<Item> = []
+    priv data: Vec<u8> = []
+    priv next: Vec<u32> = []
+    priv small: Vec<u8> = []
+    priv small_next: Vec<u32> = []
+    priv sector: u64 = 512
+    /// A stream shorter than this is in `small`.
+    priv least: u64 = 4096
+}
+
+/// Zero past the end, so a cut-off record reads as empty.
+@inline
+priv fn u16_at(s: [u8], at: u64) -> u64 { if at + 2 <= s.len() { std.bytes.load_u16_le(s, at).to_u64() } else { 0 } }
+
+@inline
+priv fn u32_at(s: [u8], at: u64) -> u64 { if at + 4 <= s.len() { std.bytes.load_u32_le(s, at).to_u64() } else { 0 } }
+
+priv const LAST_SECTOR: u64 = 0xFFFF_FFFA
+priv const MOST_ITEMS: u64 = 100_000
+
+/// The sectors of a chain, joined, up to `size` bytes. A chain that loops ends at `size` too.
+priv fn read_chain(s: [u8], next: Vec<u32>, first: u64, sector: u64, start: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = first
+    let steps: u64 = 0
+    while at < LAST_SECTOR && steps <= next.len() && out.len() < size {
+        let from = start + at * sector
+        if from >= s.len() { break }
+        let to = std.num.min(std.num.min(from + sector, s.len()), from + size - out.len())
+        out.push_bytes(s[from..to])
+        if at >= next.len() { break }
+        at = next[at].to_u64()
+        steps += 1
+    }
+    out
+}
+
+pub fn open(move data: Vec<u8>) -> Files fails { Error } {
+    let s = data.view_of()
+    let shift = u16_at(s, 30)
+    if !std.bytes.starts_with(s, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") || shift != 9 && shift != 12 || u16_at(s, 32) != 6 { fail .Malformed }
+    let sector: u64 = 1 << shift
+    let sectors = s.len() / sector
+    let fat: Vec<u32> = []
+    let tables: Vec<u64> = []
+    for i in 0..109 { tables.push(u32_at(s, 76 + i * 4)) }
+    let more = u32_at(s, 68)
+    let hops: u64 = 0
+    while more < LAST_SECTOR && hops <= sectors {
+        let from = (more + 1) * sector
+        if from + sector > s.len() { break }
+        for i in 0..sector / 4 - 1 { tables.push(u32_at(s, from + i * 4)) }
+        more = u32_at(s, from + sector - 4)
+        hops += 1
+        if tables.len() > sectors + 256 { break }
+    }
+    for t in tables {
+        if t >= LAST_SECTOR || fat.len() > sectors + sector { continue }
+        let from = (t + 1) * sector
+        for i in 0..sector / 4 { fat.push(if from + i * 4 + 4 <= s.len() { u32_at(s, from + i * 4).to_u32() } else { 0xFFFF_FFFF }) }
+    }
+    let list = read_chain(s, fat, u32_at(s, 48), sector, sector, s.len())
+    let count = list.len() / 128
+    if count == 0 { fail .Malformed }
+    let out = Files { sector: sector, least: u32_at(s, 56) }
+    out.small = read_chain(s, fat, u32_at(list, 116), sector, sector, s.len())
+    let links = read_chain(s, fat, u32_at(s, 60), sector, sector, s.len())
+    for i in 0..links.len() / 4 { out.small_next.push(u32_at(links, i * 4).to_u32()) }
+    let queue: Vec<(u64, str)> = [(u32_at(list, 76), "")]
+    let seen = Vec.filled(count, false)
+    while queue.try_pop() is .Some((n, folder)) {
+        if n >= count || seen[n] || out.items.len() >= MOST_ITEMS { continue }
+        seen[n] = true
+        let e = n * 128
+        queue.push((u32_at(list, e + 68), folder.clone()))
+        queue.push((u32_at(list, e + 72), folder.clone()))
+        let len = std.num.min(u16_at(list, e + 64), 64)
+        let units: Vec<u16> = []
+        for i in 0..(if len >= 2 { len / 2 - 1 } else { 0 }) { units.push(u16_at(list, e + i * 2).to_u16()) }
+        let name = std.utf16.utf16_to_utf8_lossy(units)
+        let path = "$folder$name"
+        // 1 is a folder, 2 a stream. Paths grow with each folder, so there's an end to those.
+        if list[e + 66] == 1 { if path.len() < 2000 { queue.push((u32_at(list, e + 76), "$path/")) } }
+        else if list[e + 66] == 2 { out.items.push(Item { path: path, size: std.num.min(u32_at(list, e + 120), s.len()), first: u32_at(list, e + 116) }) }
+    }
+    out.next = move fat
+    out.data = move data
+    out
+}
+
+/// A stream by its path. Capitals make no difference.
+pub fn Files.find(f: Files, path: str) -> Option<u64> {
+    for i in 0..f.items.len() { if std.text.eq_ignore_ascii_case(f.items[i].path, path) { return .Some(i) } }
+    .None
+}
+
+pub fn Files.read(f: Files, i: u64) -> Vec<u8> {
+    let first = f.items[i].first
+    let size = f.items[i].size
+    if size >= f.least { read_chain(f.data, f.next, first, f.sector, f.sector, size) } else { read_chain(f.small, f.small_next, first, 64, 0, size) }
+}

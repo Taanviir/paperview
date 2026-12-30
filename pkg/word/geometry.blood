@@ -1,0 +1,149 @@
+/// The outlines of shapes: Office's presets, and those a file draws itself.
+namespace word
+
+priv fn box_path(w: f64, h: f64) -> Vec<svg.PathCmd> {
+    [.Move { x: 0.0, y: 0.0 }, .Line { x: w, y: 0.0 }, .Line { x: w, y: h }, .Line { x: 0.0, y: h }, .Close]
+}
+
+/// Part of an ellipse, from `from` through `sweep`, in radians and clockwise.
+priv fn add_arc(mut out: Vec<svg.PathCmd>, cx: f64, cy: f64, rx: f64, ry: f64, from: f64, sweep: f64, start: bool) {
+    let steps = std.f64.clamp(std.f64.ceil(sweep.abs() / (std.f64.PI / 2.0)), 1.0, 16.0)
+    let step = sweep / steps
+    let k = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    let a = from
+    let (s0, c0) = std.f64.sin_cos(a)
+    if start { out.push(.Move { x: cx + rx * c0, y: cy + ry * s0 }) }
+    let i: f64 = 0.0
+    while i < steps {
+        let (sa, ca) = std.f64.sin_cos(a)
+        let (sb, cb) = std.f64.sin_cos(a + step)
+        out.push(.Cubic { c1x: cx + rx * (ca - k * sa), c1y: cy + ry * (sa + k * ca), c2x: cx + rx * (cb + k * sb), c2y: cy + ry * (sb - k * cb), x: cx + rx * cb, y: cy + ry * sb })
+        a += step
+        i += 1.0
+    }
+}
+
+priv fn ellipse(w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let p = svg.path_buf_new(6)
+    svg.build_ellipse_path(mut p, w / 2.0, h / 2.0, w / 2.0, h / 2.0)
+    move p.cmds
+}
+
+priv fn rounded(w: f64, h: f64, r: f64) -> Vec<svg.PathCmd> {
+    let p = svg.path_buf_new(10)
+    svg.build_rect_path(mut p, 0.0, 0.0, w, h, r, r)
+    move p.cmds
+}
+
+/// The adjustments a file makes to a preset.
+priv fn adjusts(t: Tree, geom: u32) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let c = t.at(t.child(geom, "avLst")).child
+    while c != 0 && out.len() < 100 {
+        out.push((t.attr(c, "name"), t.attr(c, "fmla")))
+        c = t.at(c).next
+    }
+    out
+}
+
+/// The outlines of a shape, and how far from its sides the text in it stays, as shares of its size.
+priv struct Form { outlines: Vec<Outline> = [], text: [f64; 4] = [0.0, 0.0, 0.0, 0.0] }
+
+priv fn read_geometry(t: Tree, p: u32, w: f64, h: f64) -> Form {
+    let own = t.child(p, "custGeom")
+    if own != 0 { return custom_geometry(t, own, w, h) }
+    let g = t.child(p, "prstGeom")
+    if g == 0 { return Form {} }
+    preset(t.attr(g, "prst"), adjusts(t, g), w, h)
+}
+
+/// A preset by name, or a box when there is none by that.
+priv fn preset(name: str, adjust: Vec<(str, str)>, w: f64, h: f64) -> Form {
+    form_of(slides.preset_shape(name, adjust, w, h) ?? slides.preset_shape("rect", [], w, h) ?? slides.Geometry {}, w, h)
+}
+
+priv fn form_of(g: slides.Geometry, w: f64, h: f64) -> Form {
+    let outlines: Vec<Outline> = []
+    for o in g.outlines { if o.cmds.len() > 0 { outlines.push(Outline { cmds: o.cmds.clone(), filled: o.shade != slides.Shade.None, stroked: o.stroke, shade: o.shade }) } }
+    let gap = [g.text.l, g.text.t, w - g.text.r, h - g.text.b]
+    for i in 0..4u64 {
+        let whole = if i % 2 == 0 { w } else { h }
+        gap[i] = if whole > 0.0 { std.f64.clamp(gap[i] / whole, 0.0, 1.0) } else { 0.0 }
+    }
+    for i in 0..2u64 { if gap[i] + gap[i + 2] > 0.9 { gap[i] = 0.0; gap[i + 2] = 0.0 } }
+    Form { outlines: move outlines, text: gap }
+}
+
+/// A name or number of a file's own shape, without the signs that would part it.
+priv fn plain(v: str) -> str { if v.contains(" ") || v.contains(";") || v.contains("|") { "0" } else { v.clone() } }
+
+/// A shape a file draws itself, written the way the presets are.
+priv fn custom_geometry(t: Tree, id: u32, w: f64, h: f64) -> Form {
+    let text = ""
+    for list in ["avLst", "gdLst"] {
+        let c = t.at(t.child(id, list)).child
+        while c != 0 {
+            text.push("${plain(t.attr(c, "name"))} ${t.attr(c, "fmla").replace(";", " ").replace("|", " ")};")
+            c = t.at(c).next
+        }
+        text.push("|")
+    }
+    let box = t.child(id, "rect")
+    if box != 0 { text.push("${plain(t.attr(box, "l"))} ${plain(t.attr(box, "t"))} ${plain(t.attr(box, "r"))} ${plain(t.attr(box, "b"))}") }
+    text.push("|")
+    let p = t.at(t.child(id, "pathLst")).child
+    while p != 0 {
+        if t.is(p, "path") {
+            let fill = plain(t.attr(p, "fill"))
+            text.push("P ${t.num(p, "w") ?? 0.0} ${t.num(p, "h") ?? 0.0} ${if fill == "" { "norm" } else { fill }} ${if t.attr_on(p, "stroke", true) { "1" } else { "0" }};")
+            let c = t.at(p).child
+            while c != 0 {
+                let points = ""
+                let n: u64 = 0
+                let k = t.at(c).child
+                while k != 0 && n < 3 {
+                    points.push(" ${plain(t.attr(k, "x"))} ${plain(t.attr(k, "y"))}")
+                    n += 1
+                    k = t.at(k).next
+                }
+                if t.is(c, "moveTo") && n > 0 { text.push("M$points;") }
+                else if t.is(c, "lnTo") && n > 0 { text.push("L$points;") }
+                else if t.is(c, "quadBezTo") && n > 1 { text.push("Q$points;") }
+                else if t.is(c, "cubicBezTo") && n > 2 { text.push("C$points;") }
+                else if t.is(c, "arcTo") { text.push("A ${plain(t.attr(c, "wR"))} ${plain(t.attr(c, "hR"))} ${plain(t.attr(c, "stAng"))} ${plain(t.attr(c, "swAng"))};") }
+                else if t.is(c, "close") { text.push("Z;") }
+                c = t.at(c).next
+            }
+        }
+        p = t.at(p).next
+    }
+    match slides.written_shape(text, [], w, h) { .Some(g) => form_of(g, w, h), .None => Form {} }
+}
+
+test "handles, built-in names and arcs of ovals are taken as Office means them" {
+    let t = read_tree(b"<p><a:prstGeom prst=\"chord\"><a:avLst><a:gd name=\"adj1\" fmla=\"val 0\"/></a:avLst></a:prstGeom></p>")
+    let chord = read_geometry(t, t.top(), 100.0, 100.0).outlines
+    if chord[0].cmds[0] is .Move { x, y } { assert (x - 100.0).abs() < 0.01 && (y - 50.0).abs() < 0.01 } else { assert false }
+    // The front of a cube is as it's filled, its side is darker and its top lighter, and the last part is only a line.
+    let cube = preset("cube", [], 100.0, 100.0).outlines
+    assert cube.len() == 4 && cube[1].shade == slides.Shade.DarkenLess && cube[2].shade == slides.Shade.LightenLess && !cube[3].filled && !cube[0].stroked
+    assert preset("no such shape", [], 10.0, 10.0).outlines.len() == 1
+    // Text in an oval keeps clear of its edge.
+    let oval = preset("ellipse", [], 100.0, 100.0).text
+    for x in oval { assert (x - 0.14645).abs() < 0.0001 }
+
+    let own = read_tree(b"<a:custGeom><a:gdLst><a:gd name=\"x1\" fmla=\"+- r 0 wd8\"/><a:gd name=\"y1\" fmla=\"+- b 0 hd6\"/></a:gdLst><a:pathLst><a:path><a:moveTo><a:pt x=\"x1\" y=\"y1\"/></a:moveTo><a:lnTo><a:pt x=\"0\" y=\"0\"/></a:lnTo></a:path></a:pathLst></a:custGeom>")
+    let line = custom_geometry(own, own.top(), 80.0, 60.0).outlines
+    if line[0].cmds[0] is .Move { x, y } { assert (x - 70.0).abs() < 0.01 && (y - 50.0).abs() < 0.01 } else { assert false }
+
+    // From the right end to where the oval is seen at 45 degrees, where x and y are alike.
+    let ring = read_tree(b"<a:custGeom><a:pathLst><a:path w=\"400\" h=\"200\"><a:moveTo><a:pt x=\"400\" y=\"100\"/></a:moveTo><a:arcTo wR=\"200\" hR=\"100\" stAng=\"0\" swAng=\"2700000\"/></a:path></a:pathLst></a:custGeom>")
+    let arc = custom_geometry(ring, ring.top(), 400.0, 200.0).outlines
+    if arc[0].cmds[arc[0].cmds.len() - 1] is .Cubic { x, y, .. } { assert (x - 289.443).abs() < 0.01 && (y - 189.443).abs() < 0.01 } else { assert false }
+}
+
+test "what a file writes in its own shape can't end up as something else" {
+    let bad = read_tree(b"<a:custGeom><a:gdLst><a:gd name=\"a;b|c\" fmla=\"val 1|P;P 1\"/></a:gdLst><a:pathLst><a:path w=\"x|\" fill=\"a b;P\"><a:moveTo><a:pt x=\"1;P\" y=\"|\"/></a:moveTo><a:lnTo><a:pt x=\"12700\" y=\"0\"/></a:lnTo><a:arcTo/></a:path></a:pathLst></a:custGeom>")
+    let got = custom_geometry(bad, bad.top(), 10.0, 10.0).outlines
+    assert got.len() == 1 && got[0].cmds.len() == 2
+}

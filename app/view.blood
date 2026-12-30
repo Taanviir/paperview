@@ -1,0 +1,2130 @@
+/// Drawing the window.
+namespace paperview
+
+/// `ui` gives 24 units for a notch of the wheel. Browsers go about 100.
+pub const WHEEL: f32 = 4.0
+
+
+fn font(size: f32) -> ui.Font { ui.Font.sized(size, PLAIN) }
+
+/// A picture from the file set.
+fn file_icon(mut v: ui.View<Msg>, key: str, art: u64, l: Look) { icon(mut v, key, SMALL, l.art, .Small, art) }
+
+/// A tooltip without its shortcut.
+priv fn name_of(tip: str) -> str { match (try tip.find(" (")).ok() { .Some(k) => tip[0..k].clone(), .None => tip.clone() } }
+
+/// What a screen reader says of something that's clicked, after its name.
+enum Sort { Plain, One { on: bool }, Check { on: bool } }
+
+/// Something to click. What's in it is only for the eye: the button under it has the name.
+@inline
+fn act(mut v: ui.View<Msg>, key: str, i: Option<u64>, name: str, sort: Sort, down: bool, b: ui.Box, st: ui.Style, move msg: Msg, inside: |mut ui.View<Msg>|) {
+    act_on(mut v, key, i, name, sort, down, b, st, move msg, false, { move _ => .Pass }) { mut v => inside(mut v) }
+}
+
+/// The same, told of everything the mouse does over it too.
+@inline
+fn act_on(mut v: ui.View<Msg>, key: str, i: Option<u64>, name: str, sort: Sort, down: bool, b: ui.Box, st: ui.Style, move msg: Msg, hears: bool, input: |move ui.InputEvent| -> ui.Reply<Msg>, inside: |mut ui.View<Msg>|) {
+    let outer = ui.Box { w: b.w, h: b.h, style: v.style(ui.Style { opacity: st.opacity, clip_children: st.clip_children }) }
+    let whole = if i is .Some(n) { if key == "" { v.open_stack_ix(n, outer) } else { v.open_stack_at(key, n, outer) } } else { v.open_stack(key, outer) }
+    let face = v.style(ui.Style { focus_for: v.scope_id().child("press"), pad: ui.Insets.xy(0.0, 0.0), font: font(1.0), color: .Some(ui.Color.clear()), bg: .Some(st.bg ?? ui.Color.clear()), hover_bg: st.hover_bg, pressed_bg: st.pressed_bg, radius: st.radius, border: st.border, hover_border: st.hover_border, border_w: st.border_w, shadow_blur: st.shadow_blur, shadow_dy: st.shadow_dy, shadow_alpha: st.shadow_alpha, clip_children: true })
+    let room = ui.Box { w: b.w, h: if b.h is .Hug { .Hug } else { .Fill }, gap: b.gap, align: b.align, justify: b.justify, pad: b.pad, style: v.style(ui.Style { pad: st.pad }) }
+    let same = msg.clone()
+    v.button_box("press", name, .Fill, .Fill, face, move msg)
+    // Before what Enter and Space do for the page.
+    for k in [ui.KeyIn.Enter, ui.KeyIn.Space] { v.on_key(k, ui.Mods {}, .ByKey { act: std.Box.new(same.clone()) }) }
+    if hears { v.on_input { move e => input(move e) } }
+    match sort {
+        .Plain => {}
+        .One { on } => v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        .Check { on } => v.describe_switch(on)
+    }
+    let art = if down { v.open_col("in", room) } else { v.open_row("in", room) }
+    v.decorative()
+    inside(mut v)
+    v.end(move art)
+    v.end(move whole)
+}
+
+/// What an icon does, shown while the mouse rests on it.
+fn tip_of(key: str, name: str) -> str {
+    match key { "slower" => return "Slower", "faster" => return "Faster", "less" => return "Smaller", _ => {} }
+    if key == "more" && name == "more" { return "Larger" }
+    match (if name == "above" || name == "below" || name == "bin" { key } else { "" }) {
+        "up" => return "Previous change (Shift+F7)"
+        "down" => return "Next change (F7)"
+        "forget" => return "Delete the earlier versions"
+        _ => {}
+    }
+    match key {
+        "read" => return "Read aloud (Ctrl+Shift+U)"
+        "beside" => return "Another file beside this one, or compare"
+        "find" => return "Find in this file (Ctrl+F)"
+        "turn" => return "Turn right (Ctrl+R)"
+        "edit" => return "Edit (Ctrl+E)"
+        "mark" => return "Sign, add text, a date or a note"
+        "new" => return "New folder (Ctrl+Shift+N)"
+        "here" => return "Open in the sidebar (Ctrl+Shift+O)"
+        "web" => return "The page or its code (Ctrl+Shift+V)"
+        "usual" => return "Open in its usual app"
+        "swap" => return "Swap the two files"
+        "ul" => return "Underline"
+        "so" => return "Strike out"
+        "words" => return "Change the text, or add some"
+        "sign" => return "Add a signature"
+        "photo" => return "Add a picture"
+        "date" => return "Add today's date"
+        "note" => return "Add a note"
+        "cover" => return "White out: cover a part of the page, and take out what's under it"
+        "marks" => return "Highlight, underline or strike out"
+        "draw" => return "Draw by hand"
+        "shapes" => return "Line, arrow, box or circle"
+        "link" => return "Make a link"
+        "field" => return "Add a field to fill in"
+        "swapall" => return "Find and replace (Ctrl+H)"
+        "sheets" => return "Move, turn, add or delete pages"
+        "undo" => return "Undo (Ctrl+Z)"
+        "redo" => return "Redo (Ctrl+Y)"
+        "bold" => return "Bold (Ctrl+B)"
+        "italic" => return "Italic (Ctrl+I)"
+        "alignleft" => return "Align left"
+        "aligncenter" => return "Align center"
+        "alignright" => return "Align right"
+        "thinner" => return "Thinner"
+        "thicker" => return "Thicker"
+        "shut" => return "Close this file"
+        _ => {}
+    }
+    match key { "pleft" => return "Turn left (Ctrl+Shift+R)", "pright" => return "Turn right (Ctrl+R)", "pbin" => return "Delete pages (Delete)", "pundo" => return "Undo (Ctrl+Z)", "predo" => return "Redo (Ctrl+Y)", _ => {} }
+    match name {
+        "dots" => "More"
+        "sidebar" => "Show or hide the sidebar (Ctrl+B)"
+        "back" => "Back (Alt+←)"
+        "forward" => "Forward (Alt+→)"
+        "sign" => "Mark up"
+        "above" => "Previous match (Shift+Enter)"
+        "below" => "Next match (Enter)"
+        "close" => "Close (Esc)"
+        "bin" => "Remove (Delete)"
+        "play" => "Play (Space)"
+        "pause" => "Pause (Space)"
+        "previous" => "Previous sentence (Ctrl+←)"
+        "next" => "Next sentence (Ctrl+→)"
+        "mute" => "Sound on (M)"
+        "aloud" => "Mute (M)"
+        "captions" => "Subtitles (C)"
+        "full" => "Full screen (F)"
+        "more" => "Zoom in (Ctrl+=)"
+        "less" => "Zoom out (Ctrl+-)"
+        _ => ""
+    }
+}
+
+fn tool(mut v: ui.View<Msg>, key: str, name: str, l: Look, move msg: Msg) { tool_on(mut v, key, name, false, l, move msg) }
+
+/// `on` is for a tool that's in use.
+fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) {
+    // The icon starts on a whole pixel, or its thin lines go grey.
+    let left = (6.5 * l.art.scale).round() / l.art.scale
+    let top = ((l.off + 6.5) * l.art.scale).round() / l.art.scale - l.off
+    icon_button(mut v, key, name, TOOL, ui.Insets { left: left, right: 13.0 - left, top: top, bottom: 13.0 - top }, tip_of(key, name), on, l, move msg)
+}
+
+fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Insets, tip: str, on: bool, l: Look, move msg: Msg) {
+    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 6.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e => tip_reply(e, tip, l) }) { mut v =>
+        icon(mut v, "i", side, l.art, .Tools, tool_at(name))
+    }
+}
+
+/// Asks for the tooltip of what the mouse has come to rest on, and lets go of it when it leaves or is pressed.
+fn tip_reply(e: ui.InputEvent, tip: str, l: Look) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
+        .Leave => .Send(.TipOff)
+        _ => .Pass
+    }
+}
+
+/// What a word in a bar does, where it doesn't say enough.
+fn word_tip(key: str) -> str {
+    match key {
+        "page" => "Go to page (Ctrl+Shift+G)"
+        "fit" => "Fit to the window, or actual size (Ctrl+0, Ctrl+1)"
+        "save" => "Save (Ctrl+S)"
+        "extract" => "Save the selected pages as a PDF of their own"
+        "add" => "Add the pages of another PDF, or drop one here"
+        "restore" => "Make the file this version again"
+        "every" => "Put a copy at the same spot on every other page"
+        "voice" => "Voice"
+        "family" => "Font"
+        "kind" => "Kind of field"
+        _ => ""
+    }
+}
+
+/// Under its button, or over one that's low in the window, and never past the window's sides.
+/// What's too long for one line goes on in the next.
+pub fn tip_box(s: State, t: Tip) -> (f32, f32, f32, f32) {
+    let all: f32 = 0.0
+    let lines: f32 = 0.0
+    for line in t.text.split("\n") {
+        let wide = said_wide(line, 12.0).ceil() + 1.0
+        all = std.f32.max(all, wide)
+        lines += if wide <= TIP_WIDE { 1.0 } else { (wide * 1.06 / TIP_WIDE).ceil() }
+    }
+    let w = std.f32.min(all, TIP_WIDE) + 2.0 * TIP_PAD
+    let h = 9.0 + 16.0 * lines
+    let x = std.f32.max(std.f32.min(t.x + t.w / 2.0 - w / 2.0, s.win_w - w - 8.0), 8.0)
+    // Over a button in the toolbar, clear of it.
+    (snap(s, x), snap(s, if t.y + t.h + h + 15.0 > s.win_h { t.y - h - 8.0 } else { t.y + t.h + 6.0 }), snap(s, w), snap(s, h))
+}
+
+priv const TIP_WIDE: f32 = 400.0
+priv const TIP_PAD: f32 = 8.0
+
+priv fn tip_view(s: State, t: Tip, mut v: ui.View<Msg>, l: Look) {
+    let (x, y, w, h) = tip_box(s, t)
+    v.row("tip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(l.pop), radius: 4.0, border: .Some(l.line), border_w: 1.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.14 }) }) { mut v =>
+            let ink = text_of_size(mut v, 12.0, l.text)
+            if h < 30.0 { v.text("n", t.text, ink) } else { v.text_box("n", t.text, .Fixed { pt: w - 2.0 * TIP_PAD }, .Hug, ink) }
+        }
+    }
+}
+
+fn text_of_size(mut v: ui.View<Msg>, size: f32, ink: ui.Color) -> ui.StyleId { v.style(ui.Style { font: font(size), color: .Some(ink) }) }
+
+/// For what's read first: a name, a title, the main button.
+fn strong_of(mut v: ui.View<Msg>, size: f32, ink: ui.Color) -> ui.StyleId { v.style(ui.Style { font: ui.Font.sized(size, STRONG), color: .Some(ink) }) }
+
+/// The same for a row or a card, whose name may be cut short: where it is shows after a moment.
+priv fn tip_or_press(s: State, path: str, l: Look, e: ui.InputEvent) -> ui.Reply<Msg> {
+    if s.press.is_none() {
+        if e.kind is .Move { return if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.NameTip { text: from_left(shown_path(path).0), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) } }
+        if e.kind is .Leave { return .Send(.TipOff) }
+    }
+    pressed(s, e)
+}
+
+/// Tells the list or the cards where the mouse is, in the window.
+priv fn pressed(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let x = e.rect.x + e.x
+    let y = e.rect.y + e.y
+    match e.kind {
+        .Down { button: .Left, clicks } => .Send(.PressAt { x: x, y: y, ctrl: e.mods.cmd, shift: e.mods.shift, clicks: clicks })
+        .Move => if s.press.is_some() { .Send(.PressMove { x: x, y: y }) } else { .Pass }
+        .Up { .. } => if s.press.is_some() { .Send(.PressDrop { x: x, y: y }) } else { .Pass }
+        // The wheel stops at what's under the mouse, so the row or card itself scrolls its list.
+        .Wheel { dy, .. } => .Send(if side_shown(s) && x < side_w(s) { side_wheel(s, y, dy) } else { .CardScroll { dy: dy * WHEEL } })
+        _ => .Pass
+    }
+}
+
+/// The wheel over the sidebar scrolls the pinned folders or the files under them.
+priv fn side_wheel(s: State, y: f32, dy: f32) -> Msg { if y < pins_top(s) + pins_h(s) && pins_long(s) > pins_room(s) + 0.5 { .PinScroll { dy: dy * WHEEL } } else { .SideScroll { dy: dy * WHEEL } } }
+
+/// The folder something being dragged would go into.
+fn drop_on(s: State) -> Under {
+    let .Some(p) = s.press else { return .Nothing }
+    if !p.dragging || p.from is .Pin { .. } { return .Nothing }
+    let at = under(s, p.to_x, p.to_y)
+    if match thing_at(s, at) { .Some(t) => t.1 && t.0 != p.path, .None => false } { at } else { .Nothing }
+}
+
+fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("side") }
+
+priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: Under, id: ui.Id, l: Look) {
+    let current = match s.folder { .Some(f) => r.path == f.dir, .None => r.path == s.path }
+    let on = list_marked(s) && (if s.side_on == "" { current } else { s.side_on == r.path })
+    let mark = changed_file(s, r.path)
+    let tint = match mark { .Some(f) => if f.letter == "!" || f.kind == .Deleted { l.gone } else if f.kind == .New { l.fresh } else { l.edited }, .None => if r.is_dir && s.git.folders.contains(r.path) { l.edited } else { l.text } }
+    let count = if r.is_dir { match repo_at(s, r.path) { .Some(g) => g.files.len(), .None => 0 } } else { 0 }
+    let ink = if mark.is_some() || r.is_dir && s.git.folders.contains(r.path) { tint } else if current { l.sel_fg } else if r.hidden { l.muted } else { l.text }
+    let picked = s.side_picked.contains(r.path)
+    let deep = r.depth.to_f32() + 1.0
+    let aimed = target == .Row { i: i }
+    let st = ui.Style {
+        radius: 6.0
+        bg: if current || picked || aimed { .Some(l.sel_bg) } else { .None }
+        hover_bg: .Some(if current || picked || aimed { l.sel_bg } else { l.soft })
+        border: .Some(if aimed { l.accent } else if on && !current { l.line } else { ui.Color.clear() })
+        border_w: if aimed { 2.0 } else { 1.0 }
+        opacity: if s.cut.contains(r.path) { 0.5 } else { 1.0 }
+        clip_children: true
+    }
+    act_on(mut v, "", .Some(i), r.name, .One { on: current }, false, ui.Box { h: .Fixed { pt: row_h(s) }, align: .Center }, st, .Click { row: i }, true, { move e => tip_or_press(s, r.path, l, e) }) { mut v =>
+        // A line down from each folder it's in.
+        v.stack("in", ui.Box { w: .Fixed { pt: 7.0 + 14.0 * deep }, h: .Fill }) { mut v =>
+            for k in 0..r.depth + 1 { v.row_at("line", k, ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: snap(s, 14.0 + 14.0 * k.to_f32()) } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }) } }
+        }
+        v.row("of", ui.Box { h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { right: 8.0 } }) { mut v =>
+            if r.is_dir { faint(mut v, "i", SMALL, if r.open { "chevron" } else { "right" }, l) } else { file_icon(mut v, "i", file_art(r.path), l) }
+            let mine = s.changed && r.path == s.path || has_draft(s, r.path)
+            let room = side_w(s) - SIDE_PAD - SIDE_END - 7.0 - 14.0 * deep - SMALL - 14.0 - (if mark.is_some() || count > 0 { 26.0 } else { 0.0 }) - (if mine { 12.0 } else { 0.0 })
+            let name = from_left(if r.is_dir { r.name } else { keep_type(r.name, room) })
+            v.text("n", if mine { "$name •" } else { name }, text_of_size(mut v, 13.0, ink))
+            if mark is .Some(f) {
+                v.space()
+                v.text("letter", f.letter, text_of_size(mut v, 12.0, tint))
+            }
+            if count > 0 { v.space(); v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
+        }
+    }
+}
+
+/// A file's name cut so that its type still shows.
+pub fn keep_type(name: str, room: f32) -> str {
+    let e = ext_of(name)
+    if e == "" || said_wide(name, 13.0) <= room { return name.clone() }
+    let end = name.len() - e.len() - 1
+    let left = room - said_wide("….$e", 13.0)
+    let to = 0u64
+    while to < end && said_wide(name[0..name.next_grapheme(to)], 13.0) <= left { to = name.next_grapheme(to) }
+    "${name[0..to].clone().trim()}…${name[end..name.len()]}"
+}
+
+fn has_draft(s: State, path: str) -> bool { for d in s.drafts { if d.path == path { return true } }; false }
+
+/// A pinned folder, kept over the list.
+/// Ctrl and an arrow key move a pinned folder, as dragging does.
+priv fn pin_input(s: State, i: u64, l: Look, e: ui.InputEvent) -> ui.Reply<Msg> {
+    if e.kind is .Key { key, .. } && e.mods.cmd {
+        let n = pins_across(s).0.to_i64()
+        let by: i64 = match key { .Left => -1, .Right => 1, .Up => -n, .Down => n, _ => 0 }
+        if by != 0 { return .Send(.PinMove { from: i, by: by }) }
+    }
+    tip_or_press(s, s.pins[i], l, e)
+}
+
+/// The first letter or number of a name, as a capital.
+pub fn first_letter(name: str) -> str {
+    let out = ""
+    for c in name.chars() { if std.text.is_alphanumeric(c) { std.text.push_char(mut out, c); break } }
+    out.upper()
+}
+
+priv fn pin_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, target: Under, l: Look) {
+    let dir = s.pins[i]
+    let on = dir == s.tree.root
+    let aimed = target == .Pin { i: i }
+    let st = ui.Style { radius: 9.0, border: .Some(if aimed { l.accent } else { ui.Color.clear() }), border_w: 2.0, bg: .Some(if aimed { l.sel_bg } else if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), opacity: if s.press is .Some(p) && p.dragging && p.from == (Under.Pin { i: i }) { 0.5 } else { 1.0 }, clip_children: true }
+    act_on(mut v, "pin", .Some(i), base_name(dir), .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: pin_h(s) }, gap: 3.0, align: .Center, justify: .Center }, st, .BrowseTo { dir: dir.clone() }, true, { move e => pin_input(s, i, l, e) }) { mut v =>
+        let name = if base_name(dir) == "" { dir.clone() } else { base_name(dir) }
+        let sign = file_named("in ${name.lower()}")
+        v.stack("i", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 } }) { mut v =>
+            icon(mut v, "f", 26.0, l.art, .Large, if sign + 1 < FILE_ARTS { sign } else { 0 })
+            if sign + 1 == FILE_ARTS { v.row("l", ui.Box { h: .Fill, align: .End, justify: .Center, pad: ui.Insets { bottom: 5.0 } }) { mut v => v.text("n", first_letter(name), v.style(ui.Style { font: ui.Font.sized(10.0, STRONG), color: .Some(ui.Color.from_rgb(0x6b430b, 1.0)) })) } }
+        }
+        let most = ((w - 8.0) / 6.7).to_u64()
+        v.text("n", shorten(name, most), text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.text }))
+        if has_twin(s, i) { v.text("w", shorten(folder_name(dir_name(dir)), most), text_of_size(mut v, 11.0, l.muted)) }
+    }
+}
+
+/// A line across the sidebar, from edge to edge.
+priv fn side_line(s: State, mut v: ui.View<Msg>, key: str, y: f32, l: Look) { v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { top: snap(s, y) } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: side_w(s) }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) } }
+
+/// A small icon that doesn't ask for attention.
+fn faint(mut v: ui.View<Msg>, key: str, side: f32, art: str, l: Look) { v.row(key, ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon(mut v, "i", side, l.art, .Tools, tool_at(art)) } }
+
+fn side_tool(mut v: ui.View<Msg>, key: str, art: str, tip: str, on: bool, l: Look, move msg: Msg) {
+    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }, ui.Style { radius: 5.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, true, { move e => tip_reply(e, tip, l) }) { mut v => faint(mut v, "i", 16.0, art, l) }
+}
+
+/// What's seen of a scrollbar, in the wider part that can be grabbed.
+fn thumb_face(mut v: ui.View<Msg>, w: f32, h: f32, seen_w: f32, seen_h: f32, l: Look) {
+    v.row("thumb", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v => v.rect("seen", ui.Box { w: .Fixed { pt: seen_w }, h: .Fixed { pt: seen_h }, style: v.style(ui.Style { inherit_hover: true, bg: .Some(l.scroll), hover_bg: .Some(l.scroll_on), pressed_bg: .Some(l.scroll_on), radius: 3.0 }) }) }
+}
+
+/// A scrollbar at the right of a view, when there's more than fits.
+fn thumb(mut v: ui.View<Msg>, what: Scroller, w: f32, top: f32, room: f32, long: f32, at: f32, l: Look) {
+    let .Some((h, y)) = thumb_of(room, long, at) else { return }
+    let wide: f32 = if what == .Side { 9.0 } else { 12.0 }
+    v.row("bar", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - wide, top: top + y } }) { mut v =>
+        thumb_face(mut v, wide, h, wide - (if what == .Side { 4.0 } else { 6.0 }), h, l)
+        v.decorative()
+        v.on_drag { e =>
+            match e.kind {
+                .Start => .Some(.ThumbGrab { what: what })
+                .Move => .Some(.ThumbMove { what: what, dy: e.y - e.start_y })
+                _ => .None
+            }
+        }
+    }
+}
+
+/// The same along the bottom.
+fn thumb_across(mut v: ui.View<Msg>, room: f32, top: f32, wide: f32, at: f32, l: Look) {
+    let .Some((w, x)) = thumb_of(room, wide, at) else { return }
+    v.row("low", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: top - 12.0 } }) { mut v =>
+        thumb_face(mut v, w, 12.0, w, 6.0, l)
+        v.decorative()
+        v.on_drag { e =>
+            match e.kind {
+                .Start => .Some(.ThumbGrab { what: .Across })
+                .Move => .Some(.ThumbMove { what: .Across, dy: e.x - e.start_x })
+                _ => .None
+            }
+        }
+    }
+}
+
+/// The pinned folders, then the opened folder and its files.
+/// The folder that's listed, over what's in it.
+priv fn root_row(s: State, mut v: ui.View<Msg>, target: Under, l: Look) {
+    let root = s.tree.root
+    let on = match s.folder { .Some(f) => f.dir == root, .None => false }
+    let name = if base_name(root) == "" { root.clone() } else { base_name(root) }
+    let only = s.git.only != ""
+    let count = match repo_at(s, root) { .Some(g) => g.files.len(), .None => 0 }
+    let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), border: .Some(if target == .Name { l.accent } else { ui.Color.clear() }), border_w: 2.0, bg: if on || target == .Name { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true }
+    act_on(mut v, "b", .None, name, .One { on: on }, false, ui.Box { h: .Fixed { pt: row_h(s) }, gap: 6.0, align: .Center }, st, .RootFold, true, { move e => tip_or_press(s, root, l, e) }) { mut v =>
+        faint(mut v, "a", SMALL, if only { "back" } else if s.root_shut { "right" } else { "chevron" }, l)
+        if !only { v.row("of", ui.Box { w: .Fixed { pt: 17.0 }, h: .Hug, justify: .Center }) { mut v => file_icon(mut v, "i", folder_art(false), l) } }
+        v.text("n", if only { "All files" } else { shorten(name, ((side_w(s) - 90.0) / 7.4).to_u64()) }, strong_of(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+        if count > 0 && !only { v.space(); v.text("count", "$count", text_of_size(mut v, 12.0, l.edited)) }
+    }
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
+    let st = v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets { left: SIDE_PAD, top: 0.0, right: SIDE_END, bottom: 6.0 }, clip_children: true })
+    let target = drop_on(s)
+    v.col("side", ui.Box { style: st, w: .Fixed { pt: side_w(s) }, h: .Fill }) { mut v =>
+        if s.pins.len() > 0 {
+            let (n, w) = pins_across(s)
+            v.col("pins", ui.Box { h: .Fixed { pt: pins_h(s) }, gap: PIN_GAP }) { mut v =>
+                v.row("t", ui.Box { h: .Fixed { pt: PINS_NAME - PIN_GAP }, align: .End, pad: ui.Insets { left: 8.0 } }) { mut v => v.text("n", "Pinned", text_of_size(mut v, 12.0, l.muted)) }
+                let rows = (s.pins.len() + n - 1) / n
+                let at = ui.ListAt { first: 0, end: rows, anchor: 0, top: snap(s, 0.0 - s.pins_scroll), sticky: .None, count: rows }
+                v.list("all", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+                    for r in 0..rows { v.row_ix(r, ui.Box { h: .Fixed { pt: pin_h(s) + PIN_GAP }, gap: PIN_GAP, pad: ui.Insets { left: PIN_PAD - SIDE_PAD } }) { mut v => for i in r * n..std.num.min((r + 1) * n, s.pins.len()) { pin_tile(s, mut v, i, w, target, l) } } }
+                }
+            }
+        }
+        if s.tree.root == "" { return }
+        v.col("name", ui.Box { h: .Fixed { pt: name_h(s) }, justify: .End }) { mut v => root_row(s, mut v, target, l) }
+        if s.root_shut { return }
+        let (first, end) = side_rows(s)
+        if s.tree.rows.is_empty() {
+            v.text("none", if s.git.only != "" { "Nothing has changed" } else { "This folder is empty" }, v.style(ui.Style { font: font(12.5), color: .Some(l.muted), pad: ui.Insets.xy(8.0, 6.0) }))
+            return
+        }
+        v.stack("tree", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, first.to_f32() * row_h(s) - s.side_scroll), sticky: .None, count: s.tree.rows.len() }
+            v.list("files", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+                for i in first..end { file_row(s, mut v, i, s.tree.rows[i], target, side_id().child("tree").child("files").index(i), l) }
+            }
+            let stuck = stuck_rows(s)
+            for back in 0..stuck.len() {
+                let k = stuck.len() - 1 - back
+                let (i, top) = stuck[k]
+                v.col_at("stuck", k, ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.col("on", ui.Box { h: .Fixed { pt: row_h(s) }, style: v.style(ui.Style { bg: .Some(l.panel) }) }) { mut v => file_row(s, mut v, i, s.tree.rows[i], target, side_id().child("tree").child("stuck").index(k).child("on").index(i), l) }
+                }
+            }
+        }
+        v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(side_wheel(s, e.rect.y + e.y, dy)) } else { .Pass } }
+    }
+}
+
+fn percent(s: State) -> str { "${(shown_zoom(s) * 100.0 + 0.5).to_u64()}%" }
+
+priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
+    let code = s.code && !presenting(s)
+    let st = v.style(ui.Style { bg: .Some(if code { ui.Color.from_rgb(if s.dark { 0x232328 } else { 0xffffff }, 1.0) } else { l.bg }), clip_children: true })
+    v.col("viewer", ui.Box { style: st, h: .Fill }) { mut v =>
+        if s.leaves.is_empty() {
+            // Nothing's here yet, but it's on its way: a file, or the preview of what's being edited.
+            if s.starting || s.note == "" && s.password.is_none() && (s.coming is .File { .. } || s.passive) { return }
+            if s.password is .Some(typed) {
+                quiet_page(s, "locked", file_art(s.path), if s.note == "" { "This PDF needs a password" } else { "That isn't the password" }, if s.looking { "Open it in Paperview to type it." } else { "" }, mut v, l) { mut v =>
+                    type_box(s, .Password, "password", "Password", dotted(typed), .Fixed { pt: 220.0 }, 29.0, v.style(ui.Style { bg: .Some(l.pop), radius: 6.0, border: .Some(l.line), pressed_border: .Some(l.accent), border_w: 1.0, color: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0) }), mut v)
+                    primary(mut v, "unlock", "Open", l, .Enter)
+                }
+                return
+            }
+            if s.path != "" {
+                quiet_page(s, "empty", file_art(s.path), cannot_open(s.path), s.note, mut v, l) { mut v =>
+                    word(mut v, "usual", "Open in its usual app", l, .OpenUsual { path: s.path.clone() })
+                    word(mut v, "show", in_folder(s), l, .Reveal)
+                }
+                return
+            }
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                v.row("sign", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 56.0 } }) { mut v => if !s.app_art.is_none() { v.image("i", ui.Size { w: 56.0, h: 56.0 }, s.app_art) } }
+                v.text("say", if s.note == "" { "Drop a file or a folder here" } else { s.note.clone() }, strong_of(mut v, 15.0, l.text))
+                v.spacer("gap", .Fill, .Fixed { pt: 2.0 })
+                primary(mut v, "pick", "Open a file or folder", l, .QuickOpen)
+                act(mut v, "settings", .None, "Settings", .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, .Settings) { mut v => v.text("w", "Settings", text_of_size(mut v, 13.0, l.muted)) }
+            }
+            return
+        }
+        // A sheet of paper on the desk.
+        let paper = ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: if presenting(s) || code { 0.0 } else { 0.22 } }
+        let turning = if l.moves.turned < 1.0 { Option<u64>.Some(middle_page(s)) } else { Option<u64>.None }
+        let z = shown_zoom(s)
+        let (first, end) = if presenting(s) { (slide_at(s), slide_at(s) + 1) } else { in_view(s, 0.0) }
+        // Padding can't be negative, so a list places the first page, which may start above the view.
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, top_of(s, first) - s.scroll), sticky: .None, count: s.leaves.len() }
+        v.stack("area", ui.Box { h: .Fill }) { mut v =>
+            v.list("pages", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+                for i in first..end {
+                    let (w, h) = shown_size(s, i)
+                    let left = snap(s, page_left(s, i))
+                    // The list adds up these heights, so each page after the first lands on a pixel too.
+                    let step = snap(s, top_of(s, i + 1) - s.scroll) - snap(s, top_of(s, i) - s.scroll)
+                    // Set against its right end, a page can start left of the view.
+                    v.row_ix(i, ui.Box { w: .Fixed { pt: left + w }, h: .Fixed { pt: step }, justify: .End }) { mut v =>
+                        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(if s.spin.is_some() { ui.Style { opacity: 0.0 } } else if turning == .Some(i) { ui.Style { scale: s.turn_from + (1.0 - s.turn_from) * l.moves.turned, opacity: l.moves.turned, ..paper } } else { paper }) }) { mut v =>
+                            if s.leaves[i].image.is_none() {
+                                v.rect("p", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)) }) })
+                            } else {
+                                v.image("p", ui.Size { w: w, h: h }, s.leaves[i].image)
+                            }
+                            if i < s.doc.pages.len() { over_page(s, i, z * 4.0 / 3.0, l.moves.placed, mut v, l) }
+                            if s.clip is .Some(c) { if c.page == i { clip_view(s, c, z * 4.0 / 3.0, mut v, l) } }
+                            // The numbers stay at the left when the lines move sideways: the same picture, cut off after them.
+                            if code && s.scroll_x > 0.0 && !s.leaves[i].image.is_none() {
+                                v.row("numbers", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, s.scroll_x), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                    v.stack("cut", ui.Box { w: .Fixed { pt: snap(s, s.gutter.to_f32() * z * 4.0 / 3.0 - 4.0) }, h: .Fixed { pt: h }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.image("p", ui.Size { w: w, h: h }, s.leaves[i].image) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            v.on_input { move e =>
+                if s.passive && !(e.kind is .Wheel { .. }) { return .Pass }
+                match e.kind {
+                    .Wheel { dx, dy, .. } => {
+                        // A touchpad would go through all of the slides at once.
+                        if presenting(s) { .Take }
+                        else if e.mods.cmd { .Send(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
+                        else if e.mods.shift { .Send(.ScrollX { dx: (if dy == 0.0 { dx } else { dy }) * WHEEL }) }
+                        else if dx != 0.0 { .Send(.Pan { dx: dx * WHEEL, dy: dy * WHEEL }) }
+                        else if (dy / 24.0).round() == dy / 24.0 { .Send(.Glide { dy: dy * WHEEL }) }
+                        else { .Send(.Scroll { dy: dy * WHEEL }) }
+                    }
+                    .Down { button: .Left, clicks } if e.mods.shift && clicks == 1 && !s.pdf.on => .Send(.PointOn { x: e.x, y: e.y })
+                    .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
+                    .Leave => if s.pointer == .Arrow { .Pass } else { .Send(.Pointer { over: .Arrow }) }
+                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { let over = pointer_at(s, e.x, e.y); if over == s.pointer { .Pass } else { .Send(.Pointer { over: over }) } }
+                    .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
+                    // A question over the page has the keys.
+                    .Key { key: .Enter, .. } if is_modal(s) => .Send(.Enter)
+                    .Text { .. } | .Key { .. } if is_typing(s) && front(s) == .Page => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
+                    _ => .Pass
+                }
+            }
+            head_view(s, s.scroll, mut v, l)
+            if s.spin is .Some(k) { if !k.image.is_none() && s.leaves.len() > 0 {
+                let (w, h) = shown_size(s, 0)
+                let (left, top) = (page_left(s, 0) + (w - k.side) / 2.0, top_of(s, 0) - s.scroll + (h - k.side) / 2.0)
+                v.list("spin", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, ui.ListAt { first: 0, end: 1, anchor: 0, top: top, sticky: .None, count: 1 }) { mut v =>
+                    v.row_ix(0, ui.Box { w: .Fixed { pt: left + k.side }, h: .Fixed { pt: k.side }, justify: .End }) { mut v => v.image("p", ui.Size { w: k.side, h: k.side }, k.image) }
+                }
+            } }
+            if !presenting(s) && s.compare.is_none() && !(s.passive && s.head != "") { scrollbar(s, mut v, l) }
+            highlight_pop(s, mut v, l)
+            if s.noted is .Some(n) { note_bubble(s, n.0, n.1, n.2, mut v, l) }
+        }
+    }
+}
+
+/// What stands in for a file when there's nothing of it to show: its sign, what's the matter, and what can be done.
+priv fn quiet_page(s: State, key: str, art: u64, title: str, why: str, mut v: ui.View<Msg>, l: Look, row: |mut ui.View<Msg>|) {
+    let w = std.f32.min(460.0, viewer_w(s) - 48.0)
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        v.row("art", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 10.0 }, style: v.style(ui.Style { opacity: 0.8 }) }) { mut v => icon(mut v, "i", 44.0, l.art, .Large, art) }
+        v.text_box("say", title, .Fixed { pt: w }, .Hug, v.style(ui.Style { font: ui.Font.sized(15.0, STRONG), color: .Some(l.text), text_align: .Some(.Center) }))
+        if why != "" { v.text_box("why", why, .Fixed { pt: std.f32.min(w, 360.0) }, .Hug, v.style(ui.Style { font: font(13.0), color: .Some(l.muted), text_align: .Some(.Center) })) }
+        if !s.looking { v.row("row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 10.0 } }) { mut v => row(mut v) } }
+    }
+}
+
+priv fn cannot_open(path: str) -> str {
+    match kind_of(path) {
+        .Word => "This document can't be opened"
+        .Pdf => "This PDF can't be opened"
+        .Slides => "This presentation can't be opened"
+        .Sheet => "This spreadsheet can't be opened"
+        .Image => "This picture can't be opened"
+        .Mail => "This email can't be opened"
+        .Media => "This can't be played"
+        _ => if ext_of(path) == "zip" { "This zip file can't be opened" } else { "This file can't be shown" }
+    }
+}
+
+/// What a note in the PDF says, by the mouse.
+priv fn note_bubble(s: State, text: str, x: f32, y: f32, mut v: ui.View<Msg>, l: Look) {
+    let left = if x + 330.0 > viewer_w(s) { std.f32.max(viewer_w(s) - 330.0, 0.0) } else { x + 14.0 }
+    v.row("noted", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left, top: y + 18.0 } }) { mut v =>
+        v.row("b", ui.Box { w: .Fixed { pt: 310.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xfff6cf, 1.0)), radius: 8.0, pad: ui.Insets.xy(12.0, 9.0), shadow_blur: 14.0, shadow_dy: 3.0, shadow_alpha: 0.2 }) }) { mut v =>
+            v.text_box("t", cut(text, 600), .Fill, .Hug, text_of_size(mut v, 12.5, ui.Color.from_rgb(0x33301f, 1.0)))
+        }
+    }
+}
+
+/// The file, what it says about itself, and its headings.
+priv fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, info_w(s)) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
+        v.col("all", ui.Box { w: .Fixed { pt: info_w(s) - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Details", strong_of(mut v, 14.0, l.text)); v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Ctrl+I)", false, l, .Info) } }
+            v.scroll("in", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 15.0, right: 14.0, bottom: 20.0 } }) }) { mut v =>
+                for i in 0..s.facts.file.len() { fact(mut v, "f", i, s.facts.file[i], l) }
+                if s.facts.about.len() > 0 { info_title(mut v, "ahead", "Document", l) }
+                for i in 0..std.num.min(s.facts.about.len(), 10) { fact(mut v, "a", i, s.facts.about[i], l) }
+                if s.facts.outline.is_empty() { return }
+                info_title(mut v, "ohead", "Outline", l)
+                let here = lead_here(s)
+                for i in 0..std.num.min(s.facts.outline.len(), 300) {
+                    let o = s.facts.outline[i]
+                    let on = here == .Some(i)
+                    act(mut v, "o", .Some(i), o.title, .One { on: on }, false, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true, pad: ui.Insets { left: 8.0 + 14.0 * o.depth.to_f32(), top: 0.0, right: 6.0, bottom: 0.0 } }, .InfoGo { index: i }) { mut v =>
+                        v.text("t", cut(o.title, 60), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn info_title(mut v: ui.View<Msg>, key: str, text: str, l: Look) { v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .End, pad: ui.Insets { bottom: 5.0 } }) { mut v => v.text("t", text, strong_of(mut v, 13.0, l.text)) } }
+
+/// The list over the page, in a narrow window.
+/// The line under the pinned folders and the scrollbars, which reach past the list's own margin.
+priv fn side_marks(s: State, top: f32, mut v: ui.View<Msg>, l: Look) {
+    if s.pins.len() > 0 {
+        if s.tree.root != "" { side_line(s, mut v, "over", list_top(s) - name_h(s) - top - 1.0, l) }
+        v.stack("pinbar", ui.Box { w: .Hug, h: .Hug }) { mut v => thumb(mut v, .Pins, side_w(s) - 1.0, pins_top(s) + PINS_NAME - top, pins_room(s), pins_long(s), s.pins_scroll, l) }
+    }
+    thumb(mut v, .Side, side_w(s) - 1.0, list_top(s) - top, list_h(s), side_long(s), s.side_scroll, l)
+}
+
+priv fn side_drawer(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.stack("drawer", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: bar_h(s) } }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed { pt: side_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), shadow_blur: 24.0, shadow_dy: 4.0, shadow_alpha: 0.22 }) }) { mut v => sidebar(s, mut v, l); side_marks(s, bar_h(s), mut v, l) }
+    }
+    v.on_input { move e => if e.kind is .Down { .. } { .Send(.Sidebar) } else { .Pass } }
+}
+
+priv fn fact(mut v: ui.View<Msg>, key: str, i: u64, f: Fact, l: Look) {
+    v.row_at(key, i, ui.Box { gap: 10.0, pad: ui.Insets { top: 4.0, bottom: 4.0 } }) { mut v =>
+        v.text_box("n", f.name, .Fixed { pt: 92.0 }, .Hug, text_of_size(mut v, 13.0, l.muted))
+        v.text_box("v", if f.name == "Folder" { f.value.replace("\\", "\\\u{200b}").replace("/", "/\u{200b}") } else { f.value.clone() }, .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+    }
+}
+
+/// Highlight, offered beside what's just been selected.
+priv fn highlight_pop(s: State, mut v: ui.View<Msg>, l: Look) {
+    let .Some(r) = s.selected else { return }
+    if !s.signable || (s.what == .Word) || (s.what == .Slides) || (s.what == .Picture) || s.grip.is_some() || presenting(s) || (s.tool is .Pen) || s.pdf.on { return }
+    let i = r.to.page
+    if i >= s.doc.pages.len() { return }
+    let m = marks(s.doc.pages[i], i, r)
+    if m.is_empty() { return }
+    let unit = shown_zoom(s) * 4.0 / 3.0
+    let end = m[m.len() - 1]
+    let x = page_left(s, i) + (end.x + end.w).to_f32() * unit + 6.0
+    let y = top_of(s, i) - s.scroll + (end.y + end.h).to_f32() * unit + 6.0
+    if y < 0.0 || y > viewer_h(s) - 40.0 { return }
+    v.row("pop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(std.f32.min(x, viewer_w(s) - 236.0), 0.0), top: y } }) { mut v =>
+        v.row("p", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { radius: 9.0, shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.15, ..popped(l, ui.Insets.xy(4.0, 4.0)) }) }) { mut v =>
+            for (key, text, msg) in [("hl", "Highlight", Msg.Highlight), ("ul", "Underline", Msg.MarkSelected { how: .Underline }), ("so", "Strike out", Msg.MarkSelected { how: .Strike })] {
+                act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }, ui.Style { radius: 5.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, msg.clone()) { mut v => v.text("w", text, text_of_size(mut v, 12.0, l.text)) }
+            }
+        }
+    }
+}
+
+/// The sheet, the row being read, and the bar under them.
+priv fn table(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    v.row("sheets", ui.Box { h: .Fixed { pt: table_h(s) + head_h(s) } }) { mut v =>
+        if s.compare is .Some(c) {
+            for side in 0..2u64 {
+                v.col_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
+                    if (side == 0) == c.open_is_old { head_view(s, 0.0, mut v, l); cells_view(s, t, mut v, l) } else if s.beside.len() > 0 { if s.beside[0].table is .Some(o) { head_view(s.beside[0], 0.0, mut v, l); cells_view(s.beside[0], o, mut v, l) } }
+                }
+            }
+            return
+        }
+        v.col("sheet", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => cells_view(s, t, mut v, l) }
+        if row_w(s) > 0.0 { row_view(s, t, mut v, l) }
+    }
+    sheet_bar(s, t, mut v, l)
+}
+
+priv fn under_mouse(s: State, t: TableInfo, x: f32, y: f32) -> TableGrip {
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let (px, py) = (x.to_f64() / unit, y.to_f64() / unit)
+    if s.compare.is_some() || !t.has(px, py) { return .None }
+    if edge_under(t, px, py) is .Some(c) { return .Edge { col: c } }
+    let p = t.parts()
+    let (row, col) = cell_under(t, px, py)
+    if py < p.cells_y { return if px < p.cells_x { .None } else { .Cols { col: col } } }
+    if px < p.cells_x { if row >= t.pin.to { .Rows { row: row } } else { .None } } else { .Cells { row: row, col: col } }
+}
+
+/// The letter's edge or the row's number that the mouse is on: left, top, width and height.
+priv fn hover_box(s: State, t: TableInfo, what: TableGrip) -> (f32, f32, f32, f32) {
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let p = t.parts()
+    let (x, y, w, h) = match what {
+        .Edge { col } => (t.xs[col + 1] + (if col < t.frozen_cols { p.cells_x } else { p.dx }), p.top, 0.0f64, HEAD_H)
+        .Rows { row } | .Cells { row, .. } => (p.left, t.ys[row] + p.dy, t.head_w, t.ys[row + 1] - t.ys[row])
+        .Cols { col } => (t.xs[col] + (if col < t.frozen_cols { p.cells_x } else { p.dx }), p.top, t.xs[col + 1] - t.xs[col], HEAD_H)
+        .None => (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    }
+    ((x * unit).to_f32(), (y * unit).to_f32(), (w * unit).to_f32(), (h * unit).to_f32())
+}
+
+priv fn tint(s: State, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, x), top: snap(s, y) } }) { mut v => v.rect("r", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(c) }) }) }
+}
+
+/// Tints the row the mouse is on, its number and its column's letter, or shows the edge that can be dragged.
+priv fn hovered(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    if t.hover == .None { return }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let p = t.parts()
+    let (x, y, w, h) = hover_box(s, t, t.hover)
+    match t.hover {
+        .Edge { .. } => tint(s, mut v, "edge", x - 2.0, y, 2.0, h, l.accent)
+        .Cells { row, .. } | .Rows { row } if row >= t.pin.to => {
+            let top = std.f32.max(y, (p.pin_end * unit).to_f32())
+            let left = (p.cells_x * unit).to_f32()
+            tint(s, mut v, "number", x, top, w, y + h - top, ui.Color.with_alpha(l.accent, 0.14))
+            tint(s, mut v, "row", left, top, std.f32.min((std.f64.max(t.xs[t.xs.len() - 1] + p.dx, p.fixed_x) * unit).to_f32(), viewer_w(s)) - left, y + h - top, ui.Color.with_alpha(l.accent, 0.06))
+        }
+        _ => {}
+    }
+    if t.hover is .Cells { col, .. } {
+        let (cx, cy, cw, ch) = hover_box(s, t, .Cols { col: col })
+        let left = std.f32.max(cx, ((if col < t.frozen_cols { p.cells_x } else { p.fixed_x }) * unit).to_f32())
+        tint(s, mut v, "letter", left, cy, cx + cw - left, ch, ui.Color.with_alpha(l.accent, 0.14))
+    }
+}
+
+priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    let h = table_h(s)
+    v.stack("table", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
+        if !t.image.is_none() { v.image("cells", ui.Size { w: t.px_w.to_f32() / s.scale, h: t.px_h.to_f32() / s.scale }, t.image) }
+        if t.grip == .None { hovered(s, t, mut v, l) }
+        let (wide, tall) = sheet_long(s)
+        // The two workbooks of a comparison move together, so one bar does.
+        if !s.passive {
+            thumb(mut v, .Sheet, viewer_w(s) - 1.0, 0.0, h, tall, t.y.to_f32() * shown_zoom(s) * 4.0 / 3.0, l)
+            thumb_across(mut v, viewer_w(s), h, wide, t.x.to_f32() * shown_zoom(s) * 4.0 / 3.0, l)
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dx, dy, .. } => {
+                if e.mods.cmd { .Send(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
+                else if e.mods.shift { .Send(.Slide { dx: dy * WHEEL, dy: 0.0 }) }
+                else { .Send(.Slide { dx: dx * WHEEL, dy: dy * WHEEL }) }
+            }
+            .Down { .. } | .Up { .. } | .Move if s.passive => .Pass
+            .Down { button: .Left, clicks } => .Send(.TablePoint { x: e.x, y: e.y, clicks: clicks, more: e.mods.shift })
+            .Move => if t.grip != .None { .Send(.TablePoint { x: e.x, y: e.y, clicks: 0, more: false }) } else {
+                let what = under_mouse(s, t, e.x, e.y)
+                if what == t.hover { .Pass } else { let b = hover_box(s, t, what); .Send(.TableHover { what: what, x: e.rect.x + b.0, y: e.rect.y + b.1, w: b.2, h: b.3 }) }
+            }
+            .Leave => if t.hover == .None { .Pass } else { .Send(.TableHover { what: .None, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) }
+            .Up { .. } => if t.grip != .None { .Send(.TableUp) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn scrollbar(s: State, mut v: ui.View<Msg>, l: Look) {
+    let (thumb, room) = scroll_thumb(s)
+    if thumb <= 0.0 { return }
+    let at = 2.0 + room * s.scroll / (content_h(s) - viewer_h(s))
+    v.row("bar", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: viewer_w(s) - 12.0, top: at } }) { mut v =>
+        thumb_face(mut v, 12.0, thumb, 6.0, thumb, l)
+        v.decorative()
+        v.on_drag { e =>
+            match e.kind {
+                .Start => .Some(.BarGrab)
+                .Move => .Some(.BarMove { dy: e.y - e.start_y })
+                _ => .None
+            }
+        }
+    }
+}
+
+/// The page's question, over the page.
+priv fn web_ask(s: State, d: webview.Dialog, mut v: ui.View<Msg>, l: Look) {
+    let (x, y, w, h) = web_ask_box(s)
+    v.row("webask", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 8.0, style: pop_style(mut v, l, ui.Insets.xy(18.0, 14.0)) }) { mut v =>
+            v.text("title", "This page says", strong_of(mut v, 13.0, l.text))
+            v.text_box("say", cut(d.message, 600), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+            if d.kind == .Prompt { type_box(s, .Reply, "reply", "Answer", match s.web { .Some(p) => p.reply.clone(), .None => "" }, .Fill, 32.0, field_style(mut v, l, match s.web { .Some(p) => p.reply.clone(), .None => "" }), mut v) }
+            v.space()
+            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                v.space()
+                if d.kind != .Alert { word(mut v, "no", "Cancel", l, .Web { ask: .Answer { yes: false } }) }
+                primary(mut v, "yes", "OK", l, .Web { ask: .Answer { yes: true } })
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+}
+
+fn reply_field() -> ui.Id { ui.key("win").child("webask").child("box").child("reply") }
+
+/// What the page asks for, over the clear place it shows through.
+priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
+    let online = w.now.wants.is_some() && may_go_online(s)
+    if web_bars(s) > 0.0 {
+        v.row("webbar", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 0.0), clip_children: true }), h: .Fixed { pt: web_bars(s) - 1.0 }, gap: 10.0, align: .Center }) { mut v =>
+            v.text("say", if online { "This page wants to load from the internet: ${w.now.wants ?? ""}." } else { "This page is empty. It may be part of an app that needs its own server to run." }, text_of_size(mut v, 13.0, l.text))
+            if online { tip_word(mut v, "allow", "Allow", "For this file, until you close Paperview", l, .Web { ask: .Allow }) } else { tip_word(mut v, "code", "Show the code", "", l, .Web { ask: .Code }) }
+        }
+        v.rect("webline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+    }
+    if w.now.failed is .Some(why) {
+        v.col("webfail", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(l.bg) }) }) { mut v =>
+            v.text("why", why, v.style(ui.Style { font: font(14.0), color: .Some(l.muted) }))
+            word(mut v, "again", "Try again", l, .Web { ask: .Reload })
+            word(mut v, "code", "Show the code", l, .Web { ask: .Code })
+        }
+        return
+    }
+    web_hole(s, mut v, l)
+}
+
+/// The page shows through here. While it's hidden, what's behind the window would. On Linux the page lies over this,
+/// which shows until the page does.
+priv fn web_hole(s: State, mut v: ui.View<Msg>, l: Look) {
+    let bare = web_place(s).visible && !s.linux
+    let paper = web_place(s).visible && s.letter.is_none()
+    v.rect("hole", ui.Box { h: .Fill, style: v.style(if bare { ui.Style { vibrancy: true } } else { ui.Style { bg: .Some(if paper { ui.Color.from_rgb(0xffffff, 1.0) } else { l.bg }) } }) })
+}
+
+priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
+    let k = shelf_of(s, f)
+    let (first, end) = card_rows(s, f)
+    v.stack("folder", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
+        if f.cards.is_empty() {
+            quiet_page(s, "nothing", folder_art(false), "This folder is empty", "", mut v, l) { _ => {} }
+            return
+        }
+        let left = cards_left(s)
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, k.top(first) - f.scroll), sticky: .None, count: k.rows() }
+        v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+            for r in first..end {
+                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: k.high(r) + CARD_GAP }, gap: CARD_GAP, pad: ui.Insets { left: left } }) { mut v =>
+                    for i in k.cards(r).0..k.cards(r).1 { card(s, f, i, mut v, l) }
+                }
+            }
+        }
+        thumb(mut v, .Cards, cards_w(s), 0.0, cards_h(s), folder_h(s, f), f.scroll, l)
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dy, .. } => .Send(.CardScroll { dy: dy * WHEEL })
+            _ => pressed(s, e)
+        }
+    }
+}
+
+priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
+    let c = f.cards[i]
+    let on = i == f.on && !list_marked(s)
+    let picked = f.picked.contains(c.path)
+    let target = drop_on(s) == .Card { i: i }
+    let now = target || on || picked || c.path == s.path
+    let edge: f32 = if now { 2.0 } else { 1.0 }
+    let st = ui.Style {
+        bg: .Some(if target || picked { l.sel_bg } else { l.pop })
+        border: .Some(if now { l.accent } else { l.line })
+        hover_border: .Some(l.accent)
+        border_w: edge
+        pad: ui.Insets.xy(edge, edge)
+        radius: 10.0
+        opacity: if s.cut.contains(c.path) { 0.45 } else if c.hidden { 0.6 } else { 1.0 }
+        clip_children: true
+    }
+    act_on(mut v, "", .Some(i), c.name, .One { on: picked || on }, true, ui.Box { w: .Fixed { pt: CARD_W }, h: .Fixed { pt: if c.is_dir { DIR_H } else { CARD_H } } }, st, .CardPick { index: i }, true, { move e => tip_or_press(s, c.path, l, e) }) { mut v =>
+        if c.is_dir {
+            v.row("dir", ui.Box { h: .Fill, align: .Center, gap: 9.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                icon(mut v, "g", 22.0, l.art, .Large, 0)
+                v.text("n", within(c.name, 13.0, CARD_W - 57.0), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text }))
+            }
+            return
+        }
+        let paper = is_paper(c.path)
+        let back = if picked { l.sel_bg } else if c.image.is_none() || paper { l.subtle } else { l.pop }
+        v.stack("top", ui.Box { h: .Fixed { pt: THUMB_H } }) { mut v =>
+            // Only the card's upper corners are round here.
+            v.col("low", ui.Box { h: .Fill, pad: ui.Insets { top: 12.0 } }) { mut v => v.rect("b", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(back) }) }) }
+            v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(back), radius: 9.0, clip_children: true }) }) { mut v =>
+                v.row("mid", ui.Box { h: .Fill, align: if paper && c.h >= THUMB_H - LEAF_TOP { .End } else { .Center }, justify: .Center, pad: ui.Insets { top: if paper { LEAF_TOP } else { 0.0 } } }) { mut v =>
+                    if c.image.is_none() { icon(mut v, "g", 44.0, l.art, .Large, file_art(c.path)) }
+                    else if paper { v.stack("s", ui.Box { w: .Fixed { pt: c.w }, h: .Fixed { pt: c.h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), shadow_blur: 4.0, shadow_dy: 1.0, shadow_alpha: 0.16 }) }) { mut v => v.image("t", ui.Size { w: c.w, h: c.h }, c.image) } }
+                    else { v.image("t", ui.Size { w: c.w, h: c.h }, c.image) }
+                }
+            }
+        }
+        v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.rule) }) })
+        v.row("name", ui.Box { h: .Fixed { pt: CARD_H - THUMB_H - 3.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("n", within(c.name, 13.0, CARD_W - 24.0), text_of_size(mut v, 13.0, if picked { l.sel_fg } else { l.text })) }
+    }
+}
+
+/// Cuts long text in the middle, so its start and its end both show.
+pub fn cut(text: str, most: u64) -> str {
+    if letters_in(text) <= most { return text.clone() }
+    let tail = most / 3
+    "${text[0..byte_of(text, most - tail - 1)]}…${text[byte_of(text, letters_in(text) - tail)..text.len()]}"
+}
+
+/// A name to show. Text that starts in Arabic or Hebrew is set from the right, but a file's type
+/// belongs at the right of its name, so a mark at the start keeps the name set from the left.
+pub fn from_left(name: str) -> str { if (layout.reads_from_right(name) ?? false) { "\u{200E}$name" } else { name.clone() } }
+
+pub fn shorten(name: str, most: u64) -> str { from_left(cut(name, most)) }
+
+priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
+    v.row("two", ui.Box { h: .Fill }) { mut v =>
+        for side in 0..2u64 {
+            let mine = (side == 0) == c.open_is_old
+            v.stack_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
+                v.col("one", ui.Box { h: .Fill }) { mut v => if mine { viewer(s, mut v, l) } else if s.beside.len() > 0 { viewer(s.beside[0], mut v, l) } }
+                // They move together, so one bar does.
+                if side == 1 { scrollbar(s, mut v, l) }
+            }
+        }
+    }
+}
+
+/// A shortcut, what it does, what has to be open for it, and whether it's among the ones used most.
+/// One with no keys starts a group.
+struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
+
+const KEYS: [KeyRow; 75] = [
+    KeyRow { keys: "", does: "Files and folders" },
+    KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path to open anything", main: true },
+    KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
+    KeyRow { keys: "Alt+↑ Alt+↓", does: "Previous or next file", when: "file", main: true },
+    KeyRow { keys: "Alt+↑", does: "Up to the folder it's in", when: "folder" },
+    KeyRow { keys: "Alt+← Alt+→", does: "Back and forward, as the mouse's side buttons do", main: true },
+    KeyRow { keys: "Ctrl+Enter", does: "In the search: show the file beside the open one", when: "file", main: true },
+    KeyRow { keys: "Ctrl+W", does: "Close the file", when: "file" },
+    KeyRow { keys: "Ctrl+Shift+E", does: "Show the file in its folder", when: "file" },
+    KeyRow { keys: "Ctrl+B", does: "Show or hide the sidebar", main: true },
+    KeyRow { keys: "F5", does: "Refresh the file and folder" },
+    KeyRow { keys: "Ctrl+Shift+N", does: "New folder", when: "folder" },
+    KeyRow { keys: "Ctrl+X, Ctrl+V", does: "Move: cut, then paste in another folder", when: "folder" },
+    KeyRow { keys: "Ctrl+M", does: "Move to a folder picked by name", when: "folder" },
+    KeyRow { keys: "Ctrl+Z", does: "Undo the last move", when: "folder", main: true },
+    KeyRow { keys: "F2", does: "Rename", when: "folder", main: true },
+    KeyRow { keys: "Delete", does: "Delete the selected files or folders", when: "folder", main: true },
+    KeyRow { keys: "Ctrl+click", does: "Select more than one", when: "folder" },
+    KeyRow { keys: "Ctrl+Shift+O", does: "Show the folder being browsed in the sidebar", when: "folder" },
+    KeyRow { keys: "", does: "Reading" },
+    KeyRow { keys: "Ctrl+F", does: "Find", when: "find", main: true },
+    KeyRow { keys: "F3", does: "Next match (with Shift, the one before)", when: "find" },
+    KeyRow { keys: "← →", does: "Previous or next page, or sideways on a wide one", when: "pages", main: true },
+    KeyRow { keys: "← →", does: "Previous or next picture", when: "picture", main: true },
+    KeyRow { keys: "Ctrl+Shift+G", does: "Go to page", when: "pages" },
+    KeyRow { keys: "← → ↑ ↓", does: "From cell to cell (with Shift, pick several)", when: "sheet", main: true },
+    KeyRow { keys: "Ctrl+← → ↑ ↓", does: "To the end of the filled cells", when: "sheet" },
+    KeyRow { keys: "Ctrl+Page Up, Ctrl+Page Down", does: "The sheet before or after", when: "sheet" },
+    KeyRow { keys: "Double-click", does: "Only the rows with this value, or where a total comes from", when: "sheet" },
+    KeyRow { keys: "Ctrl++ Ctrl+-", does: "Zoom, or pinch", when: "zoom", main: true },
+    KeyRow { keys: "Ctrl+0", does: "Fit to the window", when: "zoom", main: true },
+    KeyRow { keys: "Ctrl+1", does: "Actual size", when: "zoom" },
+    KeyRow { keys: "Ctrl+R", does: "Turn it, or the selected pages (with Shift, the other way)", when: "picture pdf" },
+    KeyRow { keys: "Alt+Z", does: "Wrap long lines, or leave them whole", when: "code" },
+    KeyRow { keys: "Ctrl+C", does: "Copy the open picture, or the selected text", when: "picture" },
+    KeyRow { keys: "Ctrl+A", does: "Select everything", when: "find" },
+    KeyRow { keys: "Ctrl+I", does: "Details", when: "file" },
+    KeyRow { keys: "Shift+F5", does: "Present, one page at a time", when: "pages picture" },
+    KeyRow { keys: "F11", does: "Full screen", main: true },
+    KeyRow { keys: "", does: "Reading aloud" },
+    KeyRow { keys: "Ctrl+Shift+U", does: "Read aloud, from here or the selection", when: "aloud", main: true },
+    KeyRow { keys: "Space", does: "Pause, or go on", when: "aloud" },
+    KeyRow { keys: "Ctrl+← Ctrl+→", does: "A sentence back or on", when: "aloud" },
+    KeyRow { keys: "Ctrl+↑ Ctrl+↓", does: "Faster or slower", when: "aloud" },
+    KeyRow { keys: "", does: "Playing" },
+    KeyRow { keys: "Space", does: "Play or pause", when: "media", main: true },
+    KeyRow { keys: "← →", does: "5 seconds back or on", when: "media" },
+    KeyRow { keys: "Ctrl+↑ Ctrl+↓", does: "Faster or slower", when: "media" },
+    KeyRow { keys: "F, M, C", does: "In a video: full screen, mute, subtitles", when: "media" },
+    KeyRow { keys: "", does: "Working on a file" },
+    KeyRow { keys: "Ctrl+E", does: "Edit a PDF or a text file", when: "edit pdf", main: true },
+    KeyRow { keys: "Ctrl+S", does: "Save", when: "edit sign", main: true },
+    KeyRow { keys: "Ctrl+D", does: "Compare with another file", when: "compare", main: true },
+    KeyRow { keys: "F7", does: "Next change, or an agent's next comment (with Shift, the one before)", when: "changes" },
+    KeyRow { keys: "Ctrl+Shift+V", does: "The page or its code", when: "web" },
+    KeyRow { keys: "Ctrl+P", does: "Print", when: "print", main: true },
+    KeyRow { keys: "Ctrl+Shift+S", does: "Export as PDF", when: "print" },
+    KeyRow { keys: "Ctrl+H", does: "While editing a PDF: find and replace", when: "pdf" },
+    KeyRow { keys: "Ctrl+Z", does: "Undo the last change in a PDF (Ctrl+Y makes it again)", when: "sign" },
+    KeyRow { keys: "Delete", does: "Remove what you placed, or the selected pages", when: "sign" },
+    KeyRow { keys: "Alt+← Alt+→", does: "Move the selected pages", when: "paging" },
+    KeyRow { keys: "Ctrl+D", does: "While editing: a cursor at the next same word", when: "typing", main: true },
+    KeyRow { keys: "Ctrl+Shift+L", does: "While editing: a cursor at every same word", when: "typing" },
+    KeyRow { keys: "Ctrl+Alt+↑ ↓", does: "While editing: a cursor above or below", when: "typing" },
+    KeyRow { keys: "Ctrl+Shift+[ ]", does: "While editing: fold and unfold", when: "typing" },
+    KeyRow { keys: "Alt+↑ Alt+↓", does: "While editing: move the line", when: "typing" },
+    KeyRow { keys: "Shift+Alt+↑ ↓", does: "While editing: copy the line", when: "typing" },
+    KeyRow { keys: "Ctrl+Shift+K", does: "While editing: delete the line", when: "typing" },
+    KeyRow { keys: "Ctrl+Alt+G", does: "While editing: go to a line", when: "typing" },
+    KeyRow { keys: "Ctrl+click", does: "While editing: one more cursor", when: "typing" },
+    KeyRow { keys: "Alt+drag", does: "While editing: select a column", when: "typing" },
+    KeyRow { keys: "Ctrl+/", does: "While editing: comment the line out, or back in", when: "typing" },
+    KeyRow { keys: "", does: "Paperview" },
+    KeyRow { keys: "Ctrl+,", does: "Settings", main: true },
+    KeyRow { keys: "F1", does: "This list" },
+]
+
+/// What can be done now, for the shortcuts that need it.
+priv fn works_now(s: State) -> Vec<str> {
+    if s.folder.is_some() { return ["folder"] }
+    if s.path == "" { return [] }
+    let now: Vec<str> = ["file"]
+    let paged = s.what == .Pages || s.what == .Word || s.what == .Slides
+    let pdf = kind_of(s.path) == .Pdf
+    for (name, on) in [("find", findable(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some() || s.diff.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
+    now
+}
+
+/// The shortcuts to list: the ones used most that work with what's open, or all of them.
+pub fn keys_shown(s: State) -> Vec<u64> {
+    let now = works_now(s)
+    let out: Vec<u64> = []
+    for i in 0..KEYS.len() {
+        let k = KEYS[i]
+        let fits = k.when == ""
+        for w in k.when.split(" ") { if now.contains(w) { fits = true } }
+        if k.keys != "" && !s.all_keys && !(k.main && fits) { continue }
+        // A group with nothing in it goes.
+        if k.keys == "" && out.len() > 0 && KEYS[out[out.len() - 1]].keys == "" { let _ = out.try_pop() }
+        out.push(i)
+    }
+    out
+}
+
+/// The file was changed by another program too: each place is settled on its own, or all at once.
+priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
+    // The amber of something that needs a choice.
+    let (back, letters) = if s.dark { (0x4a3a12u32, 0xffe9b0u32) } else { (0xfff4d6u32, 0x4d3800u32) }
+    let ink = ui.Color.from_rgb(letters, 1.0)
+    let warm = Look { text: ui.Color.from_rgb(0x1f1f23, 1.0), pop: ui.Color.from_rgb(0xffffff, 1.0), panel: ui.Color.from_rgb(0xfffaf0, 1.0), line: ui.Color.from_rgb(0xdcc27a, 1.0), hover: ui.Color.with_alpha(ink, 0.1), active: ui.Color.with_alpha(ink, 0.18), ..l }
+    v.row("clash", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(back, 1.0)), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
+        let n = d.clash.len()
+        // A narrow window says less, so that the buttons stay whole.
+        let wide = pane_w(s) - info_room(s)
+        v.text("say", if n == 0 { "This file changed on disk while you were editing it." } else if wide > 1000.0 { "This file changed on disk while you were editing it: ${d.on_clash + 1} of $n" } else if wide > 620.0 { "Changed on disk: ${d.on_clash + 1} of $n" } else { "${d.on_clash + 1} of $n" }, text_of_size(mut v, 13.0, ink))
+        if n > 0 {
+            word(mut v, "mine", "Keep mine", warm, .ClashTake { mine: true, all: false })
+            word(mut v, "theirs", "Take disk", warm, .ClashTake { mine: false, all: false })
+            if n > 1 { tool(mut v, "up", "above", l, .ClashStep { forward: false }); tool(mut v, "down", "below", l, .ClashStep { forward: true }) }
+        }
+        v.space()
+        if n > 1 && wide > 480.0 {
+            word(mut v, "allmine", "Keep all mine", warm, .ClashTake { mine: true, all: true })
+            word(mut v, "alltheirs", "Take all from disk", warm, .ClashTake { mine: false, all: true })
+        }
+    }
+    if d.clash.is_empty() { return }
+    let c = d.clash[d.on_clash]
+    if c.theirs == 0 { return }
+    let show = std.num.min(c.theirs, 5)
+    v.col("their", ui.Box { h: .Fixed { pt: 20.0 * show.to_f32() + 12.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if s.dark { 0x3a2326 } else { 0xffebe9 }, 1.0)), pad: ui.Insets.xy(14.0, 6.0), clip_children: true }) }) { mut v =>
+        for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { cut(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.text)) } }
+    }
+}
+
+/// How much is selected, and at how many carets.
+fn also_said(e: Editor) -> str {
+    let n = letters_in(e.selected())
+    for o in e.others { n += letters_in(e.between(first_of(o.0, o.1), last_of(o.0, o.1))) }
+    "${if n > 0 { " (${grouped(n.to_f64(), 0, 0, true)} selected)" } else { "" }}${if e.others.len() > 0 { ", ${e.others.len() + 1} cursors" } else { "" }}"
+}
+
+/// Where the caret is, and how the file is kept.
+priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
+    let f = d.e.format
+    let letters = match f.encoding { .Utf8 => if f.bom { "UTF-8 with BOM" } else { "UTF-8" }, .Utf16Le | .Utf16Be => "UTF-16", .Old { page } => "Windows $page" }
+    let ends = match f.ending { .Lf => "LF", .Crlf => "CRLF", .Mixed => "Mixed" }
+    v.rect("over", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+    v.row("line", ui.Box { h: .Fixed { pt: STATUS_H - 1.0 }, gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.panel) }) }) { mut v =>
+        let at = d.e.caret
+        v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}${also_said(d.e)}", text_of_size(mut v, 12.0, l.muted))
+        v.space()
+        v.text("kind", language_of(path), text_of_size(mut v, 12.0, l.muted))
+        v.text("how", "$letters $ends", text_of_size(mut v, 12.0, l.muted))
+    }
+}
+
+/// The keys go to the text, so it has a caret.
+fn caret_shown(s: State) -> bool { shows(s) == .Editor && s.keyboard == .Page && front(s) == .Page && s.frame.active }
+
+/// The caret in the window's pixels, and how high it is. No height when there's none.
+fn caret_place(s: State) -> (i32, i32, i32) {
+    let .Some(d) = s.edit else { return (0, 0, 0) }
+    if !caret_shown(s) { return (0, 0, 0) }
+    let unit = (shown_zoom(s) * 4.0 / 3.0 * s.scale).to_f64()
+    let (row, cell) = d.seen_at(d.e.caret)
+    let left = (side_room(s) * s.scale).to_f64() + (d.gutter() + cell.to_f64() * d.cell - d.side) * unit
+    let top = ((s.win_h - viewer_h(s)) * s.scale).to_f64() + (row.to_f64() * ROW + ABOVE - d.scroll) * unit
+    (left.round().to_i32(), top.round().to_i32(), (ROW * unit).round().to_i32())
+}
+
+priv fn editor(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
+    v.stack("edit", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
+        if !d.image.is_none() { v.image("text", ui.Size { w: d.px_w.to_f32() / s.scale, h: d.px_h.to_f32() / s.scale }, d.image) }
+        if d.lit && caret_shown(s) {
+            let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+            let ink = v.style(ui.Style { bg: .Some(l.text) })
+            let all: Vec<Pos> = [d.e.caret]
+            for o in d.e.others { all.push(o.1) }
+            let n: u64 = 0
+            for c in all {
+                let (row, cell) = d.seen_at(c)
+                let (x, y) = (d.gutter() + cell.to_f64() * d.cell - d.side, row.to_f64() * ROW + ABOVE - d.scroll + 1.5)
+                if x < d.gutter() - 1.0 || y < -ROW || y > d.tall || n > 300 { continue }
+                n += 1
+                let (top, high) = (std.f64.max(y, 0.0), 12.0 + std.f64.min(y, 0.0))
+                if high <= 0.0 { continue }
+                v.row_at("caret", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, (x * unit).to_f32() - 0.6), top: snap(s, (top * unit).to_f32()) } }) { mut v => v.rect("c", ui.Box { w: .Fixed { pt: std.f32.max(snap(s, 1.2), 1.0 / s.scale) }, h: .Fixed { pt: snap(s, (high * unit).to_f32()) }, style: ink }) }
+            }
+        }
+    }
+    v.on_input { move e =>
+        // What can be folded shows while the mouse is over the numbers.
+        if e.kind is .Move && !s.held_text { if s.edit is .Some(d) { let over = e.x.to_f64() < d.gutter() * shown_zoom(s).to_f64() * 4.0 / 3.0; if over != d.over { return .Send(.Edit { act: .Margin { on: over } }) } } }
+        match e.kind {
+            // What's in front of the text has the keys.
+            .Key { key: .Enter, .. } if front(s) != .Page => .Send(.Enter)
+            .Key { .. } | .Text { .. } if front(s) != .Page => .Pass
+            _ => match edit_input(e, s.held_text) { .Some(m) => .Send(m), .None => .Pass }
+        }
+    }
+}
+
+/// What a key, a letter or the mouse does in the editor. Nothing for what belongs to the app.
+pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
+    let sel = e.mods.shift
+    let ctrl = e.mods.cmd
+    let act: EditAct = match e.kind {
+        .Text { text } => return if ctrl || e.mods.opt && std.os.linux() { .None } else { .Some(.EditType { text: text.clone() }) }
+        .Wheel { dy, .. } => {
+            if ctrl { return .Some(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
+            if sel { return .Some(.Edit { act: .Side { dx: dy * WHEEL } }) }
+            .Scroll { dy: dy * WHEEL }
+        }
+        .Down { button: .Left, .. } if ctrl => .More { x: e.x, y: e.y }
+        .Down { button: .Left, .. } if e.mods.opt => .Block { x: e.x, y: e.y, start: true }
+        .Down { button: .Left, clicks } => .Point { x: e.x, y: e.y, clicks: clicks, select: sel }
+        .Move if dragging && e.mods.opt => .Block { x: e.x, y: e.y, start: false }
+        .Move => if dragging { .Point { x: e.x, y: e.y, clicks: 0, select: true } } else { return .None }
+        .Up { .. } => return .Some(.PointUp)
+        .Key { key, .. } => match key {
+            .Left | .Right if e.mods.opt => return .None
+            .Left => .Go { go: if ctrl { .WordLeft } else { .Left }, select: sel }
+            .Right => .Go { go: if ctrl { .WordRight } else { .Right }, select: sel }
+            .Home => .Go { go: if ctrl { .Top } else { .LineStart }, select: sel }
+            .End => .Go { go: if ctrl { .Bottom } else { .LineEnd }, select: sel }
+            .Up if e.mods.opt && ctrl => .CaretBeside { down: false }
+            .Down if e.mods.opt && ctrl => .CaretBeside { down: true }
+            .Up if e.mods.opt && sel => .CopyLine { down: false }
+            .Down if e.mods.opt && sel => .CopyLine { down: true }
+            .Up if e.mods.opt => .MoveLine { down: false }
+            .Down if e.mods.opt => .MoveLine { down: true }
+            .Up => if ctrl { return .None } else { .Up { rows: 1, select: sel } }
+            .Down => if ctrl { return .None } else { .Down { rows: 1, select: sel } }
+            .PageUp => .Page { down: false, select: sel }
+            .PageDown => .Page { down: true, select: sel }
+            .Backspace => .Delete { go: if ctrl { .WordLeft } else { .Left } }
+            .Delete => .Delete { go: if ctrl { .WordRight } else { .Right } }
+            .Enter => if ctrl { .LineBelow } else { .Enter }
+            // The space bar comes as a key, not as text.
+            .Space => return if ctrl || e.mods.opt { .None } else { .Some(.EditType { text: " " }) }
+            .Tab => if ctrl { return .None } else { .Tab { out: sel } }
+            .Char { ch } => {
+                if !ctrl { return if e.mods.opt && ch == 'l' { .Some(.Edit { act: .PickLine }) } else { .None } }
+                match ch {
+                    // With Shift the same key can give the other sign on it.
+                    '[' | '{' => if e.mods.opt { .Fold { shut: true, all: true } } else if sel { .Fold { shut: true, all: false } } else { .Shift { out: true } }
+                    ']' | '}' => if e.mods.opt { .Fold { shut: false, all: true } } else if sel { .Fold { shut: false, all: false } } else { .Shift { out: false } }
+                    '\\' | '|' => if sel { .ToBracket } else { return .None }
+                    'l' => if sel { .AllSame } else { return .None }
+                    'd' => .AddNext
+                    'k' => if sel { .DeleteLine } else { return .None }
+                    '/' => .Comment
+                    'a' => .All
+                    'c' => .Copy
+                    'x' => .Cut
+                    'v' => if sel { return .None } else { .Paste }
+                    'z' => if sel { .Redo } else { .Undo }
+                    'y' => .Redo
+                    _ => return .None
+                }
+            }
+            _ => return .None
+        }
+        _ => return .None
+    }
+    .Some(.Edit { act: act })
+}
+
+/// `text` is what's in it: what stands in for nothing is quieter.
+fn field_style(mut v: ui.View<Msg>, l: Look, text: str) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(l.pop), radius: 6.0, border: .Some(l.line), pressed_border: .Some(l.accent), border_w: 1.0, color: .Some(if text == "" { l.muted } else { l.text }), caret_ink: .Some(l.text), pad: ui.Insets.xy(9.0, 6.0) })
+}
+
+/// A field that's the whole of what it's in, so it needs no edge.
+fn bare_field(mut v: ui.View<Msg>, l: Look, text: str, pad: ui.Insets) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if text == "" { l.muted } else { l.text }), caret_ink: .Some(l.text), pad: pad })
+}
+
+/// The words found and selected on page `i`, marked over its picture.
+/// The page's paragraphs for a screen reader, each where it stands. The page itself is a picture.
+priv fn spoken(p: page.Page, unit: f32, mut v: ui.View<Msg>) {
+    let quiet = v.style(ui.Style { font: font(1.0), color: .Some(ui.Color.clear()), clip_children: true })
+    let from: u64 = 0
+    let n: u64 = 0
+    while from < p.spans.len() && n < 200 {
+        let a = p.spans[from]
+        let text = ""
+        let (left, top, right, low) = (a.x, a.y, a.x + a.w, a.y + a.h)
+        let k = from
+        let y = a.y
+        while k < p.spans.len() {
+            let b = p.spans[k]
+            let line = std.f64.abs(b.y - y) < b.h * 0.5
+            if a.para is .Some(q) { if b.para is .Some(z) { if q != z { break } } else { break } } else if b.para.is_some() || !line { break }
+            if !line && !text.ends_with(" ") { text.push(" ") }
+            text.push(b.text)
+            y = b.y
+            left = std.f64.min(left, b.x)
+            top = std.f64.min(top, b.y)
+            right = std.f64.max(right, b.x + b.w)
+            low = std.f64.max(low, b.y + b.h)
+            k += 1
+        }
+        if text.trim() != "" {
+            v.row_at("say", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(left.to_f32() * unit, 0.0), top: std.f32.max(top.to_f32() * unit, 0.0) } }) { mut v =>
+                v.text_box("t", text, .Fixed { pt: std.f32.max((right - left).to_f32() * unit, 1.0) }, .Fixed { pt: std.f32.max((low - top).to_f32() * unit, 1.0) }, quiet)
+            }
+            n += 1
+        }
+        from = k
+    }
+}
+
+priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>, l: Look) {
+    let p = s.doc.pages[i]
+    if s.reader { spoken(p, unit, mut v) }
+    // Once its picture is marked, there's no need to lie over the letters.
+    if s.find is .Some(f) && (s.leaves[i].lit == 0 || s.leaves[i].lit != lit_on(s, i)) {
+        let n: u64 = 0
+        for k in 0..f.hits.len() {
+            if f.hits[k].from.page > i { break }
+            if f.hits[k].to.page < i { continue }
+            let ink = if k == f.now { ui.Color.from_rgb(0xff8c00, 0.75) } else { ui.Color.from_rgb(0xffd600, 0.45) }
+            for m in marks(p, i, f.hits[k]) { mark(mut v, "f", n, m, unit, ink); n += 1 }
+            if n > 500 { break }
+        }
+    }
+    said_marks(s, i, unit, mut v)
+    if s.differs.len() > 0 {
+        let n: u64 = 0
+        for r in s.differs {
+            if r.from.page > i { break }
+            if r.to.page < i { continue }
+            let ink = if s.differ_on == .Some(r) { ui.Color.from_rgb(0xff8c00, 0.6) } else { ui.Color.from_rgb(s.mark_rgb, 0.32) }
+            for m in marks(p, i, r) { mark(mut v, "df", n, m, unit, ink); n += 1 }
+            if n > 700 { break }
+        }
+    }
+    if s.diff is .Some(d) && d.on is .Some(on) { if on < d.steps.len() { for b in d.steps[on] { if b.0 == i { v.row("here", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: snap(s, b.1.to_f32() * unit) } }) { mut v => v.rect("b", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: snap(s, b.2.to_f32() * unit) }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if s.dark { 0x5f8cf5 } else { 0x2b5fd9 }, 1.0)) }) }) } } } } }
+    if s.aloud is .Some(a) {
+        if a.at < a.pieces.len() && (a.phase == .Reading || a.phase == .Paused) {
+            let n: u64 = 0
+            for m in heard_marks(a, p, i, a.pieces[a.at].from, a.pieces[a.at].to) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.14)); n += 1 }
+            if a.word is .Some(w) { for m in heard_marks(a, p, i, w.0, w.1) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.38)); n += 1 } }
+        }
+    }
+    let marked = s.leaves[i].lit != 0 && s.leaves[i].lit == lit_on(s, i)
+    for k in 0..s.stamps.len() {
+        if s.stamps[k].page == i && !(marked && s.stamps[k].kind is .Highlight { how: .Highlight, .. }) { stamp(s, s.stamps[k], k, unit, if s.stamps[k].id == s.placed_id { placed } else { 1.0 }, mut v) }
+    }
+    if s.form.is_some() { fields_view(s, i, unit, mut v) }
+    if s.picked is .Some(k) && s.filling.is_none() { if k < s.stamps.len() && s.stamps[k].page == i { held_view(s, s.stamps[k], unit, mut v, l) } }
+    if s.pdf.on { block_frame(s, i, unit, mut v) }
+    if s.selected is .Some(r) {
+        let n: u64 = 0
+        for m in marks(p, i, r) { mark(mut v, "s", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.3)); n += 1 }
+    }
+}
+
+/// Whether the mouse is drawing or selecting on a page.
+priv fn pulling(s: State) -> bool { s.pdf.sketch.is_some() || (match s.pdf.typing { .Some(t) => t.held, .None => false }) }
+
+priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, placed: f32, mut v: ui.View<Msg>) {
+    let on = s.picked == .Some(k) && s.filling.is_none()
+    if t.kind is .Highlight { how, boxes, rgb, .. } {
+        for j in 0..boxes.len() { mark(mut v, "hl$k", j, marked(how, boxes[j]), unit, ui.Color.from_rgb(rgb, if how != .Highlight { 1.0 } else { 0.45 })) }
+        return
+    }
+    let w = t.w.to_f32() * unit
+    let h = t.h.to_f32() * unit
+    let line: Option<ui.Color> = match t.kind { .Link { .. } => .Some(ui.Color.from_rgb(0x2f6fd6, 0.6)), .Field { .. } => .Some(ui.Color.from_rgb(0x8c99a8, 1.0)), _ => .None }
+    let edge = v.style(ui.Style { border: if on { .None } else { line }, border_w: if on || line.is_none() { 0.0 } else { 1.0 }, bg: match t.kind { .Field { .. } => .Some(ui.Color.from_rgb(0xeef2fd, 1.0)), .Link { .. } => .Some(ui.Color.from_rgb(0x2f6fd6, 0.14)), .Cover { rgb } => .Some(ui.Color.from_rgb(rgb, 1.0)), _ => .None } })
+    if t.shown.w > 0.0 && !t.image.is_none() {
+        v.row_at("art", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(snap(s, (t.x + t.shown.x).to_f32() * unit), 0.0), top: std.f32.max(snap(s, (t.y + t.shown.y).to_f32() * unit), 0.0) } }) { mut v => v.image("p", ui.Size { w: snap(s, t.shown.w.to_f32() * unit), h: snap(s, t.shown.h.to_f32() * unit) }, t.image) }
+    }
+    v.row_at("stamp", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(t.x.to_f32() * unit, 0.0), top: std.f32.max(t.y.to_f32() * unit, 0.0) } }) { mut v =>
+        v.stack("b", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: if placed < 1.0 { v.style(ui.Style { scale: 1.04 - 0.04 * placed, opacity: placed }) } else { edge } }) { mut v =>
+            if t.kind is .Field { name, .. } {
+                v.text("f", name, v.style(ui.Style { font: font(11.0), color: .Some(ui.Color.from_rgb(0x55617a, 1.0)), pad: ui.Insets.xy(5.0, 1.0), clip_children: true }))
+            } else if t.shown.w == 0.0 && !t.image.is_none() {
+                v.image("p", ui.Size { w: snap(s, w), h: snap(s, h) }, t.image)
+            }
+            if s.pdf.typing.is_some() { typed_view(s, k, unit, mut v) }
+        }
+    }
+}
+
+/// What's selected: a dashed line around it, its handles, and a cross that takes it away.
+priv fn held_view(s: State, t: Stamp, unit: f32, mut v: ui.View<Msg>, l: Look) {
+    let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
+    let (x, y, w, h) = (t.x.to_f32() * unit, t.y.to_f32() * unit, t.w.to_f32() * unit, t.h.to_f32() * unit)
+    let up: f32 = 11.0
+    let out: f32 = 0.0
+    if t.kind is .Highlight { boxes, .. } {
+        for j in 0..boxes.len() { framed(mut v, "on", j, boxes[j], unit, 1.0, ui.Color.from_rgb(0xd9a400, 1.0), 0.0) }
+        if boxes.is_empty() { return }
+        x = boxes[0].x.to_f32() * unit
+        y = boxes[0].y.to_f32() * unit
+        w = 0.0
+        for b in boxes { x = std.f32.min(x, b.x.to_f32() * unit); w = std.f32.max(w, (b.x + b.w).to_f32() * unit) }
+        w -= x
+        up = 22.0
+    } else if !(t.kind is .Shape { form: .Line { .. }, .. }) {
+        // Words have a little room around them.
+        let (px, py): (f32, f32) = if t.kind is .Text { .. } { (4.0, 3.0) } else { (1.0, 1.0) }
+        up += py
+        out = px
+        dashes(s, x - px, y - py, w + 2.0 * px, h + 2.0 * py, blue, mut v)
+    }
+    for k in handles_of(t) {
+        let side: f32 = 10.0
+        v.row_at("grip", match k.0 { .From => 1, _ => 0 }, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(snap(s, k.1.to_f32() * unit - side / 2.0), 0.0), top: std.f32.max(snap(s, k.2.to_f32() * unit - side / 2.0), 0.0) } }) { mut v =>
+            v.rect("g", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: v.style(ui.Style { bg: .Some(blue), border: .Some(ui.Color.from_rgb(0xffffff, 1.0)), border_w: 1.0 }) })
+        }
+    }
+    // Clear of the line's end when that's where it would be.
+    if t.kind is .Shape { form: .Line { .. }, .. } { for k in handles_of(t) { if (k.1 - t.x - t.w).abs() < 12.0 && (k.2 - t.y).abs() < 12.0 { up += 18.0 } } }
+    if s.held.is_some() { return }
+    let right = s.doc.pages[t.page].w.to_f32() * unit - 20.0
+    v.row("take", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.clamp(x + w + out - 9.0, 0.0, right), top: std.f32.max(y - up, 0.0) } }) { mut v =>
+        act(mut v, "del", .None, "Remove", .Plain, false, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, ui.Style { radius: 10.0, bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x44444c, 1.0)) }, .StampRemove) { mut v => icon(mut v, "x", 12.0, l.art, .White, tool_at("close")) }
+    }
+}
+
+/// A box around a part of a page, with its line inside.
+fn framed(mut v: ui.View<Msg>, name: str, n: u64, m: Mark, unit: f32, thick: f32, ink: ui.Color, radius: f32) {
+    let (w, h) = (m.w.to_f32() * unit, m.h.to_f32() * unit)
+    v.row_at(name, n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(m.x.to_f32() * unit, 0.0), top: std.f32.max(m.y.to_f32() * unit, 0.0) } }) { mut v =>
+        v.rect("f", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { border: .Some(ink), border_w: thick, radius: std.f32.min(radius, std.f32.min(w, h) / 2.0) }) })
+    }
+}
+
+/// A dashed line around something, as wide as a pixel.
+priv fn dashes(s: State, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ink) })
+    let n: u64 = 0
+    for (long, across) in [(w, false), (h, true)] {
+        // No more than a hundred to a side.
+        let each = std.f32.max(long / (std.f32.max((long / 6.0).round(), 1.0) - 0.5), long / 100.0)
+        let at: f32 = 0.0
+        while at < long {
+            let part = std.f32.min(each / 2.0, long - at)
+            for far in [false, true] {
+                let left = snap(s, if across { if far { x + w - 1.0 } else { x } } else { x + at })
+                let top = snap(s, if across { y + at } else if far { y + h - 1.0 } else { y })
+                if left >= 0.0 && top >= 0.0 { v.row_at("dash", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left, top: top } }) { mut v => v.rect("d", ui.Box { w: .Fixed { pt: if across { 1.0 } else { part } }, h: .Fixed { pt: if across { part } else { 1.0 } }, style: st }) } }
+                n += 1
+            }
+            at += each
+        }
+    }
+}
+
+/// Asked before anything added or typed is lost.
+priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let more = s.drafts.len() + (if s.changed { 1 } else { 0 })
+    let one = if s.edit.is_none() && s.drafts.len() == 1 { base_name(s.drafts[0].path) } else { base_name(s.path) }
+    question(s, "leave", if leaving(s) == .Some(.Quit) && more > 1 { "Save your changes to $more files?" } else { "Save your changes to ${shorten(one, 30)}?" }, "", mut v, l) { mut v =>
+        word(mut v, "drop", "Don't save", l, .Leave)
+        v.space()
+        word(mut v, "stay", "Cancel", l, .Stay)
+        primary(mut v, "save", if s.edit.is_some() || !s.changed { "Save" } else { "Save a copy" }, l, .Save)
+    }
+}
+
+/// Asked before anything is deleted that can't be brought back.
+priv fn delete_view(s: State, paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
+    question(s, "delete", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, "It can't be brought back.", mut v, l) { mut v =>
+        v.space()
+        word(mut v, "go", "Delete", l, .DeleteDone)
+        primary(mut v, "stay", "Cancel", l, .Escape)
+    }
+}
+
+/// Asked before something Paperview keeps goes for good.
+priv fn sure_view(s: State, q: Question, mut v: ui.View<Msg>, l: Look) {
+    question(s, "sure", q.ask, q.why, mut v, l) { mut v =>
+        v.space()
+        word(mut v, "go", q.yes, l, .Sure)
+        primary(mut v, "stay", "Cancel", l, .Escape)
+    }
+}
+
+/// A question over the window, and the buttons that answer it.
+/// An address can be long and have no place to end a line, so it gets some.
+priv fn link_view(s: State, url: str, mut v: ui.View<Msg>, l: Look) {
+    let shown = if letters_in(url) > 300 { "${url[0..byte_of(url, 300)]}…" } else { url.clone() }
+    for sign in ["/", "?", "&", "=", "-", "."] { shown = shown.replace(sign, "$sign\u{200b}") }
+    question(s, "link", if url.lower().starts_with("mailto:") { "Write an email?" } else { "Open this link in your browser?" }, shown, mut v, l) { mut v =>
+        v.space()
+        word(mut v, "stay", "Cancel", l, .Escape)
+        primary(mut v, "go", "Open", l, .LinkOpen)
+    }
+}
+
+/// Asked before the voice is fetched, and how far that is.
+priv fn voice_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let part: Option<f64> = match s.aloud { .Some(a) => match a.phase { .Getting { part } => .Some(part), _ => .None }, .None => .None }
+    question(s, "voice", "Read aloud needs a voice", "One download of ${voice_size() / 1000000} MB. After that it works offline.", mut v, l) { mut v =>
+        if part is .Some(p) {
+            v.col("bar", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 28.0 }, justify: .Center }) { mut v => v.stack("all", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.text, 0.14)), radius: 2.0, clip_children: true }) }) { mut v => v.rect("part", ui.Box { w: .Fixed { pt: 200.0 * p.to_f32() }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.accent) }) }) } }
+            v.row("n", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v => v.text("t", "${(p * 100.0).to_u64()}%", text_of_size(mut v, 13.0, l.muted)) }
+        }
+        v.space()
+        word(mut v, "stay", "Cancel", l, .AloudStop)
+        if part.is_none() { primary(mut v, "go", "Download", l, .AloudGet) }
+    }
+}
+
+priv fn question(s: State, key: str, ask: str, why: str, mut v: ui.View<Msg>, l: Look, buttons: |mut ui.View<Msg>|) {
+    dialog(s, key, 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
+        v.text_box("say", ask, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
+        if why != "" { v.row("why", ui.Box { pad: ui.Insets { top: 4.0 } }) { mut v => v.text_box("t", why, .Fill, .Hug, text_of_size(mut v, 13.0, l.muted)) } }
+        v.row("buttons", ui.Box { gap: 6.0, pad: ui.Insets { top: 16.0 } }) { mut v => buttons(mut v) }
+    }
+}
+
+/// Something that's on or off.
+fn switch_box(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) {
+    act(mut v, key, .None, name, .Check { on: on }, false, ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: if on { .End } else { .Start } }, ui.Style { radius: 10.0, pad: ui.Insets.xy(2.0, 0.0), bg: .Some(if on { l.accent } else { l.scroll }) }, move msg) { mut v =>
+        v.rect("k", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { transition: .Curve(motion.Spring { duration: 0.12, bounce: 0.0 }), bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0 }) })
+    }
+}
+
+fn check_box(mut v: ui.View<Msg>, key: str, text: str, on: bool, l: Look, move msg: Msg) {
+    act(mut v, key, .None, text, .Check { on: on }, false, ui.Box { w: .Hug, gap: 8.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 5.0) }, move msg) { mut v =>
+        v.row("box", ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 2.5, bg: .Some(if on { l.accent } else { l.pop }), border: .Some(if on { l.accent } else { l.scroll }), border_w: 1.0 }) }) { mut v =>
+            if on { v.text("tick", "✓", v.style(ui.Style { font: ui.Font.sized(9.5, STRONG), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })) }
+        }
+        v.text_box("t", text, .Fixed { pt: said_wide(text, 13.0).ceil() + 2.0 }, .Hug, text_of_size(mut v, 13.0, l.muted))
+    }
+}
+
+/// The one button a bar is about.
+fn primary(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), bg: .Some(l.main), hover_bg: .Some(l.main_on), pressed_bg: .Some(l.main_on) }, move msg) { mut v =>
+        v.text("w", text, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
+    }
+}
+
+/// A button with a word on it.
+fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg) { mut v =>
+        v.text("w", text, v.style(ui.Style { font: font(13.0), color: .Some(l.text) }))
+    }
+}
+
+/// How large the signature's paper is against its full size, and how many of the kept ones go beside and under each other,
+/// so that the buttons under it stay in a small window.
+pub fn pad_fit(s: State) -> (f32, u64, u64) {
+    let w = std.f32.min(s.win_w * 0.94, PAD_W + 40.0) - 40.0
+    let across = std.num.max(((w + 8.0) / 158.0).to_u64(), 1)
+    let rows = (s.kept.len() + across - 1) / across
+    let room = s.win_h - 60.0 - 52.5 - 57.0 - 12.0
+    while rows > 0 && room - rows.to_f32() * 68.0 < 90.0 { rows -= 1 }
+    (std.f32.clamp(std.f32.min(w / PAD_W, (room - rows.to_f32() * 68.0) / PAD_H), 0.2, 1.0), across, rows)
+}
+
+/// The same, smaller, with a tooltip.
+priv fn tip_word(mut v: ui.View<Msg>, key: str, text: str, tip: str, l: Look, move msg: Msg) {
+    act_on(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 25.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg, true, { move e => match e.kind {
+        .Move => if tip == "" || l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
+        .Leave => .Send(.TipOff)
+        _ => .Pass
+    } }) { mut v => v.text("w", text, text_of_size(mut v, 13.0, l.text)) }
+}
+
+/// Where a signature is drawn, loaded or picked. Its sizes are the original's.
+priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
+    let (k, across, rows) = pad_fit(s)
+    let (pad_w, pad_h) = (snap(s, PAD_W * k), snap(s, PAD_H * k))
+    let blank = p.strokes.is_empty() && p.loaded.is_none()
+    dialog(s, "padview", if k < 1.0 { std.f32.min(s.win_w * 0.94, PAD_W + 40.0) } else { PAD_W + 40.0 }, 52.5 + (if rows > 0 { rows.to_f32() * 68.0 + 4.0 } else { 12.0 }) + pad_h + 57.0, ui.Insets { left: 20.0, right: 20.0, top: 14.0, bottom: 18.0 }, .Escape, mut v, l) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: if rows > 0 { 30.5 } else { 38.5 } }, align: .Start }) { mut v =>
+            v.row("in", ui.Box { h: .Fixed { pt: 28.5 }, align: .Center }) { mut v =>
+                v.text("t", "Signature", v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
+                v.space()
+                shut_button(mut v, l, .Escape)
+            }
+        }
+        for r in 0..rows { v.row_at("saved", r, ui.Box { h: .Fixed { pt: 68.0 } }) { mut v => for i in r * across..std.num.min((r + 1) * across, s.kept.len()) { saved_ink(s, i, p.over == .Some(i), mut v, l) } } }
+        v.row("gap", ui.Box { h: .Fixed { pt: 12.0 } }) { mut _v => }
+        v.stack("pad", ui.Box { w: .Fixed { pt: pad_w }, h: .Fixed { pt: pad_h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0, border: if s.dark { .None } else { .Some(l.line) }, border_w: if s.dark { 0.0 } else { 1.0 }, clip_children: true }) }) { mut v =>
+            if !s.pad_image.is_none() && !blank && !(p.stale && p.strokes.is_empty()) { v.image("ink", ui.Size { w: pad_w, h: pad_h }, s.pad_image) }
+            v.row("line", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 24.0, top: pad_h * 0.74 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: pad_w - 48.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xd5d5db, 1.0)) }) }) }
+            if blank && !p.down { v.row("hint", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "Draw your signature", text_of_size(mut v, 13.0, ui.Color.from_rgb(0x6b6b73, 1.0))) } }
+            // `on_input` goes with what's right before it, so the paper needs a layer that's always there.
+            v.row("pen", ui.Box { w: .Fill, h: .Fill }) { mut _v => }
+            v.on_input { move e =>
+                match e.kind {
+                    .Down { button: .Left, .. } => .Send(.PadPoint { x: e.x / k, y: e.y / k, down: true })
+                    .Move => if p.down { .Send(.PadPoint { x: e.x / k, y: e.y / k, down: false }) } else { .Pass }
+                    .Up { .. } => .Send(.PadUp)
+                    _ => .Pass
+                }
+            }
+            if !blank && !p.down {
+                v.row("top", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+                    act(mut v, "clear", .None, "Clear", .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(11.0, 5.0), hover_bg: .Some(ui.Color.from_rgb(0xececf0, 1.0)) }, .PadClear) { mut v => v.text("w", "Clear", text_of_size(mut v, 13.0, ui.Color.from_rgb(0x6b6b73, 1.0))) }
+                }
+            }
+        }
+        v.row("buttons", ui.Box { h: .Fixed { pt: 39.0 }, gap: 6.0, align: .End }) { mut v =>
+            word(mut v, "load", "Use a picture…", l, .PadLoad)
+            v.space()
+            check_box(mut v, "keep", "Save for next time", p.keep, l, .PadKeep)
+            primary(mut v, "done", "Add signature", l, .PadDone)
+        }
+    }
+}
+
+priv fn over_ink(i: u64, over: bool, e: ui.InputEvent) -> ui.Reply<Msg> { match e.kind { .Move => if over { .Pass } else { .Send(.PadOver { index: .Some(i) }) }, .Leave => .Send(.PadOver { index: .None }), _ => .Pass } }
+
+/// A signature that was kept. A click puts it on the page, and the cross at its corner forgets it.
+priv fn saved_ink(s: State, i: u64, over: bool, mut v: ui.View<Msg>, l: Look) {
+    v.stack_at("one", i, ui.Box { w: .Fixed { pt: 158.0 }, h: .Fixed { pt: 68.0 } }) { mut v =>
+        v.col("card", ui.Box { h: .Fixed { pt: 68.0 }, pad: ui.Insets { top: 8.0, right: 8.0 } }) { mut v =>
+            act_on(mut v, "pic", .None, "Signature ${i + 1}", .Plain, false, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center }, ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 6.0, border: .Some(l.line), hover_border: .Some(l.accent), border_w: 1.0 }, .KeptUse { index: i }, true, { move e => over_ink(i, over, e) }) { mut v =>
+                let (w, h) = kept_size(s.kept[i].picture)
+                if !s.kept[i].image.is_none() { v.image("p", ui.Size { w: snap(s, w), h: snap(s, h) }, s.kept[i].image) }
+            }
+        }
+        // Always there, as a card that changes under the mouse loses its click.
+        v.row("corner", ui.Box { h: .Hug, justify: .End, style: v.style(ui.Style { opacity: if over { 1.0 } else { 0.0 } }) }) { mut v =>
+            act_on(mut v, "no", .None, "Forget this signature", .Plain, false, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, ui.Style { radius: 10.0, bg: .Some(l.pop), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover) }, .KeptForget { index: i }, true, { move e => over_ink(i, over, e) }) { mut v => icon(mut v, "x", 12.0, l.art, .Tools, tool_at("close")) }
+        }
+        v.on_input { move e => over_ink(i, over, e) }
+    }
+}
+
+fn mark(mut v: ui.View<Msg>, name: str, n: u64, m: Mark, unit: f32, ink: ui.Color) {
+    let x = m.x.to_f32() * unit
+    let y = m.y.to_f32() * unit
+    if x < 0.0 || y < 0.0 { return }
+    v.row_at(name, n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.rect("m", ui.Box { w: .Fixed { pt: m.w.to_f32() * unit }, h: .Fixed { pt: m.h.to_f32() * unit }, style: v.style(ui.Style { bg: .Some(ink) }) })
+    }
+}
+
+/// How many places in the edited text have what's looked for.
+fn edit_count(d: Edit, what: str, how: FindHow) -> str {
+    if what == "" { return "" }
+    // The editor has it already, unless Find was open before the editor was.
+    let other = if d.sought.text != what || d.sought.how != how { seeker(what, how) } else { Seeker {} }
+    let k = if other.text == "" { d.sought } else { other }
+    if k.is_wrong() { return "Not valid" }
+    let n: u64 = 0
+    // Which of them is selected.
+    let on: u64 = 0
+    let (a, b) = d.e.span()
+    for i in 0..d.e.lines.len() {
+        let all = k.all(d.e.lines[i], 0, 10000)
+        if i == a.line && i == b.line { for j in 0..all.len() { if all[j] == (a.at, b.at) { on = n + j + 1 } } }
+        n += all.len()
+        if n > 10000 { return if on > 0 { "$on of 10000+" } else { "10000+" } }
+    }
+    if n == 0 { "Not found" } else if on > 0 { "$on of $n" } else if n == 1 { "1 match" } else { "$n matches" }
+}
+
+/// The slot the newest video frame is kept in on the graphics card.
+pub fn frame_slot(s: State) -> ui.ExternalSlot { ui.ExternalSlot { raw: if s.aside { 2u32 } else { 1u32 } } }
+
+priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
+    let st = v.style(ui.Style { bg: .Some(if in_cinema(s) || p.now.has_video && p.shown { ui.Color.from_rgb(0x000000, 1.0) } else { l.bg }), clip_children: true })
+    let bar = bar_shown(s, p)
+    v.stack("player", ui.Box { style: st, h: .Fill }) { mut v =>
+        let room_w = if in_cinema(s) { s.win_w } else { viewer_w(s) }
+        let room_h = if in_cinema(s) { s.win_h } else if p.now.has_video { viewer_h(s) } else { viewer_h(s) - PLAYER_BAR }
+        v.col("stage", ui.Box { h: .Fixed { pt: room_h }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            if p.now.has_video && p.shown {
+                let w = p.now.width.to_f32()
+                let h = p.now.height.to_f32()
+                let z = if room_w / w < room_h / h { room_w / w } else { room_h / h }
+                v.image("frame", ui.Size { w: w * z, h: h * z }, ui.ImageId.external(frame_slot(s)))
+            } else if !p.now.has_video {
+                icon(mut v, "note", LARGE, l.art, .Large, file_art(s.path))
+                v.text("song", from_left(base_name(s.path)), strong_of(mut v, 16.0, l.text))
+                if p.now.ready && is_film(s.path) { v.text("why", "Only the sound plays here: this PC can't decode the picture.", text_of_size(mut v, 13.0, l.muted)) }
+            }
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, clicks } => .Send(.Film { clicks: clicks })
+                .Move => if p.now.has_video && s.controls != Controls.fresh() { .Send(.Stir { on_bar: false }) } else { .Pass }
+                _ => .Pass
+            }
+        }
+        if !s.no_cues { if cue_at(p) is .Some(words) {
+            v.col("cues", ui.Box { h: .Fixed { pt: room_h }, align: .Center, justify: .End, gap: 2.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: if bar { 74.0 } else { 18.0 } } }) { mut v =>
+                let n: u64 = 0
+                for line in words.split("\n") {
+                    v.row_ix(n, ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.68)), radius: 4.0, pad: ui.Insets.xy(9.0, 3.0) }) }) { mut v => v.text("t", line, text_of_size(mut v, if in_cinema(s) { 24.0 } else { 17.0 }, ui.Color.from_rgb(0xffffff, 1.0))) }
+                    n += 1
+                }
+            }
+        } }
+    }
+}
+
+/// 1 is "1×", and 1.25 is "1.25×".
+pub fn times(n: f64) -> str {
+    let h = (n * 100.0 + 0.5).to_u64()
+    if h % 100 == 0 { "${h / 100}×" } else if h % 10 == 0 { "${h / 100}.${h / 10 % 10}×" } else { "${h / 100}.${h / 10 % 10}${h % 10}×" }
+}
+
+/// The words to show now. Where two overlap, the one that began first is at the bottom.
+pub fn cue_at(p: Playing) -> Option<str> {
+    let t = p.now.position
+    let out = ""
+    let n: u64 = 0
+    for c in p.cues {
+        if c.start > t || n == 4 { break }
+        if t < c.end { out = if n == 0 { c.text.clone() } else { "${c.text}\n$out" }; n += 1 }
+    }
+    if n == 0 { .None } else { .Some(out) }
+}
+
+fn slider(key: str, w: f32, share: f32, mut v: ui.View<Msg>, l: Look, send: |f32| -> Msg) {
+    let at = std.f32.clamp(share, 0.0, 1.0)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        v.col("line", ui.Box { h: .Fill, justify: .Center }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.text, if l.accent == l.text { 0.12 } else { 0.22 })), radius: 2.0 }) }) }
+        v.row("knob", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at * (w - 14.0) } }) { mut v => v.rect("k", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 7.0 }) }) }
+        v.decorative()
+    }
+    v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(send(std.f32.clamp((e.x - e.rect.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .None } }
+}
+
+fn seek_bar(p: Playing, w: f32, mut v: ui.View<Msg>, l: Look) {
+    let length = p.now.duration
+    slider("seek", w, if length > 0.0 { (p.now.position / length).to_f32() } else { 0.0 }, mut v, l, { to => .Player { ask: .To { seconds: to.to_f64() * length } } })
+}
+
+fn side_keys(s: State, mut v: ui.View<Msg>) {
+    v.key(.Down, ui.Mods {}, .SideMove { by: 1 })
+    v.key(.Up, ui.Mods {}, .SideMove { by: -1 })
+    v.key(.Home, ui.Mods {}, .SideMove { by: -100000 })
+    v.key(.End, ui.Mods {}, .SideMove { by: 100000 })
+    v.key(.Right, ui.Mods {}, .Arrow { right: true })
+    v.key(.Left, ui.Mods {}, .Arrow { right: false })
+    v.key(.Space, ui.Mods {}, .SideToggle)
+    v.key(.Up, ui.Mods { shift: true }, .SideRun { by: -1 })
+    v.key(.Down, ui.Mods { shift: true }, .SideRun { by: 1 })
+    v.key(.PageDown, ui.Mods {}, .SideMove { by: 10 })
+    v.key(.PageUp, ui.Mods {}, .SideMove { by: -10 })
+    typed_keys(mut v, { text => .SideLetter { text: text.clone() } })
+}
+
+/// The letters and numbers of the scripts that are typed a key at a time.
+priv const LETTERS: [(u32, u32); 7] = [('0', '9'), ('a', 'z'), (0xe0, 0xfe), (0x3b1, 0x3c9), (0x430, 0x44f), (0x5d0, 0x5ea), (0x621, 0x64a)]
+
+/// What's typed while nothing's there to type in.
+priv fn typed_keys(mut v: ui.View<Msg>, send: |str| -> Msg) {
+    for (a, b) in LETTERS { for ch in a..b + 1 { v.key(.Char { ch: ch }, ui.Mods {}, send(std.text.from_scalar(ch))) } }
+    for ch in 65u32..91u32 { v.key(.Char { ch: ch }, ui.Mods { shift: true }, send(std.text.from_scalar(ch))) }
+}
+
+/// Something of Paperview's is open that's typed in, or used with the keys.
+pub fn wants_typing(s: State) -> bool { front(s) != .Page || in_box(s) || s.find.is_some() || on_list(s) }
+
+/// A menu, over a clear sheet that closes it.
+priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
+    v.stack("menu", ui.Box { h: .Fill }) { mut v =>
+        v.row("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: m.x, top: m.y } }) { mut v =>
+            let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 8.0, border: .Some(l.line), border_w: m.hair, pad: ui.Insets.xy(MENU_PAD, MENU_PAD), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: 0.16, anchor_x: if m.right { 1.0 } else { 0.0 }, anchor_y: 0.0 }, l.moves.menu, 0.96))
+            v.col("box", ui.Box { w: .Fixed { pt: m.w }, style: st }) { mut v =>
+                for i in m.from..std.num.min(m.from + m.most, m.entries.len()) {
+                    let e = m.entries[i]
+                    if e.msg.is_none() { menu_line(m, i, mut v, l); continue }
+                    let on = m.on == i
+                    act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(11.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .MenuPick { index: i }) { mut v =>
+                        if e.icon != "" { icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon)) }
+                        v.text("n", e.label, text_of_size(mut v, 13.0, l.text))
+                        if e.key != "" { v.space(); v.text("k", e.key, text_of_size(mut v, 12.0, l.muted)) }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.MenuClose), .Wheel { dy, .. } => .Send(.MenuWheel { down: dy > 0.0 }), _ => .Pass } }
+}
+
+priv fn menu_line(m: Menu, i: u64, mut v: ui.View<Msg>, l: Look) {
+    v.row_ix(i, ui.Box { h: .Fixed { pt: m.gap }, align: .Center, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: m.hair }, style: v.style(ui.Style { bg: .Some(l.rule) }) }) }
+}
+
+priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
+    let words = ui.Style { bg: .Some(l.hover), radius: 7.0, color: .Some(if a.text == "" { l.muted } else { l.text }), caret_ink: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0) }
+    if a.row && a.kind is .Rename { path } && row_of(s.tree, path) is .Some(i) && side_shown(s) {
+        // Right in the list. A click anywhere else keeps the name.
+        let left = snap(s, SIDE_PAD + 7.0 + 14.0 * (s.tree.rows[i].depth.to_f32() + 1.0) + SMALL)
+        v.col("ask", ui.Box { h: .Fill, pad: ui.Insets { left: left, top: snap(s, list_top(s) + i.to_f32() * row_h(s) - s.side_scroll + 2.0) } }) { mut v =>
+            v.col("box", ui.Box { w: .Fixed { pt: std.f32.max(side_w(s) - SIDE_END - left - 2.0, 80.0) }, h: .Hug }) { mut v =>
+                type_box(s, .Ask, "q", "New name", a.text, .Fill, 24.0, v.style(ui.Style { bg: .Some(l.pop), radius: 4.0, border: .Some(l.accent), border_w: 2.0, pad: ui.Insets.xy(5.0, 2.0), ..words }), mut v)
+                v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } => .Send(.AskDone), .Wheel { .. } => .Take, _ => .Pass } }
+        return
+    }
+    dialog(s, "ask", 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
+        let (title, hint, yes) = match a.kind {
+            .Rename { path } => ("Rename ${shorten(base_name(path), 34)}", "New name", "Rename")
+            .NewFolder { dir } => ("New folder in ${shorten(base_name(dir), 30)}", "Name", "Create")
+            .GoLine => ("Go to line", "Line number", "Go")
+        }
+        v.text("t", title, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
+        v.spacer("over", .Fill, .Fixed { pt: 12.0 })
+        type_box(s, .Ask, "q", hint, a.text, .Fill, 31.0, field_style(mut v, l, a.text), mut v)
+        if a.wrong != "" { v.row("wrong", ui.Box { h: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => v.text_box("t", a.wrong, .Fill, .Hug, text_of_size(mut v, 13.0, l.gone)) } }
+        v.row("buttons", ui.Box { gap: 6.0, pad: ui.Insets { top: 16.0 } }) { mut v =>
+            v.space()
+            word(mut v, "no", "Cancel", l, .Escape)
+            primary(mut v, "yes", yes, l, .AskDone)
+        }
+    }
+}
+
+/// Going anywhere by name or by path.
+priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
+    let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
+    let top = search_top(s)
+    let most = search_fits(s, PANEL_ROWS)
+    v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: top }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
+        v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: st }) { mut v =>
+            let plain = bare_field(mut v, l, p.text, ui.Insets.xy(12.0, 10.0))
+            let hint = if p.copy.is_some() { "Type a name, or a folder's name" } else { "Move ${if p.moving.len() == 1 { "it" } else { "${p.moving.len()} items" }} to: type a folder's name or a path" }
+            type_box(s, .Panel, "q", hint, p.text, .Fill, SEARCH_HEAD - 1.0, plain, mut v)
+            v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+            v.col("list", ui.Box { h: .Hug, pad: ui.Insets.xy(SEARCH_PAD, SEARCH_PAD) }) { mut v =>
+                let from = if p.on >= most { p.on + 1 - most } else { 0u64 }
+                for i in from..std.num.min(from + most, p.rows.len()) {
+                    let r = p.rows[i]
+                    let on = i == p.on
+                    act(mut v, "", .Some(i), r.name, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 8.0, align: .Center }, pick_style(on, l), .PanelPick { index: i }) { mut v =>
+                        file_icon(mut v, "i", if r.is_dir { folder_art(false) } else { file_art(r.path) }, l)
+                        v.text("n", shorten(r.name, if r.saves { 52 } else { 36 }), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+                        v.space()
+                        if r.note != "" { v.text("d", shorten(r.note, if r.saves { 24 } else { 40 }), text_of_size(mut v, 12.0, l.muted)) }
+                    }
+                }
+                if p.rows.is_empty() && !p.stale { v.row("none", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", if p.say != "" { p.say } else { "No folder with that name" }, text_of_size(mut v, 13.0, l.muted)) } }
+            }
+            if p.copy.is_some() {
+                v.rect("fline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+                v.row("foot", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 2.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    faint(mut v, "i", SMALL, "drive", l)
+                    act(mut v, "browse", .None, "Browse folders…", .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(7.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, .PanelFolders) { mut v => v.text("t", "Browse folders…", text_of_size(mut v, 13.0, l.text)) }
+                }
+            }
+        }
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+    v.on_input { move e => match e.kind { .Down { .. } => .Send(.Escape), .Wheel { dy, .. } => .Send(.PanelMove { down: dy > 0.0 }), _ => .Pass } }
+}
+
+/// The first start: which folders to keep at hand, what opens with Paperview, and the look.
+priv fn setup_view(s: State, x: Setup, mut v: ui.View<Msg>, l: Look) {
+    v.stack("setup", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), overlay: true }) }) { mut v =>
+        top_keys(s, mut v)
+        v.col("mid", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 22.0 }) { mut v =>
+            v.col("step", ui.Box { h: .Fixed { pt: 310.0 }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                let title = if s.linux { strong_of(mut v, 30.0, l.text) } else { v.style(ui.Style { font: ui.Font.sized(30.0, TITLE), color: .Some(l.text) }) }
+                if x.step == 0 {
+                    if s.app_art.is_none() { v.row("i", ui.Box { h: .Fixed { pt: 60.0 } }) { mut v => } } else { v.image("i", ui.Size { w: 60.0, h: 60.0 }, s.app_art) }
+                    v.row("t", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => v.text("t", "Welcome to Paperview", title) }
+                    v.text("s", "Which folders do you use most? They'll be at the top of the sidebar.", text_of_size(mut v, 14.0, l.muted))
+                    v.row("choices", ui.Box { w: .Hug, gap: 12.0, pad: ui.Insets { top: 18.0 } }) { mut v => for i in 0..3u64 { choice(mut v, i, ["Downloads", "Documents", "Desktop"][i], x.picked[i], l, .SetupPick { index: i }) } }
+                } else {
+                    v.row("kinds", ui.Box { w: .Hug, gap: 10.0 }) { mut v => for i in 2..8u64 { icon(mut v, "k$i", 40.0, l.art, .Large, i) } }
+                    v.row("t", ui.Box { w: .Hug, pad: ui.Insets { top: 8.0 } }) { mut v => v.text("t", "Open your files with Paperview", title) }
+                    v.text("s", "Click a type such as .pdf, then pick Paperview.", text_of_size(mut v, 14.0, l.muted))
+                    v.row("open", ui.Box { w: .Hug, pad: ui.Insets { top: 12.0 } }) { mut v => word(mut v, "open", "Open Windows Settings", l, .DefaultApps) }
+                    if s.installed { check_box(mut v, "updates", "Update by itself", s.auto_update, l, .SwitchUpdates) }
+                }
+            }
+            act(mut v, "next", .None, if x.step < 1 && s.installed { "Continue" } else { "Start using Paperview" }, .Plain, false, ui.Box { w: .Fixed { pt: 190.0 }, h: .Fixed { pt: 39.0 }, align: .Center, justify: .Center }, ui.Style { radius: 6.0, bg: .Some(ui.Color.from_rgb(0x2b5fd9, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x224fbb, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0x224eb5, 1.0)) }, .SetupGo { forward: true }) { mut v =>
+                v.text("w", if x.step < 1 && s.installed { "Continue" } else { "Start using Paperview" }, text_of_size(mut v, 14.0, ui.Color.from_rgb(0xffffff, 1.0)))
+            }
+            if s.installed { v.row("dots", ui.Box { w: .Hug, gap: 7.0 }) { mut v => for i in 0..2u64 { v.row_ix(i, ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { bg: .Some(if i == x.step { l.accent } else { l.active }), radius: 3.5 }) }) { mut v => } } } }
+        }
+        if x.step > 0 { v.row("back", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 12.0, top: 12.0 } }) { mut v => tool(mut v, "back", "back", l, .SetupGo { forward: false }) } }
+    }
+    v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+priv fn choice(mut v: ui.View<Msg>, i: u64, text: str, on: bool, l: Look, move msg: Msg) {
+    act(mut v, "", .Some(i), text, .One { on: on }, true, ui.Box { w: .Fixed { pt: 138.0 }, h: .Fixed { pt: 103.0 }, gap: 8.0, align: .Center, justify: .Center }, ui.Style { bg: .Some(if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), radius: 12.0, border: .Some(if on { l.accent } else { ui.Color.clear() }), border_w: 2.0 }, move msg) { mut v =>
+        icon(mut v, "i", 44.0, l.art, .Large, 0)
+        v.text("t", text, text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+    }
+}
+
+/// What's being dragged, by the mouse.
+priv fn drag_view(s: State, p: Press, mut v: ui.View<Msg>, l: Look) {
+    let n = with_picked(s, p.path).len()
+    v.row("drag", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(p.to_x + 14.0, 0.0), top: std.f32.max(p.to_y + 10.0, 0.0) } }) { mut v =>
+        v.row("t", ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(l.sel_bg), radius: 7.0, border: .Some(l.accent), border_w: 1.0, pad: ui.Insets.xy(10.0, 5.0) }) }) { mut v => v.text("n", if n == 1 { shorten(base_name(p.path), 30) } else { "$n items" }, text_of_size(mut v, 12.5, l.sel_fg)) }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let (tip_x, tip_y) = match s.tip { .Some(t) => (t.x, t.y), .None => (-1.0f32, -1.0f32) }
+    let l = Look { art: s.art, tip_x: tip_x, tip_y: tip_y, ..look(s.dark) }
+    v.stack("win", ui.Box { h: .Fill }) { mut v =>
+        l.moves = moves_of(s, mut v)
+        window(s, mut v, l)
+        if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) {
+            v.row("edge", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_w(s) - 1.0, top: bar_h(s) } }) { mut v =>
+                v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
+                v.rect("grip", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fill, style: v.style(ui.Style { hover_bg: .Some(l.line), pressed_bg: .Some(l.accent) }) })
+                v.decorative()
+                v.on_drag { e => match e.kind { .Start => .Some(.SideGrab), .Move => .Some(.SideWide { by: e.x - e.start_x }), _ => .None } }
+                v.on_input { move e => if e.kind is .Down { button: .Left, clicks: 2 } { .Send(.SideReset) } else { .Pass } }
+            }
+        }
+        if s.press is .Some(p) { if p.dragging && !(p.from is .Pin { .. }) { drag_view(s, p, mut v, l) } }
+        if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) { side_marks(s, 0.0, mut v, l) }
+        if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => info_panel(s, mut v, l) } }
+        if panel_shown(s) && info_room(s) == 0.0 { v.row("agentsover", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => agents_panel(s, mut v, l) } }
+        if s.right == .None && l.moves.info > 0.004 && !s.still && s.path != "" && s.folder.is_none() && !presenting(s) && !in_cinema(s) {
+            v.row("going", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => if s.went == .Agents { agents_panel(s, mut v, l) } else { info_panel(s, mut v, l) } }
+        }
+        dock_view(s, mut v, l)
+        // A browser sets what's in a dialog in plain black or white.
+        let over = Look { text: ui.Color.from_rgb(if s.dark { 0xffffff } else { 0x000000 }, 1.0), ..l }
+        if s.sheet is .Settings { .. } { settings_view(s, mut v, over) } else if s.sheet is .Keys { .. } { keys_view(s, mut v, over) }
+        if web_asks(s) is .Some(d) { web_ask(s, d, mut v, over) }
+        if s.find is .Some(f) { find_view(s, f, mut v, l) }
+        if side_shown(s) && is_narrow(s) && !presenting(s) && !in_cinema(s) { side_drawer(s, mut v, l) }
+        if s.over is .Sign(p) { signature_pad(s, p, mut v, over) }
+        if s.tip is .Some(t) { if t.shown && (!is_modal(s) || s.over is .Sign(_)) { tip_view(s, t, mut v, l) } }
+        if s.frame.over && !is_modal(s) { drop_view(s, mut v, l) }
+        if toast_of(s) != "" {
+            let t = toast_box(s)
+            v.row("toast", ui.Box { w: .Hug, h: .Hug, style: v.style(fading(8.0)), pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
+                v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), radius: 8.0, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.14 }) }) { mut v => v.text_box("say", from_left(toast_of(s)), .Fixed { pt: t.2 - 2.0 * TOAST_PAD + 1.0 }, .Hug, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0))) }
+            }
+        }
+        if s.quick is .Some(q) { search_view(s, q, mut v, l) }
+        if s.over is .Menu(m) { menu_view(m, mut v, l) }
+        if s.over is .Ask(a) { ask_view(a, s, mut v, over) }
+        if s.over is .Move(p) { panel_view(s, p, mut v, l) }
+        if leaving(s).is_some() { leave_view(s, mut v, over) }
+        if s.over is .Colours(c) { colours_view(s, c, mut v, l) }
+        if s.over is .Delete(p) { delete_view(s, p, mut v, over) }
+        if s.over is .Sure(q) { sure_view(s, q, mut v, over) }
+        if s.over is .Link(url) { link_view(s, url, mut v, over) }
+        if s.over is .Voice { voice_view(s, mut v, over) }
+        if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
+        frame_buttons(s, mut v, l)
+    }
+}
+
+/// Over all but the top bar, while files from another program are held over the window.
+priv fn drop_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.col("drophere", ui.Box { h: .Fill, pad: ui.Insets { top: bar_h(s) }, style: v.style(fading(0.0)) }) { mut v =>
+        v.col("tint", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.accent, 0.14)) }) }) { mut v =>
+            v.row("say", ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(l.accent), radius: 12.0, pad: ui.Insets.xy(22.0, 12.0) }) }) { mut v => v.text("t", "Drop to open", strong_of(mut v, 15.0, ui.Color.from_rgb(0xffffff, 1.0))) }
+        }
+    }
+}
+
+/// What fills the window beside the list and under the bars.
+fn content(s: State, mut v: ui.View<Msg>, l: Look) {
+    match shows(s) {
+        .Folder => { if s.folder is .Some(f) { folder_view(s, f, mut v, l) } }
+        .Pages => { if s.arrange is .Some(p) { pages_view(s, p, mut v, l) } }
+        .Editor => { if s.edit is .Some(d) { edited_view(s, d, mut v, l) } }
+        .Web => { if s.web is .Some(w) { web_page(s, w, mut v, l) } }
+        .Player => { if s.playing is .Some(p) { player(s, p, mut v, l) } }
+        .Zip => { if s.pack is .Some(p) { pack_view(s, p, mut v, l) } }
+        .Sheet | .Comparison if s.table.is_some() => { if s.table is .Some(t) { table(s, t, mut v, l) } }
+        .Comparison => { if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } }
+        _ => viewer(s, mut v, l)
+    }
+}
+
+/// The text, and what it makes beside it.
+priv fn edited_view(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
+    v.row("two", ui.Box { h: .Fill }) { mut v =>
+        v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }
+        if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } }
+        else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); web_hole(s, mut v, l) }
+    }
+}
+
+/// The keys while a menu or a dialog is open: its own, and none of what's behind it.
+fn top_keys(s: State, mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Enter, ui.Mods {}, .Enter)
+    if (s.over is .Sign(_)) { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo) }
+    if (s.over is .Menu(_)) {
+        for (k, down) in [(ui.KeyIn.Down, true), (ui.KeyIn.Tab, true), (ui.KeyIn.Up, false)] { v.key(k, ui.Mods {}, .MenuStep { down: down }) }
+        v.key(.Tab, ui.Mods { shift: true }, .MenuStep { down: false })
+    } else if (s.over is .Move(_)) {
+        v.key(.Down, ui.Mods {}, .PanelMove { down: true })
+        v.key(.Up, ui.Mods {}, .PanelMove { down: false })
+        v.key(.Tab, ui.Mods {}, .PanelInto)
+    } else { tab_keys(mut v) }
+}
+
+/// Last, as a table, the search and a menu have a use of their own for Tab.
+fn tab_keys(mut v: ui.View<Msg>) { v.key(.Tab, ui.Mods {}, .TabOn { back: false }); v.key(.Tab, ui.Mods { shift: true }, .TabOn { back: true }) }
+
+/// Plus is on the same key as = with Shift, or on one of its own.
+fn zoom_keys(mut v: ui.View<Msg>) {
+    let plus: [u32; 2] = ['=', '+']
+    for shift in [false, true] { for ch in plus { v.key(.Char { ch: ch }, ui.Mods { cmd: true, shift: shift }, .ZoomIn) } }
+    v.key(.Char { ch: '-' }, ui.Mods { cmd: true }, .ZoomOut)
+}
+
+/// With the settings or the shortcuts open, nothing reaches the file behind them.
+fn sheet_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    tab_keys(mut v)
+    v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
+    v.key(.F { n: 1 }, ui.Mods {}, .AtOnce { what: .Keys })
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    if s.linux { v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close }) }
+}
+
+/// The search has the keys, and what's behind it none.
+priv fn search_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Enter, ui.Mods {}, .Enter)
+    v.key(.Enter, ctrl, .QuickBeside)
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    if s.linux { v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close }) }
+    let deep = inside(s)
+    for (key, down) in [(ui.KeyIn.Down, true), (ui.KeyIn.Up, false)] { v.key(key, ui.Mods {}, if deep { Msg.DeepMove { down: down } } else { .QuickMove { down: down } }) }
+    if !deep { v.key(.Tab, ui.Mods {}, .QuickInto) }
+}
+
+/// The keys for editing a PDF, and for what's selected on it.
+priv fn pdf_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'b' }, ctrl, .Pdf { act: .Bold })
+    v.key(.Char { ch: 'i' }, ctrl, .Pdf { act: .Italic })
+    if is_typing(s) || in_box(s) { return }
+    v.key(.Char { ch: 'h' }, ctrl, .Pdf { act: .Replace })
+    v.key(.Char { ch: 'y' }, ctrl, .Pdf { act: .Redo })
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Pdf { act: .Redo })
+    if s.picked.is_none() { return }
+    for (key, dx, dy) in [(ui.KeyIn.Left, -1.0f64, 0.0f64), (ui.KeyIn.Right, 1.0, 0.0), (ui.KeyIn.Up, 0.0, -1.0), (ui.KeyIn.Down, 0.0, 1.0)] {
+        v.key(key, ui.Mods {}, .Pdf { act: .Nudge { dx: dx, dy: dy } })
+        v.key(key, ui.Mods { shift: true }, .Pdf { act: .Nudge { dx: dx * 10.0, dy: dy * 10.0 } })
+    }
+}
+
+/// The keys for the open file, wherever in the window the keyboard is.
+priv fn file_keys(s: State, elsewhere: bool, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    let plain: Vec<(u32, Msg)> = [('e', .EditAsk), ('s', .Save), ('p', .Print)]
+    let shifted: Vec<(u32, Msg)> = [('s', .Export), ('g', .GoPageAsk), ('e', .Reveal), ('v', .Web { ask: .Code }), ('u', .ReadAloud)]
+    for (ch, m) in plain { v.key(.Char { ch: ch }, ctrl, m.clone()) }
+    for (ch, m) in shifted { v.key(.Char { ch: ch }, both, m.clone()) }
+    if !elsewhere { v.key(.Char { ch: '0' }, ctrl, .Fit); v.key(.Char { ch: '1' }, ctrl, .Actual); zoom_keys(mut v) }
+    if s.table.is_none() { v.key(.Up, ctrl, .Player { ask: .Faster }); v.key(.Down, ctrl, .Player { ask: .Slower }) }
+    v.key(.PageDown, ctrl, .TabStep { forward: true })
+    v.key(.PageUp, ctrl, .TabStep { forward: false })
+    for forward in [true, false] { v.key(.F { n: 3 }, ui.Mods { shift: !forward }, .FindStep { forward: forward }); v.key(.F { n: 7 }, ui.Mods { shift: !forward }, .CompareStep { forward: forward }) }
+    v.key(.F { n: 5 }, ui.Mods { shift: true }, .Present)
+    if s.edit.is_none() {
+        v.key(.Char { ch: 'd' }, ctrl, .CompareWith)
+        v.key(.Char { ch: 'r' }, ctrl, .Turn { right: true })
+        v.key(.Char { ch: 'r' }, both, .Turn { right: false })
+    }
+}
+
+priv fn app_keys(s: State, mut v: ui.View<Msg>) {
+    match front(s) {
+        .Search => { search_keys(s, mut v); return }
+        .Asked => { v.key(.Escape, ui.Mods {}, .Escape); v.key(.Enter, ui.Mods {}, .Enter); return }
+        .Sheet => { sheet_keys(s, mut v); return }
+        .Dialog | .Drawer | .Page => {}
+    }
+    if pages_shown(s) { pages_keys(s, mut v); return }
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    let at = shows(s)
+    // Nothing reaches the file behind a folder.
+    let file = at != .Folder
+    let editing = at == .Editor
+    let writes = file && is_typing(s)
+    if file && (s.pdf.on || writes) { pdf_keys(s, mut v) } else { v.key(.Char { ch: 'b' }, ctrl, .Sidebar); if file { v.key(.Char { ch: 'i' }, ctrl, .AtOnce { what: .Info }) } }
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
+    v.key(.Char { ch: 'n' }, both, .AtOnce { what: .NewFolder })
+    if editing { v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, opt: true }, .GoLineAsk) }
+    v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
+    v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
+    if !editing { v.key(.Char { ch: 'm' }, ctrl, .MoveOn) }
+    let elsewhere = aside_has_keys(s)
+    if file { file_keys(s, elsewhere, mut v) }
+    v.key(.Char { ch: 'f' }, ctrl, .FindOpen)
+    v.key(.Char { ch: 'g' }, ctrl, .Browse)
+    // These come before the editor's own keys, so what it uses is left out while it's open.
+    if !editing { if !file { v.key(.Up, ui.Mods { opt: true }, .BrowseUp) } else { for (key, on) in [(ui.KeyIn.Up, false), (ui.KeyIn.Down, true)] { v.key(key, ui.Mods { opt: true }, .StepFile { forward: on }) } } }
+    v.key(.Char { ch: 'w' }, ctrl, .AtOnce { what: .CloseFile })
+    if s.linux {
+        v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close })
+        v.key(.F { n: 11 }, ui.Mods {}, .FullScreen)
+        if file { v.key(.Char { ch: 'z' }, ui.Mods { opt: true }, .WrapCode) }
+    }
+    v.key(.Left, ui.Mods { opt: true }, .Back)
+    v.key(.Right, ui.Mods { opt: true }, .Forward)
+    for shift in [false, true] { v.key(.F { n: 1 }, ui.Mods { shift: shift }, .AtOnce { what: .Keys }) }
+    v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
+    if (!file || on_list(s)) && !in_box(s) {
+        v.key(.Char { ch: 'x' }, ctrl, .CutOn)
+        v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
+        v.key(.Delete, ui.Mods {}, .DeleteOn)
+        v.key(.F { n: 2 }, ui.Mods {}, .AtOnce { what: .Rename })
+    }
+    if on_list(s) {
+        side_keys(s, mut v)
+    } else if !file {
+        v.key(.Space, ctrl, .CardSelect)
+        v.key(.Char { ch: 'a' }, ctrl, .CardAll)
+        v.key(.Left, ui.Mods { shift: true }, .CardRun { by: -1 })
+        v.key(.Right, ui.Mods { shift: true }, .CardRun { by: 1 })
+        v.key(.Up, ui.Mods { shift: true }, .CardRunRow { down: false })
+        v.key(.Down, ui.Mods { shift: true }, .CardRunRow { down: true })
+        v.key(.Left, ui.Mods {}, .CardMove { by: -1 })
+        v.key(.Right, ui.Mods {}, .CardMove { by: 1 })
+        v.key(.Up, ui.Mods {}, .CardRow { down: false })
+        v.key(.Down, ui.Mods {}, .CardRow { down: true })
+        v.key(.Backspace, ui.Mods {}, .BrowseUp)
+        v.key(.Space, ui.Mods {}, .Enter)
+        v.key(.Home, ui.Mods {}, .CardEdge { end: false })
+        v.key(.End, ui.Mods {}, .CardEdge { end: true })
+        v.key(.PageDown, ui.Mods {}, .CardPage { down: true })
+        v.key(.PageUp, ui.Mods {}, .CardPage { down: false })
+        if !in_box(s) { typed_keys(mut v, { text => .QuickWith { text: text.clone() } }) }
+    }
+    if !in_box(s) && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
+    if !elsewhere { v.key(.Escape, ui.Mods {}, .Escape) }
+    if !writes || in_box(s) { v.key(.Enter, ui.Mods {}, .Enter) }
+    if in_box(s) && editing && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
+    if file && s.aloud.is_some() {
+        v.key(.Left, ctrl, .AloudStep { forward: false })
+        v.key(.Right, ctrl, .AloudStep { forward: true })
+    }
+    if at == .Player && !on_list(s) && !in_box(s) {
+        v.key(.Char { ch: 'f' }, ui.Mods {}, .Cinema)
+        v.key(.Char { ch: 'm' }, ui.Mods {}, .Player { ask: .Mute })
+        v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
+    }
+    if presenting(s) {
+        v.key(.Home, ui.Mods {}, .Edge { end: false })
+        v.key(.End, ui.Mods {}, .Edge { end: true })
+        for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
+        for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
+    } else if on_list(s) {
+        v.key(.Char { ch: 'c' }, ctrl, .Copy)
+    } else if in_box(s) {
+        // A box of one line has no use for these.
+        if s.find.is_some() && !editing && at != .Web {
+            v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
+            v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+            v.key(.Down, ui.Mods {}, .Glide { dy: 60.0 })
+            v.key(.Up, ui.Mods {}, .Glide { dy: -60.0 })
+        }
+    } else if writes || elsewhere {
+    } else if file && !editing && s.password.is_none() {
+        v.key(.Char { ch: 'c' }, ctrl, .Copy)
+        v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
+        v.key(.Delete, ui.Mods {}, .StampRemove)
+        if s.picked.is_some() { v.key(.Backspace, ui.Mods {}, .StampRemove) }
+        if s.on_field.is_some() { field_keys(mut v); return }
+        v.key(.Space, ui.Mods {}, .Space)
+        let picked = if s.table is .Some(t) { cell_keys(t, mut v); t.sel.is_some() } else { false }
+        if !picked {
+            v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
+            v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+            v.key(.Home, ui.Mods {}, .Edge { end: false })
+            v.key(.End, ui.Mods {}, .Edge { end: true })
+            v.key(.Home, ctrl, .Edge { end: false })
+            v.key(.End, ctrl, .Edge { end: true })
+        }
+        let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
+        // They move what's selected on a PDF instead.
+        if s.pdf.on && s.picked.is_some() || s.table.is_some() && !reading { return }
+        v.key(.Space, ui.Mods { shift: true }, .PageTurn { down: false })
+        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { by: 1 } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Glide { dy: 60.0 } })
+        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { by: -1 } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Glide { dy: -60.0 } })
+        if s.table.is_none() { v.key(.Right, ui.Mods {}, .Arrow { right: true }); v.key(.Left, ui.Mods {}, .Arrow { right: false }) }
+    }
+}
+
+priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.col("root", ui.Box { style: v.style(ui.Style { bg: if s.web.is_some() || s.pair && s.beside[0].web.is_some() { .None } else { .Some(l.bg) } }), h: .Fill }) { mut v =>
+        if s.looking { glance_keys(s, mut v); glance_bar(s, mut v, l); v.row("body", ui.Box { h: .Fill }) { mut v => v.col("main", ui.Box { h: .Fill }) { mut v => content(s, mut v, l) } }; return }
+        if is_modal(s) { top_keys(s, mut v) } else { app_keys(s, mut v); tab_keys(mut v) }
+        let whole = presenting(s) || in_cinema(s)
+        if !whole { bar(s, mut v, l) }
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            if side_room(s) > 0.0 && !whole { sidebar(s, mut v, l) }
+            v.col("pane", ui.Box { h: .Fill }) { mut v =>
+                tools_view(s, mut v, l)
+                file_bar_view(s, mut v, l)
+                v.row("under", ui.Box { h: .Fill }) { mut v =>
+                    v.col("main", ui.Box { h: .Fill }) { mut v =>
+                        if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }
+                        if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x111111, 1.0), ..l }); return }
+                        if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
+                        if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
+                        content(s, mut v, l)
+                    }
+                    if info_room(s) > 0.0 { if panel_shown(s) { agents_panel(s, mut v, l) } else { info_panel(s, mut v, l) } }
+                }
+            }
+            aside_view(s, mut v, l)
+        }
+    }
+}

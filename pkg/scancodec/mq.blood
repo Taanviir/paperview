@@ -1,0 +1,97 @@
+/// The arithmetic decoder JBIG2 and JPEG 2000 share.
+namespace scancodec
+
+/// By `state * 2 + likely bit`: the odds, then the next state after a likely and an unlikely bit.
+priv const MQ: [u32; 128] = [
+    0x03025601, 0x02035601, 0x0c043401, 0x0d053401, 0x12061801, 0x13071801, 0x18080ac1, 0x19090ac1,
+    0x3a0a0521, 0x3b0b0521, 0x424c0221, 0x434d0221, 0x0d0e5601, 0x0c0f5601, 0x1c105401, 0x1d115401,
+    0x1c124801, 0x1d134801, 0x1c143801, 0x1d153801, 0x22163001, 0x23173001, 0x24182401, 0x25192401,
+    0x281a1c01, 0x291b1c01, 0x2a3a1601, 0x2b3b1601, 0x1d1e5601, 0x1c1f5601, 0x1c205401, 0x1d215401,
+    0x1e225101, 0x1f235101, 0x20244801, 0x21254801, 0x22263801, 0x23273801, 0x24283401, 0x25293401,
+    0x262a3001, 0x272b3001, 0x262c2801, 0x272d2801, 0x282e2401, 0x292f2401, 0x2a302201, 0x2b312201,
+    0x2c321c01, 0x2d331c01, 0x2e341801, 0x2f351801, 0x30361601, 0x31371601, 0x32381401, 0x33391401,
+    0x343a1201, 0x353b1201, 0x363c1101, 0x373d1101, 0x383e0ac1, 0x393f0ac1, 0x3a4009c1, 0x3b4109c1,
+    0x3c4208a1, 0x3d4308a1, 0x3e440521, 0x3f450521, 0x40460441, 0x41470441, 0x424802a1, 0x434902a1,
+    0x444a0221, 0x454b0221, 0x464c0141, 0x474d0141, 0x484e0111, 0x494f0111, 0x4a500085, 0x4b510085,
+    0x4c520049, 0x4d530049, 0x4e540025, 0x4f550025, 0x50560015, 0x51570015, 0x52580009, 0x53590009,
+    0x545a0005, 0x555b0005, 0x565a0001, 0x575b0001, 0x5c5c5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601,
+    0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601,
+    0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601,
+    0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601,
+    0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601, 0x5d5d5601,
+]
+
+/// Reads `at..end` of the data. Past the end it goes on as if it had met a marker.
+@derive(Copy)
+struct Mq { a: u32, c: u32, ct: u32, at: u64, end: u64 }
+
+fn Mq.new(d: [u8], from: u64, to: u64) -> Mq {
+    let end = std.num.min(to, d.len())
+    let m = Mq { a: 0x8000, c: 0, ct: 0, at: from, end }
+    m.c = m.byte(d, from) << 16
+    m.more(d)
+    m.c <<= 7
+    m.ct -= 7
+    m
+}
+
+@inline
+priv fn Mq.byte(m: Mq, d: [u8], i: u64) -> u32 { if i < m.end && i < d.len() { d[i].to_u32() } else { 0xff } }
+
+@inline(never)
+@overflow(wrap)
+priv fn Mq.more(mut m: Mq, d: [u8]) {
+    let next = m.byte(d, m.at + 1)
+    if m.byte(d, m.at) == 0xff {
+        if next > 0x8f {
+            m.c += 0xff00
+            m.ct = 8
+        } else {
+            m.at += 1
+            m.c += next << 9
+            m.ct = 7
+        }
+    } else {
+        m.at += 1
+        m.c += next << 8
+        m.ct = 8
+    }
+}
+
+/// Decodes one bit with the statistics in `cx[i]`.
+@inline(always)
+@overflow(wrap)
+fn Mq.bit(mut m: Mq, d: [u8], mut cx: [u8], i: u64) -> u32 {
+    let state = cx[i]
+    let row = MQ[(state & 127).to_u64()]
+    let qe = row & 0xffff
+    let bit = (state & 1).to_u32()
+    m.a -= qe
+    if (m.c >> 16) >= qe {
+        m.c -= qe << 16
+        if m.a & 0x8000 != 0 { return bit }
+        if m.a < qe {
+            bit ^= 1
+            cx[i] = (row >> 24).to_u8()
+        } else {
+            cx[i] = (row >> 16).to_u8()
+        }
+    } else {
+        if m.a < qe {
+            cx[i] = (row >> 16).to_u8()
+        } else {
+            bit ^= 1
+            cx[i] = (row >> 24).to_u8()
+        }
+        m.a = qe
+    }
+    while true {
+        if m.ct == 0 { m.more(d) }
+        let n = std.num.min(m.a.leading_zeros() - 16, m.ct)
+        m.a <<= n
+        m.c <<= n
+        m.ct -= n
+        if m.a & 0x8000 != 0 { break }
+    }
+    bit
+}

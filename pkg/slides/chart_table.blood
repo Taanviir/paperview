@@ -1,0 +1,116 @@
+/// The table of its figures a chart can have under it.
+namespace slides
+
+/// `heads` are the categories and `cells` the figures, series by series, where `keys` says how each
+/// series is named and drawn.
+priv struct Figures {
+    node: At
+    keys: Vec<Entry> = []
+    heads: Vec<Label> = []
+    cells: Vec<Vec<Label>> = []
+    look: layout.Style = layout.Style {}
+    /// How wide the names are, and how high the first row and each of the others is.
+    side: f64 = 0.0
+    head: f64 = 0.0
+    row: f64 = 0.0
+    lines: Option<Line> = .None
+}
+
+priv const MAX_COLUMNS: u64 = 120
+
+/// How high the table is.
+priv fn figures_h(f: Figures) -> f64 { f.head + f.row * f.keys.len().to_f64() }
+
+/// Reads the names, which decide how much room the figures have. None if there's no table, or too much
+/// in it to read.
+priv fn figures_of(mut d: Deck, mut s: Scene, mut b: layout.Book, c: Chart, area: At, box: Sides, mut sh: Sheet) -> Option<Figures> needs { layout.FontFiles } {
+    let node = kid(d, area, "dTable")
+    if !there(node) || c.series.len() > 40 || count_on(c, c.groups[0].cat) > MAX_COLUMNS { return .None }
+    let f = Figures { node, look: text_look(mut d, mut s, sh, node, "") }
+    let t = s.theme.clone()
+    f.lines = own_line(mut d, t, kid(d, node, "spPr"), .Some(plain_line(grey(t), 0.75)), 0.75)
+    let shown = on_val(d, node, "showKeys", false)
+    let limit = (box.r - box.l) * 0.25
+    for i in 0..c.series.len() {
+        let line = c.groups[c.series[i].group].plot is .Line | .Scatter | .Stock
+        let e = Entry { label: label_at(c.series[i].name, f.look, limit, .Start, mut b), fill: .None, line: .None, bar: !line }
+        if shown {
+            if line { e.line = stroke_look(mut d, t, c, i, sh.style) } else {
+                let (fill, edge) = body_look(mut d, t, c, i, .None, 1, sh.style)
+                e.fill = fill
+                e.line = edge
+            }
+        }
+        f.side = std.f64.max(f.side, e.label.w + f.look.size * (if shown { 1.6 } else { 0.6 }))
+        f.row = std.f64.max(f.row, e.label.h * 1.1)
+        f.keys.push(e)
+    }
+    .Some(f)
+}
+
+/// Sets the figures for columns that are `wide` together, smaller if they wouldn't fit.
+priv fn set_figures(mut b: layout.Book, c: Chart, texts: Vec<str>, wide: f64, mut f: Figures) needs { layout.FontFiles } {
+    let n = std.num.max<u64>(count_on(c, c.groups[0].cat), 1)
+    let slot = wide / n.to_f64() * 0.94
+    let said: Vec<Vec<str>> = []
+    let most: f64 = 1.0
+    for x in c.series {
+        let row: Vec<str> = []
+        for k in 0..n {
+            let v = if k < x.ys.len() { written(x.ys[k], x.format) } else { "" }
+            most = std.f64.max(most, label_of(v, f.look, 10_000.0, mut b).w)
+            row.push(v)
+        }
+        said.push(row)
+    }
+    let st = layout.Style { size: std.f64.max(f.look.size * std.f64.min(slot / most, 1.0), 3.0), ..f.look.clone() }
+    for row in said { f.cells.push([label_of(v, st, slot, mut b) for v in row]) }
+    for k in 0..n {
+        let l = label_of(if k < texts.len() { texts[k].clone() } else { "${k + 1}" }, st, slot, mut b)
+        f.head = std.f64.max(f.head, l.h * 1.1)
+        f.heads.push(l)
+    }
+}
+
+/// Draws the table with the figures' top left at (x, y) and the names to the left of that.
+priv fn put_figures(d: Deck, mut s: Scene, f: Figures, x: f64, y: f64, wide: f64, mut sh: Sheet) {
+    let n = f.heads.len()
+    let slot = wide / n.to_f64()
+    let left = x - f.side
+    let tall = figures_h(f)
+    let em = f.look.size
+    for k in 0..n { put_label(f.heads[k], x + slot * (k.to_f64() + 0.5) - f.heads[k].w / 2.0, y + (f.head - f.heads[k].h) / 2.0, mut s, mut sh.out) }
+    for i in 0..f.keys.len() {
+        let mid = y + f.head + f.row * (i.to_f64() + 0.5)
+        let e = f.keys[i]
+        put_key(e, left + em * 0.25, mid, em * 1.0, em, mut sh)
+        put_label(e.label, x - em * 0.3 - e.label.w, mid - e.label.h / 2.0, mut s, mut sh.out)
+        for k in 0..std.num.min<u64>(n, f.cells[i].len()) { put_label(f.cells[i][k], x + slot * (k.to_f64() + 0.5) - f.cells[i][k].w / 2.0, mid - f.cells[i][k].h / 2.0, mut s, mut sh.out) }
+    }
+    let .Some(line) = f.lines else { return }
+    let cmds: Vec<svg.PathCmd> = []
+    let rows = f.keys.len()
+    let outline = on_val(d, f.node, "showOutline", false)
+    for i in 0..rows + 1 {
+        if !(if i == rows { outline } else { on_val(d, f.node, "showHorzBorder", false) }) { continue }
+        let at = y + f.head + f.row * i.to_f64()
+        cmds.push(.Move { x: left, y: at })
+        cmds.push(.Line { x: x + wide, y: at })
+    }
+    // Nothing stands over the names.
+    if outline {
+        cmds.push(.Move { x, y })
+        cmds.push(.Line { x: x + wide, y })
+        cmds.push(.Move { x: left, y: y + f.head })
+        cmds.push(.Line { x: left, y: y + tall })
+        cmds.push(.Move { x: x + wide, y })
+        cmds.push(.Line { x: x + wide, y: y + tall })
+    }
+    if on_val(d, f.node, "showVertBorder", false) {
+        for k in 0..n {
+            cmds.push(.Move { x: x + slot * k.to_f64(), y })
+            cmds.push(.Line { x: x + slot * k.to_f64(), y: y + tall })
+        }
+    }
+    if cmds.len() > 0 { put_line(move cmds, line, Canvas { w: sh.w, h: sh.h }, mut sh.out) }
+}

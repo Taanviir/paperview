@@ -1,0 +1,171 @@
+/// Opening a file by typing part of its name.
+namespace paperview
+
+pub struct Quick {
+    pub query: str = ""
+    /// Every file found under the open folder so far, nearest folders first.
+    pub files: Vec<str> = []
+    /// Their names without the folders, as far as they've been needed.
+    priv names: Vec<str> = []
+    /// Folders still to read.
+    pub dirs: Vec<str> = []
+    /// How far into `dirs` the reading is.
+    pub at: u64 = 0
+    /// Places in `files`, best match first.
+    pub shown: Vec<u64> = []
+    pub on: u64 = 0
+    /// How many of `files`, at the start, are ones opened lately.
+    pub lately: u64 = 0
+    /// Not offered: the open file, when choosing one to compare it with.
+    pub without: str = ""
+    /// What's picked shows beside the open file.
+    pub beside: bool = false
+    /// Only PDFs are offered, to add the pages of one.
+    pub pdfs: bool = false
+    pub rules: Rules = Rules {}
+    /// Which listing by the crew fills this in. 0 until it's been asked for.
+    pub walk: u64 = 0
+    pub more: bool = false
+    /// What was found inside the files, once that's been asked for.
+    pub inside: Option<Deep> = .None
+    /// Folders that fit, and what's in the folder when a path is typed.
+    pub places: Vec<PanelRow> = []
+    pub by_path: bool = false
+    /// The text changed since `places` was worked out.
+    pub stale: bool = true
+}
+
+const MAX_FILES: u64 = 50000
+priv const MAX_DIRS: u64 = 20000
+priv const MAX_SHOWN: u64 = 14
+
+const SKIPPED: [str; 6] = ["node_modules", "target", "$$RECYCLE.BIN", "System Volume Information", "AppData", "__pycache__"]
+
+/// With nothing typed, the files opened lately are listed.
+pub fn recent_quick(root: str, recent: Vec<str>, rules: Rules) -> Quick {
+    let q = start_quick(root, rules)
+    for i in 1..recent.len() { q.files.push(recent[i].clone()); if q.shown.len() < MAX_SHOWN { q.shown.push(i - 1) } }
+    q.lately = q.files.len()
+    q
+}
+
+pub fn start_quick(root: str, rules: Rules) -> Quick { Quick { dirs: if root == "" { [] } else { [root.clone()] }, rules: rules.clone() } }
+
+/// Whether more files may still turn up.
+pub fn Quick.looking(q: Quick) -> bool { if q.walk == 0 { q.at < q.dirs.len() } else { q.more } }
+
+/// Forgets what was found, but not the files opened lately.
+pub fn Quick.restart(mut q: Quick) {
+    q.files.truncate(q.lately)
+    q.names.truncate(q.lately)
+}
+
+/// Takes in files the crew found.
+pub fn Quick.add(mut q: Quick, paths: Vec<str>) {
+    for p in paths {
+        let known = p == q.without || q.pdfs && kind_of(p) != .Pdf
+        for k in 0..q.lately { if q.files[k] == p { known = true } }
+        if !known && q.files.len() < MAX_FILES { q.files.push(p.clone()) }
+    }
+    q.pick()
+}
+
+/// The most that's taken in between two frames.
+priv const SOME: u64 = 4000
+
+/// Takes in some of those the crew found, from number `from` on. How far that got.
+pub fn Quick.add_some(mut q: Quick, all: Vec<str>, from: u64) -> u64 {
+    let to = std.num.min(all.len(), from + SOME)
+    let part: Vec<str> = []
+    for i in from..to { part.push(all[i].clone()) }
+    q.add(part)
+    to
+}
+
+/// Reads a few more folders. True while there are more.
+pub fn Quick.walk_on(mut q: Quick) -> bool needs { std.sys.Fs } {
+    let some: u64 = 0
+    while q.at < q.dirs.len() && some < 24 && q.files.len() < MAX_FILES {
+        let dir = q.dirs[q.at].clone()
+        q.at += 1
+        some += 1
+        // A folder that can't be read is passed over.
+        let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+        let .Some(entries) = std.mem.take(mut got) else { continue }
+        entries.sort_by({ a, b => name_order(a.name, b.name) })
+        for e in entries {
+            if e.hidden || e.name.starts_with(".") || e.name.starts_with("~$") { continue }
+            match e.kind {
+                .Dir => { if q.dirs.len() < MAX_DIRS && !skipped(e.name) && !q.rules.has(join(dir, e.name)) { q.dirs.push(join(dir, e.name)) } }
+                .File => { if q.files.len() < MAX_FILES { q.files.push(join(dir, e.name)) } }
+                _ => {}
+            }
+        }
+    }
+    q.at < q.dirs.len() && q.files.len() < MAX_FILES
+}
+
+priv fn skipped(name: str) -> bool {
+    for s in SKIPPED { if s == name { return true } }
+    false
+}
+
+/// Lists the best matches for what's typed.
+pub fn Quick.pick(mut q: Quick) {
+    let want = q.query.lower()
+    if want == "" && q.without != "" && !q.pdfs { q.nearest(); return }
+    // Any others would be there by chance.
+    if want == "" && (q.lately > 0 || q.without == "" && !q.pdfs && !q.beside) {
+        q.shown.clear()
+        for i in 0..std.num.min(q.lately, MAX_SHOWN) { q.shown.push(i) }
+        return
+    }
+    for i in q.names.len()..q.files.len() { q.names.push(base_name(q.files[i])) }
+    q.shown.clear()
+    // Words in any order, letters left out, and capitals or not.
+    let m = fuzzy.Matcher.new(fuzzy.CaseMode.Insensitive)
+    for r in m.rank_lines(want, q.names.view_of(), MAX_SHOWN, fuzzy.QueryMode.Fuzzy) { q.shown.push(r.index) }
+    if q.on >= q.shown.len() { q.on = 0 }
+}
+
+/// A name without what tells its versions apart, so that "Lease v1", "lease (2)" and "Lease final" are the same.
+fn kin_name(path: str) -> str {
+    let name = base_name(path)
+    let e = ext_of(path)
+    let stem = if e == "" { name } else { name[0..name.len() - e.len() - 1].clone() }
+    let kept = [w.clone() for w in path_words(stem.replace("(", " ").replace(")", " ")) if w != "" && !tells_age(w)]
+    if kept.is_empty() { stem.lower() } else { std.text.join(kept, " ") }
+}
+
+/// With nothing typed yet, the likeliest to compare with come first: another version of the file, then what's
+/// beside it and of its kind.
+priv fn Quick.nearest(mut q: Quick) {
+    let kin = kin_name(q.without)
+    let dir = dir_name(q.without)
+    let best: Vec<(u64, u64)> = []
+    for i in 0..q.files.len() {
+        let p = q.files[i]
+        if p == q.without { continue }
+        let far = (if i < q.lately || kin_name(p) == kin { 0u64 } else { 8 }) + (if kind_of(p) == kind_of(q.without) { 0u64 } else { 4 }) + (if ext_of(p) == ext_of(q.without) { 0u64 } else { 1 }) + (if dir_name(p) == dir { 0u64 } else { 2 })
+        best.push((far, i))
+    }
+    best.sort_by({ a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+    q.shown.clear()
+    for i in 0..std.num.min(best.len(), MAX_SHOWN) { q.shown.push(best[i].1) }
+}
+
+/// Files of the same name in the folders beside this one's, such as before/report.docx next to after/report.docx.
+pub fn twins_of(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let up = dir_name(dir_name(path))
+    if up == dir_name(path) { return out }
+    let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(up)
+    let .Some(all) = got else { return out }
+    for e in all {
+        let p = join(join(up, e.name), base_name(path))
+        if e.kind != .Dir || p == path || out.len() >= MAX_SHOWN { continue }
+        let there: Option<bool> = try std.sys.Fs.exists(p)
+        if there == .Some(true) { out.push(p) }
+    }
+    out
+}

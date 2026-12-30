@@ -1,0 +1,528 @@
+/// Colours for languages the `syntax` package has none for: their words, comments and quotes.
+namespace textpage
+
+/// Something that can go on over several lines, and where it ends.
+priv struct Long { open: str, close: str, comment: bool = false, at_start: bool = false }
+
+priv struct Lang {
+    names: str
+    keywords: str
+    types: str = " "
+    values: str = " true false null "
+    line: str = "//"
+    line_too: str = ""
+    longs: Vec<Long> = []
+    quotes: str = "\"'"
+    /// A quote left open goes on in the next line.
+    across: bool = false
+    /// Signs that start a variable.
+    sigils: str = ""
+    /// Words before the name of what's being made.
+    makes: str = " class interface struct enum "
+    /// `int name(` makes a function, without a word for it.
+    typed: bool = false
+    /// `#include` and the like.
+    hash: bool = false
+    /// `@Override`.
+    notes: bool = false
+    /// `/.../` can be a pattern.
+    regex: bool = false
+    /// Text up to a word of one's own: what comes before that word.
+    here: str = ""
+    caseless: bool = false
+    escape: u8 = '\\'
+    /// A word can have these in it too.
+    letters: str = ""
+    /// The sign before a value in the middle of a text: `$` as in `"${a}"`, or `\(`.
+    fills: str = ""
+}
+
+priv fn starred() -> Vec<Long> { [Long { open: "/*", close: "*/", comment: true }] }
+
+priv const LANG_COUNT: u8 = 23
+
+priv fn lang_of(i: u8) -> Lang {
+    match i {
+        0 => Lang {
+            names: " java ", typed: true, notes: true
+            keywords: " abstract assert break case catch class continue default do else enum exports extends final finally for goto if implements import instanceof interface module native new non-sealed package permits private protected public record requires return sealed static strictfp super switch synchronized this throw throws transient try var volatile when while yield "
+            types: " boolean byte char double float int long short void String "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }]
+            makes: " class interface enum record extends implements "
+        }
+        1 => Lang {
+            names: " go golang "
+            keywords: " break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var "
+            types: " bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr any "
+            values: " true false nil iota "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "`", close: "`" }]
+            makes: " func "
+        }
+        2 => Lang {
+            names: " cs csharp c# csx ", typed: true, hash: true
+            keywords: " abstract add alias and as ascending async await base break case catch checked class const continue default delegate descending do else enum equals event explicit extern file finally fixed for foreach from get global goto group if implicit in init interface internal into is join let lock nameof namespace new not notnull on operator or orderby out override params partial private protected public readonly record ref remove required return scoped sealed select set sizeof stackalloc static struct switch this throw try typeof unchecked unmanaged unsafe using value var virtual volatile when where while with yield "
+            types: " bool byte char decimal delegate double dynamic float int long nint nuint object sbyte short string uint ulong ushort void "
+            values: " default true false null "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }, Long { open: "$@\"", close: "\"" }, Long { open: "@$\"", close: "\"" }, Long { open: "@\"", close: "\"" }]
+            makes: " class interface struct enum record namespace "
+        }
+        3 => Lang {
+            names: " php php3 php4 php5 php7 php8 phtml ", across: true, sigils: "$", here: "<<<", caseless: true, line_too: "#"
+            keywords: " abstract and array as break callable case catch class clone const continue declare default die do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum eval exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or parent print private protected public readonly require require_once return self static switch throw trait try unset use var while xor yield "
+            types: " bool boolean float int integer iterable mixed never object string void "
+            longs: starred(), makes: " class interface enum trait function namespace extends implements "
+        }
+        4 => Lang {
+            names: " cpp cc cxx c++ hpp hxx hh h++ ino glsl hlsl ", typed: true, hash: true
+            keywords: " alignas alignof and and_eq asm atomic_cancel atomic_commit bitand bitor break case catch class co_await co_return co_yield compl concept const_cast consteval constinit continue decltype default delete do dynamic_cast else enum explicit export extern final for friend goto if import inline module mutable namespace new noexcept not not_eq operator or or_eq override private protected public register reinterpret_cast requires return sizeof static_assert static_cast struct switch synchronized template this thread_local throw try typedef typeid typename union using virtual volatile while xor xor_eq in out inout uniform varying attribute layout precision discard "
+            types: " auto bool char char8_t char16_t char32_t const constexpr double float int long short signed static unsigned void wchar_t vec2 vec3 vec4 mat2 mat3 mat4 float2 float3 float4 sampler2D "
+            values: " true false nullptr NULL "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "R\"(", close: ")\"" }]
+            makes: " class struct enum union concept "
+        }
+        5 => Lang {
+            names: " rb ruby gemspec rake podspec ru ", across: true, sigils: "$@:", here: "<<", line: "#", regex: true, letters: "?!"
+            keywords: " alias and begin BEGIN break case class def defined? do else elsif end END ensure for if in include extend prepend module next not or private protected public raise redo require require_relative rescue retry return super then undef unless until when while yield attr_reader attr_writer attr_accessor lambda proc "
+            values: " true false nil self __FILE__ __LINE__ __dir__ ", quotes: "\"'`"
+            longs: [Long { open: "=begin", close: "=end", comment: true, at_start: true }], makes: " class module def "
+        }
+        6 => Lang {
+            names: " lua "
+            keywords: " and break do else elseif end for function goto if in local not or repeat return then until while "
+            values: " true false nil ", line: "--", makes: " function "
+            longs: [Long { open: "--[[", close: "]]", comment: true }, Long { open: "--[=[", close: "]=]", comment: true }, Long { open: "[[", close: "]]" }, Long { open: "[=[", close: "]=]" }]
+        }
+        7 => Lang {
+            names: " r rmd ", across: true, line: "#", letters: ".", quotes: "\"'`", makes: " "
+            keywords: " break else for function if in library next repeat require return while "
+            values: " TRUE FALSE NULL NA NA_integer_ NA_real_ NA_character_ Inf NaN T F "
+        }
+        8 => Lang {
+            names: " pl pm perl t ", across: true, sigils: "$@%", here: "<<", line: "#", regex: true
+            keywords: " and cmp continue do else elsif eq for foreach ge given goto gt if last le local lt my ne next no not or our package print printf push qw redo ref require return say shift sort state sub unless until use when while x xor die warn open close keys values each defined exists delete join split map grep "
+            values: " undef __FILE__ __LINE__ __PACKAGE__ ", makes: " sub package ", quotes: "\"'`"
+            longs: [Long { open: "=", close: "=cut", comment: true, at_start: true }]
+        }
+        9 => Lang {
+            names: " ps1 psm1 psd1 powershell pwsh ", across: true, sigils: "$", line: "#", caseless: true, escape: '`', letters: "-"
+            keywords: " begin break catch class continue data define do dynamicparam else elseif end enum exit filter finally for foreach from function hidden if in param process return static switch throw trap try until using while workflow -eq -ne -gt -ge -lt -le -like -notlike -match -notmatch -contains -notcontains -in -notin -replace -split -join -and -or -not -xor -is -isnot -as -f -band -bor -ceq -cne "
+            longs: [Long { open: "<#", close: "#>", comment: true }, Long { open: "@\"", close: "\"@" }, Long { open: "@'", close: "'@" }], makes: " function filter class enum "
+        }
+        10 => Lang {
+            names: " graphql gql graphqls ", line: "#", sigils: "$", notes: true, quotes: "\"", values: " true false null "
+            keywords: " query mutation subscription type input schema directive interface union scalar fragment enum on implements extend repeatable "
+            longs: [Long { open: "\"\"\"", close: "\"\"\"" }], makes: " "
+        }
+        11 => Lang {
+            names: " vb vbs bas vba vbnet ", line: "'", quotes: "\"", caseless: true, escape: 0
+            keywords: " addhandler addressof alias and andalso as async await byref byval call case catch class const continue declare default delegate dim directcast do each else elseif end enum erase error event exit explicit finally for friend function get gettype global goto handles if implements imports in inherits interface is isnot let lib like loop me mod module mustinherit mustoverride mybase myclass namespace new next not notinheritable notoverridable of on operator option optional or orelse overloads overridable overrides paramarray partial preserve private property protected public raiseevent readonly redim rem removehandler resume return select set shadows shared static step stop strict structure sub synclock then throw to trycast try until using wend when while with withevents writeonly xor yield "
+            types: " boolean byte char date decimal double integer long object sbyte short single string uinteger ulong ushort variant ", values: " true false nothing "
+            makes: " "
+        }
+        12 => Lang {
+            names: " dockerfile docker containerfile ", line: "#", sigils: "$", across: true, caseless: true, makes: " ", values: " ", quotes: "\"'"
+            keywords: " "
+        }
+        13 => Lang {
+            names: " groovy gradle ", notes: true, typed: true
+            keywords: " abstract as assert break case catch class const continue def default do else enum extends final finally for goto if implements import in instanceof interface native new package private protected public return static super switch synchronized this throw throws trait transient try var volatile while "
+            types: " boolean byte char double float int long short void "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }, Long { open: "'''", close: "'''" }], makes: " class interface enum trait def "
+        }
+        14 => Lang {
+            names: " proto protobuf ", longs: starred(), makes: " message enum service rpc extend "
+            keywords: " enum extend extensions import max message map oneof option optional package public repeated required reserved returns rpc service stream syntax to weak "
+            types: " bool bytes double fixed32 fixed64 float int32 int64 sfixed32 sfixed64 sint32 sint64 string uint32 uint64 "
+        }
+        15 => Lang {
+            names: " cmake ", line: "#", caseless: true, quotes: "\"", sigils: "$", makes: " ", across: true
+            keywords: " add_custom_command add_custom_target add_definitions add_compile_options add_dependencies add_executable add_library add_subdirectory add_test break cmake_minimum_required configure_file continue else elseif enable_language enable_testing endforeach endfunction endif endmacro endwhile execute_process export file find_file find_library find_package find_path find_program foreach function get_filename_component if include include_directories install link_directories link_libraries list macro mark_as_advanced math message option project return set set_property set_target_properties source_group string target_compile_definitions target_compile_features target_compile_options target_include_directories target_link_libraries target_sources unset while "
+            values: " true false on off yes no "
+        }
+        16 => Lang {
+            names: " hs haskell ", line: "--", letters: "'", quotes: "\"'", makes: " "
+            keywords: " as case class data default deriving do else family forall foreign hiding if import in infix infixl infixr instance let module newtype of qualified then type where "
+            values: " True False ", longs: [Long { open: "{-", close: "-}", comment: true }]
+        }
+        17 => Lang {
+            names: " jl julia ", line: "#", quotes: "\"", notes: true, letters: "!"
+            keywords: " abstract baremodule begin break catch const continue do else elseif end export finally for function global if import in isa let local macro module mutable primitive quote return struct try type using where while "
+            values: " true false nothing missing Inf NaN pi ", makes: " function macro struct module "
+            longs: [Long { open: "#=", close: "=#", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }]
+        }
+        18 => Lang {
+            names: " f f90 f95 f03 f08 fortran ", line: "!", caseless: true, escape: 0
+            keywords: " allocatable allocate associate block call case class close contains continue cycle data deallocate do elemental else elseif elsewhere end enddo endif exit extends forall format function go goto if implicit import in inout include inquire intent interface intrinsic kind len module namelist none nullify only open operator optional out parameter pointer print private procedure program public pure read recursive result return rewind save select sequence stop subroutine target then to type use value where while write "
+            types: " character complex double integer logical precision real ", values: " .true. .false. ", makes: " program module subroutine function "
+        }
+        19 => Lang {
+            names: " dart ", longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }, Long { open: "'''", close: "'''" }], notes: true, typed: true
+            keywords: " abstract as assert async await base break case catch class const continue covariant default deferred do else enum export extends extension external factory final finally for get hide if implements import in interface is late library mixin new on operator part required rethrow return sealed set show static super switch sync this throw try typedef var when while with yield "
+            types: " bool double dynamic int num void ", makes: " class enum mixin extension "
+        }
+        20 => Lang {
+            names: " kt kts kotlin "
+            types: " Any Array Boolean Byte Char CharSequence Double Float Int IntArray Iterable List Long Map MutableList MutableMap MutableSet Nothing Number Pair Sequence Set Short String UInt ULong Unit "
+            notes: true, fills: "$", makes: " class interface object fun typealias "
+            keywords: " abstract actual annotation as break by catch class companion const constructor continue crossinline data delegate do dynamic else enum expect external field final finally for fun get if import in infix init inline inner interface internal is it lateinit noinline object open operator out override package private protected public receiver reified return sealed set super suspend tailrec this throw try typealias typeof val var vararg when where while yield "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }]
+        }
+        21 => Lang {
+            names: " swift ", sigils: "#"
+            types: " Any AnyObject Array Bool Character Data Date Dictionary Double Error Float Int Int8 Int16 Int32 Int64 Never Optional Range Result Set String UInt UInt8 UInt16 UInt32 UInt64 URL UUID Void "
+            notes: true, fills: "\\(", makes: " class struct enum protocol extension actor func typealias associatedtype precedencegroup ", quotes: "\""
+            keywords: " actor any as associatedtype async await borrowing break case catch class consuming continue convenience default defer deinit didSet distributed do dynamic each else enum extension fallthrough fileprivate final for func get guard if import in indirect infix init inout internal is isolated lazy let macro mutating nonisolated nonmutating open operator optional override package postfix precedencegroup prefix private protocol public repeat required rethrows return self Self set some static struct subscript super switch throw throws try typealias unowned var weak where while willSet _ "
+            values: " true false nil "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "#\"\"\"", close: "\"\"\"#" }, Long { open: "\"\"\"", close: "\"\"\"" }, Long { open: "#\"", close: "\"#" }]
+        }
+        _ => Lang {
+            names: " scala sc sbt ", longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }], notes: true
+            keywords: " abstract case catch class def do else enum export extends final finally for forSome given if implicit import inline lazy match new object opaque open override package private protected return sealed super then this throw trait try type using val var while with yield "
+            makes: " class object trait enum def type "
+        }
+    }
+}
+
+/// Where the code is at the start of a line.
+@derive(Copy, Eq)
+pub struct WordState {
+    lang: u8 = 0
+    /// 0 is nothing, then one of the language's `longs`, or a quote's own letter.
+    inside: u8 = 0
+    /// The word that ends the text it's in, as a number.
+    ends_at: u64 = 0
+    /// A line of a Dockerfile goes on in this one.
+    goes_on: bool = false
+}
+
+priv fn mark(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) { if end > start { out.push(syntax.Span { start, end, tone }) } }
+
+priv fn letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80 }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn holds(set: str, c: u8) -> bool { std.bytes.find_byte_opt(set, c) is .Some(_) }
+
+priv fn has_at(s: str, i: u64, what: str) -> bool {
+    if what.len() == 0 || i + what.len() > s.len() { return false }
+    for k in 0..what.len() { if s.byte(i + k) != what.byte(k) { return false } }
+    true
+}
+
+/// Where `what` is at or after `i`, before `end`.
+priv fn seek(s: str, i: u64, end: u64, what: str) -> Option<u64> {
+    let k = i
+    while k + what.len() <= end {
+        k = std.bytes.find_byte(s, k, end, what.byte(0))
+        if k + what.len() <= end && has_at(s, k, what) { return .Some(k) }
+        k += 1
+    }
+    .None
+}
+
+/// Where the quote opened before `i` closes, past it. `.None` if it doesn't before `end`.
+priv fn quote_end(s: str, i: u64, end: u64, quote: u8, escape: u8) -> Option<u64> {
+    let k = i
+    while k < end {
+        let c = s.byte(k)
+        if c == escape && escape != 0 { k += 2; continue }
+        if c == quote { return .Some(k + 1) }
+        k += 1
+    }
+    .None
+}
+
+priv fn number_end(s: str, i: u64, end: u64) -> u64 {
+    let k = i
+    let hex = has_at(s, i, "0x") || has_at(s, i, "0X")
+    while k < end {
+        let c = s.byte(k)
+        let sign = (c == '+' || c == '-') && !hex && k > i && (s.byte(k - 1) | 32) == 'e'
+        if letter(c) && c < 0x80 || digit(c) || sign || c == '.' && k + 1 < end && digit(s.byte(k + 1)) { k += 1 } else { break }
+    }
+    k
+}
+
+priv fn word_end(s: str, i: u64, end: u64, more: str) -> u64 {
+    let k = i
+    while k < end && (letter(s.byte(k)) || digit(s.byte(k)) || k > i && holds(more, s.byte(k))) { k += 1 }
+    k
+}
+
+priv fn hash_of(s: str) -> u64 {
+    let h: u64 = 1469598103934665603
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()) % 0xffff_ffff * 1099511 + 7 }
+    h
+}
+
+/// `<<END`, `<<~'END'` or `<<<EOT` at `i`: the word, and where it ends.
+priv fn here_word(s: str, i: u64, end: u64, before: str) -> Option<(u64, u64, u64)> {
+    let k = i + before.len()
+    while k < end && holds(if before == "<<<" { " \t" } else { "~-" }, s.byte(k)) { k += 1 }
+    let quoted = k < end && holds("\"'", s.byte(k))
+    if quoted { k += 1 }
+    // `a <<b` is a shift, or adds to a list.
+    if k >= end || !letter(s.byte(k)) || !quoted && before == "<<" && s.byte(k) > 'Z' { return .None }
+    let to = word_end(s, k, end, "")
+    .Some((hash_of(s[k..to]), k, if quoted && to < end { to + 1 } else { to }))
+}
+
+/// Perl's `qw(a b)`, `m{x}` and `s/a/b/`, from the sign after the letters. `.None` if it isn't one.
+priv fn perl_quote(s: str, from: u64, end: u64, parts: u64) -> Option<u64> {
+    if from >= end || holds(" \t,;)=", s.byte(from)) { return .None }
+    let k = from
+    // Unclosed ones would each be looked through to the end.
+    let end = std.num.min(end, from + 2000)
+    for part in 0..parts {
+        let open = s.byte(k)
+        let close: u8 = match open { '(' => ')', '[' => ']', '{' => '}', '<' => '>', _ => open }
+        let deep: u64 = 1
+        k += 1
+        while k < end && deep > 0 {
+            let c = s.byte(k)
+            if c == '\\' { k += 2; continue }
+            if c == close { deep -= 1 } else if c == open { deep += 1 }
+            k += 1
+        }
+        if deep > 0 || k > end { return .None }
+        if part + 1 < parts { if open == close { k -= 1 } else if k >= end || s.byte(k) != open { return .None } }
+    }
+    while k < end && letter(s.byte(k)) { k += 1 }
+    .Some(k)
+}
+
+/// Colours a text from `from` on, but for the values in it. Where it closes, and whether it does.
+priv fn filled(s: str, from: u64, end: u64, close: str, lang: Lang, mut out: Vec<syntax.Span>) -> (u64, bool) {
+    let start = from
+    let i = from
+    while i < end {
+        if has_at(s, i, close) { mark(mut out, start, i + close.len(), .StringLit); return (i + close.len(), true) }
+        let braced = has_at(s, i, if lang.fills == "$" { "$${" } else { lang.fills })
+        if braced {
+            mark(mut out, start, i, .StringLit)
+            i += 2
+            let deep: u64 = 1
+            while i < end && deep > 0 { if holds("({", s.byte(i)) { deep += 1 } else if holds(")}", s.byte(i)) { deep -= 1 }; i += 1 }
+            start = i
+            continue
+        }
+        if s.byte(i) == '\\' && close.len() == 1 { i += 2; continue }
+        if lang.fills == "$" && s.byte(i) == '$' && i + 1 < end && letter(s.byte(i + 1)) {
+            let to = word_end(s, i + 1, end, "")
+            mark(mut out, start, i, .StringLit)
+            mark(mut out, i, to, .Property)
+            i = to
+            start = to
+            continue
+        }
+        i += 1
+    }
+    mark(mut out, start, end, .StringLit)
+    (end, false)
+}
+
+/// Colours `s` from `i` on. In PHP it stops after `?>`, and says where.
+priv fn words_line(mut w: WordState, lang: Lang, s: str, from: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let n = s.len()
+    let i = from
+    let php = has_at(lang.names, 1, "php")
+    if w.ends_at != 0 {
+        let k = i
+        while k < n && (s.byte(k) == ' ' || s.byte(k) == '\t') { k += 1 }
+        let to = word_end(s, k, n, "")
+        mark(mut out, i, if to > k && hash_of(s[k..to]) == w.ends_at { to } else { n }, .StringLit)
+        if to == k || hash_of(s[k..to]) != w.ends_at { return n }
+        w.ends_at = 0
+        i = to
+    }
+    let docker = has_at(lang.names, 1, "dockerfile")
+    let first = i
+    while first < n && (s.byte(first) == ' ' || s.byte(first) == '\t') { first += 1 }
+    if lang.hash && w.inside == 0 && first < n && s.byte(first) == '#' {
+        let to = first + 1
+        while to < n && s.byte(to) == ' ' { to += 1 }
+        let word = word_end(s, to, n, "")
+        mark(mut out, first, to, .Property)
+        mark(mut out, to, word, .Keyword)
+        let note = seek(s, word, n, "//") ?? n
+        let text = std.bytes.find_byte(s, word, note, '"')
+        let angle = std.bytes.find_byte(s, word, note, '<')
+        let start = std.num.min(std.num.min(text, angle), note)
+        mark(mut out, word, start, .Property)
+        mark(mut out, start, note, if has_at(s, to, "include") || start == text { .StringLit } else { .Property })
+        mark(mut out, note, n, .Comment)
+        return n
+    }
+    // What the last word was: a type or a name, so the next can be a name of its own.
+    let named = false
+    let making = false
+    let method = false
+    // A sign or a word after which a `/` starts a pattern.
+    let open = true
+    let here: u64 = 0
+    while i < n {
+        if w.inside > 0 {
+            let long = w.inside.to_u64() <= lang.longs.len()
+            if long && lang.fills != "" {
+                let l = lang.longs[w.inside.to_u64() - 1]
+                if !l.comment {
+                    let (k, shut) = filled(s, i, n, l.close, lang, mut out)
+                    if !shut { return n }
+                    w.inside = 0
+                    i = k
+                    named = false
+                    open = false
+                    continue
+                }
+            }
+            let end: Option<u64> = .None
+            let comment = false
+            if long {
+                let l = lang.longs[w.inside.to_u64() - 1]
+                comment = l.comment
+                let at = seek(s, i, n, l.close)
+                // Inside @"..." a quote is written twice.
+                while l.close == "\"" && at is .Some(k) { if has_at(s, k, "\"\"") { at = seek(s, k + 2, n, l.close) } else { break } }
+                if at is .Some(k) { if !l.at_start || k == 0 { end = .Some(if l.at_start { n } else { k + l.close.len() }) } }
+            } else { end = quote_end(s, i, n, w.inside, lang.escape) }
+            mark(mut out, i, end ?? n, if comment { .Comment } else { .StringLit })
+            if end is .Some(k) { w.inside = 0; i = k; named = false; open = false; continue }
+            return n
+        }
+        let c = s.byte(i)
+        if c == ' ' || c == '\t' { i += 1; continue }
+        if php && has_at(s, i, "?>") { mark(mut out, i, i + 2, .Property); return i + 2 }
+        if php && has_at(s, i, "<?") {
+            let to = word_end(s, i + 2, n, "")
+            if has_at(s, to, "=") { to += 1 }
+            mark(mut out, i, to, .Property)
+            i = to
+            continue
+        }
+        let started = false
+        for k in 0..lang.longs.len() {
+            let l = lang.longs[k]
+            if has_at(s, i, l.open) && (!l.at_start || i == 0 && n > 1 && letter(s.byte(1))) {
+                w.inside = (k + 1).to_u8()
+                let to = std.num.min(i + l.open.len(), n)
+                mark(mut out, i, to, if l.comment { .Comment } else { .StringLit })
+                i = to
+                started = true
+                break
+            }
+        }
+        if started { if i >= n && lang.longs[w.inside.to_u64() - 1].at_start { return n }; continue }
+        if has_at(s, i, lang.line) || has_at(s, i, lang.line_too) && !has_at(s, i, "#[") {
+            // In a Dockerfile only a whole line is a comment.
+            if !docker || i == first { mark(mut out, i, n, .Comment); break }
+        }
+        if holds(lang.quotes, c) {
+            if lang.fills != "" {
+                mark(mut out, i, i + 1, .StringLit)
+                i = filled(s, i + 1, n, s[i..i + 1], lang, mut out).0
+                named = false
+                open = false
+                continue
+            }
+            let end = quote_end(s, i + 1, n, c, lang.escape)
+            let to = std.num.min(end ?? n, n)
+            mark(mut out, i, to, .StringLit)
+            if end is .None && lang.across && !docker { w.inside = c }
+            i = to
+            named = false
+            open = false
+            continue
+        }
+        if lang.here != "" && has_at(s, i, lang.here) {
+            if here_word(s, i, n, lang.here) is .Some((hash, _, to)) {
+                here = hash
+                mark(mut out, i, to, .StringLit)
+                i = to
+                continue
+            }
+        }
+        if lang.regex && c == '/' && open {
+            if quote_end(s, i + 1, n, '/', '\\') is .Some(k) {
+                let to = std.num.min(k, n)
+                while to < n && letter(s.byte(to)) { to += 1 }
+                mark(mut out, i, to, .StringLit)
+                i = to
+                open = false
+                continue
+            }
+        }
+        if holds(lang.sigils, c) && i + 1 < n {
+            let k = i + 1
+            while k < n && holds("$@#", s.byte(k)) && c != ':' { k += 1 }
+            let braced = k < n && holds("({", s.byte(k)) && c == '$' && !php
+            let to = if braced { std.num.min(std.bytes.find_byte(s, k, n, if s.byte(k) == '{' { '}' } else { ')' }) + 1, n) } else { word_end(s, k, n, if has_at(lang.names, 1, "ps1") { ":" } else { "" }) }
+            // `a ? b :c` and `A::B` aren't symbols, nor is `a % b` a variable.
+            let glued = i > 0 && (letter(s.byte(i - 1)) || digit(s.byte(i - 1)) || holds(":)]", s.byte(i - 1)))
+            if to > k && !(glued && c != '$') && !(braced && s.byte(k) == '(' && !has_at(lang.names, 1, "dockerfile")) {
+                mark(mut out, i, to, if c == '#' { .Keyword } else { .Property })
+                i = to
+                named = false
+                open = false
+                continue
+            }
+        }
+        if lang.notes && c == '@' && i + 1 < n && letter(s.byte(i + 1)) && !has_at(s, i, "@interface") {
+            let to = word_end(s, i + 1, n, "")
+            mark(mut out, i, to, .Property)
+            i = to
+            continue
+        }
+        if digit(c) {
+            let to = std.num.max(number_end(s, i, n), i + 1)
+            mark(mut out, i, to, .Number)
+            i = to
+            named = false
+            open = false
+            continue
+        }
+        let dashed = c == '-' && holds(lang.letters, '-') && i + 1 < n && letter(s.byte(i + 1)) && (i == 0 || s.byte(i - 1) == ' ')
+        let dotted = c == '.' && lang.values.contains(".true.") && i + 1 < n && letter(s.byte(i + 1))
+        if letter(c) || dashed || dotted {
+            let to = word_end(s, if dashed || dotted { i + 1 } else { i }, n, lang.letters)
+            if dotted && to < n && s.byte(to) == '.' { to += 1 }
+            if holds(lang.letters, '!') && has_at(s, to - 1, "!=") { to -= 1 }
+            let parts: u64 = if !has_at(lang.names, 1, "pl ") || i > 0 && holds("{>", s.byte(i - 1)) { 0 } else { match s[i..to] { "q" | "qq" | "qw" | "qr" | "m" => 1, "s" | "tr" | "y" => 2, _ => 0 } }
+            if parts > 0 {
+                if perl_quote(s, to, n, parts) is .Some(k) { mark(mut out, i, k, .StringLit); i = k; open = false; continue }
+            }
+            let word = if lang.caseless { " ${std.text.ascii_lower_str(s[i..to].clone())} " } else { " ${s[i..to]} " }
+            let field = i > 0 && s.byte(i - 1) == '.' && !has_at(s, if i > 1 { i - 2 } else { 0 }, "..")
+            let after = to
+            while after < n && s.byte(after) == ' ' { after += 1 }
+            let called = after < n && s.byte(after) == '('
+            if docker && i == first && !w.goes_on || docker && word == " as " { mark(mut out, i, to, .Keyword) }
+            else if making && !(lang.keywords.contains(word) && !called) {
+                mark(mut out, i, to, .Function)
+                // `def self.name` and `namespace A.B` go on.
+                if !(after < n && s.byte(after) == '.') { making = false }
+                named = false
+            }
+            else if !field && lang.types.contains(word) { mark(mut out, i, to, .Keyword); named = true }
+            else if !field && lang.values.contains(word) { mark(mut out, i, to, .Constant); named = false }
+            else if !field && lang.keywords.contains(word) {
+                mark(mut out, i, to, .Keyword)
+                named = false
+                making = lang.makes.contains(word)
+                method = method || word == " func "
+            }
+            else if called && (named && lang.typed || method) { mark(mut out, i, to, .Function); named = false; method = false }
+            else { named = true }
+            open = lang.keywords.contains(word)
+            i = to
+            continue
+        }
+        if c == '(' && making { making = false }
+        // `List<int> name(`, `int *name(` and `int[] name(` still have a type before the name.
+        let glued = i > 0 && s.byte(i - 1) != ' '
+        let kept = holds(">]?", c) && glued || holds("*&", c) && named && (glued || i + 1 < n && s.byte(i + 1) != ' ')
+        named = kept
+        open = !holds(")]}", c)
+        i += 1
+    }
+    w.goes_on = docker && (s.trim_end().ends_with("\\") || w.goes_on && first < n && s.byte(first) == '#')
+    if here != 0 { w.ends_at = here }
+    n
+}

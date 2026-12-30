@@ -1,0 +1,30 @@
+#!/bin/sh
+# Clang for Windows targets. windows-sdk.sh fills the folders it reads.
+set -eu
+l="$HOME/.local/llvm21/bin"
+export PATH="$l:$PATH"
+w="$HOME/.local/blood-win"
+x="$HOME/.cache/cargo-xwin/xwin"
+i="$w/include"
+export INCLUDE="$i/crt;$i/ucrt;$i/um;$i/shared;$i/winrt"
+export LIB="$w/lib/static-crt;$x/crt/lib/x86_64;$x/sdk/lib/um/x86_64;$x/sdk/lib/ucrt/x86_64"
+# Blood's toolkit draws Arabic and Hebrew from left to right on Windows (anomalyco/blood#2076), and
+# gives shortcuts such as Ctrl+, the letters of other scripts. It also takes input in a whole frame
+# early, and clears memory that a picture then fills. Its files are patched on the way
+# through, and the build stops once a patch no longer fits.
+# Blood only takes files from inside the package, so the patched one stands in at the same path.
+for a in "$@"; do
+    case "$a" in
+        */win/text_win.c) p=right-to-left.patch ;;
+        */win/shell_win.c) grep -q win_vk_base_scalar "$a" || continue; p='shortcuts.patch newest.patch' ;;
+        */win/d3d12_win.c) p=pictures.patch ;;
+        *) continue ;;
+    esac
+    f="$(basename "$a")"
+    t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
+    cp "$a" "$t/$f"; chmod u+w "$t/$f"
+    for q in $p; do patch -s -F0 "$t/$f" "$w/$q"; done
+    printf '{"version":0,"use-external-names":false,"roots":[{"type":"file","name":"%s","external-contents":"%s"}]}' "$a" "$t/$f" > "$t/swap.yaml"
+    set -- -ivfsoverlay "$t/swap.yaml" "$@"; break
+done
+"$l/clang" -resource-dir "$w/lib/clang/21" "$@"

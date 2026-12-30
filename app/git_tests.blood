@@ -1,0 +1,192 @@
+namespace paperview
+
+priv const ZERO: str = "0000000000000000000000000000000000000000"
+priv const ID: str = "1111111111111111111111111111111111111111"
+
+test "what Git says is read, letter by letter" {
+    let lines: Vec<str> = [
+        "1 .M N... 100644 100644 100644 $ID $ID src/a b.txt"
+        "1 A. N... 000000 100644 100644 $ZERO $ID new.txt"
+        "1 .D N... 100644 100644 000000 $ID $ID gone.txt"
+        "2 R. N... 100644 100644 100644 $ID $ID R100 to.txt", "from.txt"
+        "u UU N... 100644 100644 100644 100644 $ID $ID $ID clash.txt"
+        "1 .M S.M. 160000 160000 160000 $ID $ID sub"
+        "1 AD N... 000000 100644 000000 $ZERO $ID never.txt"
+        "1 D. N... 100644 000000 000000 $ID $ZERO out.txt"
+        "? out.txt", "? notes/x.md", ""
+    ]
+    let r = read_status("/r", std.text.join(lines, "\0"))
+    let seen = ""
+    for f in r.files { seen.push("${f.letter} ${f.path[3..]}|") }
+    assert seen == "! clash.txt|D gone.txt|A new.txt|U notes/x.md|M out.txt|M src/a b.txt|R to.txt|"
+    assert r.files[1].before == ID && r.files[2].before == ""
+    assert read_status("\\\\wsl.localhost\\U\\r", "? a/b.txt\0").files[0].path == "\\\\wsl.localhost\\U\\r\\a\\b.txt"
+}
+
+test "a repository's own filters are turned off, and the user's are left on" {
+    let list = "global\0filter.lfs.clean\0local\0filter.evil.clean\0local\0core.bare\0worktree\0filter.a.b.process\0"
+    assert own_filters(list) == .Some(["filter.evil.clean=", "filter.evil.smudge=", "filter.evil.process=", "filter.evil.required=false", "filter.a.b.clean=", "filter.a.b.smudge=", "filter.a.b.process=", "filter.a.b.required=false"])
+    assert own_filters("local\0filter.x=y.clean\0").is_none() && own_filters("") == .Some([])
+}
+
+test "repositories are found around and below a folder" {
+    provide { std.sys.MemFs } {
+        for d in ["/w/a/.git", "/w/b/c/.git", "/w/a/src/deep", "/w/node_modules/x/.git"] { std.sys.Fs.make_dir_all(d)? }
+        assert repo_of("/w/a/src/deep") == .Some("/w/a") && repo_of("/w/b").is_none()
+        assert repos_below("/w", Rules {}) == ["/w/a", "/w/b/c"]
+    }
+}
+
+priv const OLD: str = "2222222222222222222222222222222222222222"
+
+priv fn in_repo() -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/r/src/a.txt" }
+    s.tree.root = "/r"
+    for (p, dir) in [("/r/src", true), ("/r/z.txt", false)] { s.tree.rows.push(Row { path: p.clone(), name: base_name(p), depth: 0, is_dir: dir }) }
+    let _ = learn(mut s, [Repo { root: "/r", files: [Changed { path: "/r/new.txt", kind: .New, letter: "U" }, Changed { path: "/r/src/a.txt", kind: .Edited, letter: "M", before: OLD }, Changed { path: "/r/src/deep/gone.txt", kind: .Deleted, letter: "D", before: OLD }] }], "/r")
+    s
+}
+
+test "changed files and their folders are marked, and the open one can be shown beside what it was" {
+    let s = in_repo()
+    let .Some(f) = changed_file(s, "/r/src/a.txt") else { assert false; return }
+    assert f.letter == "M" && changed_file(s, "/r/z.txt").is_none()
+    for d in ["/r", "/r/src", "/r/src/deep"] { assert s.git.folders.contains(d) }
+    assert !wants_diff(s, s.path) && has_before(s, s.path) && !has_before(s, "/r/new.txt")
+    send(mut s, .FlipDiff)
+    assert s.todo == [Todo.Reload] && wants_diff(s, s.path)
+    // Told the same again, nothing is drawn again. When it's committed, the open file shows by itself.
+    let rev = s.git.rev
+    assert !learn(mut s, s.git.repos.clone(), "/r") && s.git.rev == rev
+    s.diff = diff_for(s, s.path)
+    assert learn(mut s, [Repo { root: "/r" }], "/r")
+}
+
+test "only the changed files can be listed, the deleted ones too, and the list comes back as it was" {
+    provide { std.sys.MemFs } {
+        let s = in_repo()
+        show_only(mut s, "/r")
+        let names = ""
+        for r in s.tree.rows { names.push("${r.depth}${r.name} ") }
+        assert names == "0src 1deep 2gone.txt 1a.txt 0new.txt "
+        assert s.todo == [Todo.Reload] && wants_diff(s, s.path) && whole_list(s).rows.len() == 2
+        // What's folded stays so when Git is asked again.
+        toggle(mut s.tree, 1)?
+        renew_only(mut s)
+        assert s.tree.rows.len() == 4 && !s.tree.rows[1].open
+        s.todo.clear()
+        s.path = "/r/src/deep/gone.txt"
+        show_only(mut s, "")
+        assert s.git.only == "" && s.tree.rows.len() == 2 && s.todo == [Todo.CloseFile]
+    }
+}
+
+test "a file opens beside what it was, folds open, and one that's gone still shows" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None } {
+        let s = in_repo()
+        std.sys.Fs.make_dir_all("/r/src")?
+        let now = ""
+        let was = ""
+        for i in 0..60u64 { now.push(if i == 30 { "changed\n" } else { "line $i\n" }); was.push("line $i\n") }
+        std.sys.write_text(s.path, now)?
+        s.git.flip = s.path.clone()
+        let stand = stand_in(s, s.path)
+        // Git isn't there to be asked in a test.
+        if std.mem.take(mut stand.diff) is .Some(d) { d.before = .Some(std.slice.to_vec(std.bytes.of_str(was))); stand.diff = .Some(move d) }
+        let o = open_file(move stand, Desk {}, s.path, "")
+        assert o.s.diff.is_some() && o.s.doc.pages[0].links.len() == 2
+        let desk = Desk {}
+        o.give(mut s, mut desk)
+        send(mut s, .Point { x: 500.0, y: 50.0, clicks: 1 })
+        send(mut s, .PointUp)
+        let .Some(d) = s.diff else { assert false; return }
+        assert d.unfolded == [0] && s.todo.contains(Todo.Reload)
+        // Without the older version it opens as any file does.
+        let plain = open_file(State { path: s.path.clone(), diff: .Some(Diff { root: "/r", id: OLD, kind: .Edited, exe: "" }) }, Desk {}, s.path, "")
+        assert plain.s.diff.is_none() && plain.s.doc.pages.len() > 0
+    }
+}
+
+/// Reads settings the way Git lists them, from lines that are written "key = value".
+priv layer PlainSettings: winshell.Programs needs { std.sys.Fs } {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> winshell.Ran fails { winshell.Error } {
+        let text: Option<str> = try std.sys.Fs.read_text(args[3])
+        let out = std.bytes.Bytes.new()
+        for line in (text ?? "").split("\n") { if line.contains(" = ") { out.push_str(line.replace(" = ", "\n")); out.push_byte(0) } }
+        winshell.Ran { status: 0, out: out.into_vec() }
+    }
+}
+
+priv fn now_leads() -> Leads needs { std.sys.Fs, winshell.Programs } { let got: Option<Leads> = try leads_away("git", "/w", "/me"); got ?? .Unsure }
+
+test "a repository that leads to another computer is found out, wherever it says so" {
+    provide { std.sys.MemFs, PlainSettings } {
+        for d in ["/w/.git/objects/info", "/w/sub/in/.git", "/me"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/w/.git/config", "core.bare = false\nremote.office.url = //files/share/repo.git\nbranch.x = //files/share/y")?
+        assert now_leads() == .Here
+        std.sys.write_text("/me/more", "core.attributesfile = //bad/share/x")?
+        for (file, text) in [
+            ("/w/.git/config", "core.excludesfile = //bad/share/x"), ("/w/.git/config", "core.excludesfile = \\\\bad\\share\\x"),
+            ("/w/.git/config", "core.excludesfile = :(optional)//bad/share/x"), ("/w/.git/config", "include.path = ../../me/more"),
+            ("/w/.git/config", "includeif.gitdir:/w.path = ~/more"), ("/w/.git/config.worktree", "core.excludesfile = //bad/share/x"),
+            ("/w/.git/objects/info/alternates", "/w/sub\n//bad/share/objects\n"), ("/w/.git/commondir", "//bad/share/.git\n"),
+            ("/w/sub/in/.git/commondir", "//bad/share/.git"), ("/w/sub/.git", "gitdir: //bad/share/x\n"),
+        ] {
+            let was: Option<str> = try std.sys.Fs.read_text(file)
+            std.sys.write_text(file, text)?
+            assert now_leads() == .Away
+            if was is .Some(t) { std.sys.write_text(file, t)? } else { std.sys.Fs.remove(file)? }
+            assert now_leads() == .Here
+        }
+        std.sys.Fs.make_dir_all("/w2")?
+        std.sys.write_text("/w2/.git", "gitdir: \\\\bad\\share\\.git\n")?
+        assert leads_away("git", "/w2", "/me")? == .Away
+    }
+}
+
+test "paths are followed from where they're written" {
+    for (dir, to, want) in [
+        ("C:\\w\\.git", "../../me/more", "C:\\me\\more"), ("C:\\w", "..\\..\\..\\x", "C:\\x"), ("C:\\w", "/x/y", "C:\\x\\y"), ("C:\\w", "D:/x/./y", "D:\\x\\y"),
+        ("\\\\srv\\share\\w", "../../../x", "\\\\srv\\share\\x"), ("/w/.git", "../../me", "/me"), ("/w", "/x", "/x"),
+    ] { assert led(dir, to) == want }
+    for (path, want) in [("\\\\Srv\\Share\\x", "//srv/share"), ("//srv//share", "//srv/share"), ("/\\srv\\share\\x", "//srv/share"), ("C:\\x", ""), ("//only", ""), ("a//b/c", "")] { assert computer_of(path) == want }
+}
+
+priv fn listing(version: u8, hash: u64, names: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("DIRC")
+    for x in [0u8, 0, 0, version, 0, 0, 0, names.len().to_u8()] { b.push_byte(x) }
+    let last = ""
+    for name in names {
+        for _ in 0..40 + hash + 2 { b.push_byte(0) }
+        if version == 4 {
+            let same: u64 = 0
+            while same < name.len() && same < last.len() && name.byte(same) == last.byte(same) { same += 1 }
+            let less = last.len() - same
+            if less > 127 { b.push_byte((((less >> 7) - 1) | 128).to_u8()) }
+            b.push_byte((less & 127).to_u8())
+            b.push_str(name[same..name.len()]); b.push_byte(0)
+        } else {
+            b.push_str(name)
+            for _ in 0..8 - (42 + hash + name.len()) % 8 { b.push_byte(0) }
+        }
+        last = name.clone()
+    }
+    b.into_vec()
+}
+
+test "the paths in a repository's list of files are read, short ones and cut ones too" {
+    let names = ["a.txt", "a/${"long".repeat(50)}.txt", "b", "//bad/share/x"]
+    for (version, hash) in [(2u8, 20u64), (3u8, 32u64), (4u8, 20u64), (4u8, 32u64)] {
+        let b = listing(version, hash, names)
+        assert paths_in(b.view_of(), hash) == names.to_vec()
+        for n in 0..b.len() { assert paths_in(b.view_of()[0..n], hash).len() <= 4 }
+    }
+}
+
+test "what a merge left, and names Windows can't have, are where they are" {
+    let id = "1111111111111111111111111111111111111111"
+    let r = read_status("\\\\wsl.localhost\\Ubuntu\\d", "u DU N... 100644 000000 100644 100644 $id $id $id still.txt\0u DD N... 100644 000000 000000 000000 $id $id $id gone.txt\0? a/10:30.md\0")
+    assert [f.path.clone() for f in r.files] == ["\\\\wsl.localhost\\Ubuntu\\d\\a\\10\u{f03a}30.md", "\\\\wsl.localhost\\Ubuntu\\d\\gone.txt", "\\\\wsl.localhost\\Ubuntu\\d\\still.txt"]
+    assert r.files[1].kind == .Deleted && r.files[2].kind == .Edited
+}

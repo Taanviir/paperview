@@ -1,0 +1,260 @@
+/// A diagram's code made ready to read: its settings and comments taken out, labels that go over
+/// several lines put on one, and labels made plain.
+namespace textpage
+
+priv struct Source {
+    lines: Vec<str> = []
+    /// The same with what's in front of each, for the kinds that go by it.
+    raws: Vec<str> = []
+    /// The line of the code each of them starts on, from 1.
+    numbers: Vec<u64> = []
+    title: str = ""
+    /// The first branch of a history.
+    trunk: str = "main"
+    /// The one being read.
+    at: u64 = 0
+}
+
+/// What came of a diagram: a page, or the line that isn't understood.
+priv enum Drawing { Drawn { p: page.Page }, Wrong { line: u64 }, Code }
+
+/// The value of `name: x` or `"name": "x"`, wherever it is in some settings.
+priv fn setting(s: str, name: str) -> Option<str> {
+    let .Some((_, rest)) = cut_at(s, name) else { return .None }
+    let b: [u8] = rest
+    let i: u64 = 0
+    while i < b.len() && holds("\"': \t", b[i]) { i += 1 }
+    let from = i
+    while i < b.len() && !holds("\"',}\n\r", b[i]) { i += 1 }
+    if i == from { .None } else { .Some(rest[from..i].trim().clone()) }
+}
+
+priv fn odd_quotes(s: str) -> bool { let odd = false; for i in 0..s.len() { if s.byte(i) == '"' { odd = !odd } }; odd }
+
+/// Joins the lines from `i` on until `done` says it's whole. `.None` when that doesn't come soon.
+priv fn joined(rows: Vec<str>, i: u64, between: str, done: |str| -> bool) -> Option<(str, u64)> {
+    let all = rows[i].trim().clone()
+    for k in i + 1..std.num.min(rows.len(), i + 60) {
+        all.push(between)
+        all.push(rows[k].trim())
+        if done(all) { return .Some((all, k)) }
+    }
+    .None
+}
+
+priv fn prepare(code: str) -> Source {
+    let out = Source {}
+    let rows = code.split("\n")
+    let i: u64 = 0
+    while i < rows.len() && rows[i].trim() == "" { i += 1 }
+    if i < rows.len() && rows[i].trim() == "---" {
+        i += 1
+        while i < rows.len() && rows[i].trim() != "---" {
+            if rows[i].starts_with("title:") { out.title = clean_label(rows[i][6..].clone()) }
+            if setting(rows[i], "mainBranchName") is .Some(x) { out.trunk = x }
+            i += 1
+        }
+        i += 1
+    }
+    let kind = ""
+    while i < rows.len() {
+        let l = rows[i].trim().clone()
+        let raw = rows[i].clone()
+        let number = i + 1
+        i += 1
+        if l.starts_with("%%{") {
+            if !l.contains("}%%") { if joined(rows, i - 1, " ", { x => x.contains("}%%") }) is .Some((all, k)) { l = all; i = k + 1 } }
+            if setting(l, "mainBranchName") is .Some(x) { out.trunk = x }
+            continue
+        }
+        if l == "" || l.starts_with("%%") { continue }
+        if kind == "" { kind = words_of(l.replace(";", " "))[0].clone() }
+        if l.starts_with("accDescr") && l[8..].trim().starts_with("{") {
+            if !l.contains("}") { if joined(rows, i - 1, " ", { x => x.contains("}") }) is .Some((_, k)) { i = k + 1 } }
+            continue
+        }
+        let flow = kind == "graph" || kind.starts_with("flowchart") || kind.starts_with("swimlane")
+        if (flow || kind == "mindmap") && odd_quotes(l) {
+            if joined(rows, i - 1, "\n", { x => !odd_quotes(x) }) is .Some((all, k)) { raw = "${raw[0..raw.len() - raw.trim_start().len()]}$all"; l = all; i = k + 1 }
+        }
+        if flow && l.contains("@{") && !l.contains("}") {
+            if joined(rows, i - 1, ", ", { x => x.contains("}") }) is .Some((all, k)) { l = all; i = k + 1 }
+        }
+        let parts: Vec<str> = [l.clone()]
+        if kind == "sequenceDiagram" { parts = statements(l, false) }
+        for x in parts { if x.trim() != "" { out.lines.push(x.trim().clone()); out.raws.push(raw.clone()); out.numbers.push(number) } }
+    }
+    out
+}
+
+/// Whether what's before a `;` makes it the end of an `&amp;`, or of a `#35;` as Mermaid has it.
+priv fn ends_entity(before: str) -> bool {
+    let b: [u8] = before
+    let k = b.len()
+    let digits = true
+    let letters = true
+    while k > 0 && b.len() - k < 10 && (digit(b[k - 1]) || letter(b[k - 1]) && b[k - 1] < 0x80) {
+        k -= 1
+        if digit(b[k]) { letters = false } else { digits = false }
+    }
+    k > 0 && k < b.len() && (b[k - 1] == '&' || b[k - 1] == '#' && (digits || letters || k > 1 && b[k - 2] == '&'))
+}
+
+priv const ENTITIES: [(str, u32); 34] = [("quot", 34), ("amp", 38), ("lt", 60), ("gt", 62), ("apos", 39), ("nbsp", 160), ("copy", 169), ("reg", 174), ("trade", 8482), ("deg", 176), ("plusmn", 177), ("middot", 183), ("times", 215), ("divide", 247), ("ndash", 8211), ("mdash", 8212), ("bull", 8226), ("hellip", 8230), ("euro", 8364), ("larr", 8592), ("uarr", 8593), ("rarr", 8594), ("darr", 8595), ("harr", 8596), ("infin", 8734), ("ne", 8800), ("le", 8804), ("ge", 8805), ("spades", 9824), ("clubs", 9827), ("hearts", 9829), ("diams", 9830), ("check", 10003), ("star", 9734)]
+
+/// The letter an entity at `i` stands for, and where it ends.
+priv fn entity_at(s: str, i: u64) -> Option<(u32, u64)> {
+    let k = i + 1
+    if has_at(s, i, "&#") { k += 1 }
+    let end = k
+    while end < s.len() && end - k < 10 && (digit(s.byte(end)) || letter(s.byte(end)) && s.byte(end) < 0x80) { end += 1 }
+    if end == k || !has_at(s, end, ";") { return .None }
+    let word = s[k..end].clone()
+    if s.byte(i) == '#' || k == i + 2 {
+        let hex = word.starts_with("x")
+        let n: u64 = 0
+        let good = word.len() > (if hex { 1 } else { 0 })
+        for j in (if hex { 1u64 } else { 0u64 })..word.len() {
+            let c = word.byte(j) | 32
+            let v: u64 = if digit(word.byte(j)) { (word.byte(j) - '0').to_u64() } else if hex && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else { good = false; 0 }
+            n = n * (if hex { 16 } else { 10 }) + v
+        }
+        if good && n >= 32 && n < 0x110000 && !(n >= 0xd800 && n < 0xe000) { return .Some((n.to_u32(), end + 1)) }
+    }
+    for (name, c) in ENTITIES { if name == word { return .Some((c, end + 1)) } }
+    .None
+}
+
+/// In a label, these turn bold and italics on and off.
+priv const BOLD: str = "\u{1}"
+priv const ITALIC: str = "\u{2}"
+
+/// A label as it shows: without its quotes, with its line breaks and signs, and with marks where
+/// bold and italics start and end.
+priv fn clean_label(s: str) -> str {
+    let t = s.trim().replace(BOLD, "").replace(ITALIC, "")
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { t = t[1..t.len() - 1].trim().clone() }
+    if t.len() >= 2 && t.starts_with("`") && t.ends_with("`") { t = with_stars(t[1..t.len() - 1].clone()) }
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        let put: Option<(str, u64)> = .None
+        if c == '<' {
+            let end = std.bytes.find_byte(t, i, std.num.min(t.len(), i + 200), '>')
+            if has_at(t, end, ">") {
+                let k = if has_at(t, i, "</") { i + 2 } else { i + 1 }
+                let word = std.text.ascii_lower_str(t[k..word_end(t, k, end, "")].clone())
+                if word == "br" { put = .Some(("\n", end + 1)) }
+                else if word == "b" || word == "strong" { put = .Some((BOLD, end + 1)) }
+                else if word == "i" || word == "em" { put = .Some((ITALIC, end + 1)) }
+                else if " u s small big sub sup span font p div center code a hr img strike del ins mark ".contains(" $word ") { put = .Some(("", end + 1)) }
+            }
+        } else if c == '&' || c == '#' {
+            if entity_at(t, i) is .Some((letter, end)) { let one = ""; one.push_scalar(letter); put = .Some((one, end)) }
+        } else if has_at(t, i, "\\n") { put = .Some(("\n", i + 2)) }
+        else if c == '`' { put = .Some(("", i + 1)) }
+        else if c == 'f' && (i == 0 || t.byte(i - 1) == ' ') {
+            // A picture from a font the original doesn't have either.
+            let end = word_end(t, i, t.len(), "")
+            if end - i <= 3 && has_at(t, end, ":fa-") { let to = std.bytes.find_byte(t, i, t.len(), ' '); put = .Some(("", std.num.min(to + 1, t.len()))) }
+        }
+        if put is .Some((what, to)) { out.push(t[from..i]); out.push(what); i = to; from = to } else { i += 1 }
+    }
+    out.push(t[from..])
+    out
+}
+
+/// `**bold**` and `*italics*`, where a label says it's Markdown.
+priv fn with_stars(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    let open: Vec<str> = []
+    while i < s.len() {
+        let c = s.byte(i)
+        if c != '*' && c != '_' { i += 1; continue }
+        let mark: str = if has_at(s, i, "**") || has_at(s, i, "__") { s[i..i + 2].clone() } else { s[i..i + 1].clone() }
+        let ends = open.contains(mark)
+        // One in the middle of a_name isn't a mark, nor is one that nothing closes.
+        let inside = c == '_' && i > 0 && i + mark.len() < s.len() && is_id(s.byte(i - 1)) && is_id(s.byte(i + mark.len()))
+        if inside || !ends && (open.len() > 1 || seek(s, i + mark.len(), std.num.min(s.len(), i + 1000), mark) is .None) { i += mark.len(); continue }
+        out.push(s[from..i])
+        out.push(if mark.len() == 2 { BOLD } else { ITALIC })
+        if ends { open = [x.clone() for x in open if x != mark] } else { open.push(mark.clone()) }
+        i += mark.len()
+        from = i
+    }
+    out.push(s[from..])
+    out
+}
+
+/// The kinds there are besides those Paperview draws. Any other is a mistake.
+priv const MORE_KINDS: str = " info cynefin eventmodeling error "
+
+/// The diagram as a page of its own size, or what stands in the way.
+priv fn diagram(code: str, look: Look, mut book: layout.Book) -> Drawing needs { layout.FontFiles } {
+    let s = prepare(code)
+    if s.lines.is_empty() || s.lines.len() > 600 { return .Code }
+    let first = s.lines[0].clone()
+    let cut: Option<u64> = try first.find(";")
+    let word = words_of(first[0..cut ?? first.len()].clone().replace(":", " "))[0].lower()
+    // Kinds with a title of their own put it where it belongs.
+    let page = match word {
+        "graph" | "flowchart" | "flowchart-elk" | "flowchart-v2" => titled(match read_chart(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
+        "statediagram" | "statediagram-v2" => titled(match read_states(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
+        "classdiagram" | "classdiagram-v2" => titled(match read_classes(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
+        "erdiagram" => titled(match read_tables(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
+        "sequencediagram" => sequence(mut s, look, mut book)
+        "gitgraph" => titled(git_graph(mut s, look, mut book), s.title, look, mut book)
+        "pie" => pie(mut s, look, mut book)
+        "mindmap" => mindmap(mut s, look, mut book)
+        "timeline" => timeline(mut s, look, mut book)
+        "journey" => journey(mut s, look, mut book)
+        "quadrantchart" => quadrant(mut s, look, mut book)
+        "xychart" | "xychart-beta" => xy_chart(mut s, look, mut book)
+        "gantt" => gantt(mut s, look, mut book)
+        "packet" | "packet-beta" => packet(mut s, look, mut book)
+        "kanban" => kanban(mut s, look, mut book)
+        "treemap" | "treemap-beta" => treemap(mut s, look, mut book)
+        "block" | "block-beta" => block_chart(mut s, look, mut book)
+        "architecture" | "architecture-beta" => architecture(mut s, look, mut book)
+        "sankey" | "sankey-beta" => sankey(mut s, look, mut book)
+        "radar" | "radar-beta" => radar(mut s, look, mut book)
+        "requirementdiagram" | "requirement" => titled(match read_requirements(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
+        "c4context" | "c4container" | "c4component" | "c4dynamic" | "c4deployment" => titled(match read_c4(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
+        "swimlane" | "swimlane-beta" => titled(match read_chart(mut s) { .Some(c) => draw_chart(Chart { lanes: true, ..c }, look, mut book), .None => .None }, s.title, look, mut book)
+        "zenuml" => zenuml(mut s, look, mut book)
+        "treeview" | "treeview-beta" => tree_view(mut s, look, mut book)
+        "venn" | "venn-beta" => venn(mut s, look, mut book)
+        "ishikawa" | "ishikawa-beta" | "fishbone" => titled(fishbone(mut s, look, mut book), s.title, look, mut book)
+        "wardley" | "wardley-beta" => wardley(mut s, look, mut book)
+        _ => { return if MORE_KINDS.contains(" ${word.replace("-beta", "")} ") { .Code } else { .Wrong { line: s.numbers[0] } } }
+    }
+    if page is .Some(p) { return .Drawn { p } }
+    // All of it was understood: it's empty, or too large to draw.
+    if s.at >= s.numbers.len() { return .Code }
+    .Wrong { line: s.numbers[s.at] }
+}
+
+/// Puts one page's drawing on another, at a point.
+priv fn put_page(mut p: page.Page, q: page.Page, x: f64, y: f64) {
+    p.ops.push(.Save)
+    p.ops.push(.Concat { m: page.translate(x, y) })
+    for o in q.ops { p.ops.push(o.clone()) }
+    p.ops.push(.Restore)
+    for s in q.spans { p.spans.push(page.Span { x: s.x + x, y: s.y + y, ..s.clone() }) }
+}
+
+/// The title from the settings above a diagram, over it.
+priv fn titled(drawn: Option<page.Page>, title: str, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let .Some(q) = drawn else { return .None }
+    if title == "" { return .Some(q.clone()) }
+    let l = label_lines(title, look.text, true, std.f64.max(q.w - 20.0, 200.0), mut book)
+    let p = page.Page { w: std.f64.max(q.w, l.1 + 20.0), h: 0.0 }
+    let top = put_title(title, look, mut p, mut book) - 8.0
+    put_page(mut p, q, (p.w - q.w) / 2.0, top)
+    p.h = top + q.h
+    .Some(p)
+}

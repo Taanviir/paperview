@@ -1,0 +1,61 @@
+/// What moves, and for how long. Nothing does for a key, and with fewer animations asked for in
+/// Windows things only fade.
+namespace paperview
+
+priv const QUICK: motion.Token = motion.Token { enter: motion.Spring { duration: 0.18, bounce: 0.0 }, exit: motion.Spring { duration: 0.15, bounce: 0.0 } }
+/// A menu is asked for often, so it comes a little quicker.
+priv const MENU: motion.Token = motion.Token { enter: motion.Spring { duration: 0.13, bounce: 0.0 }, exit: motion.Spring { duration: 0.13, bounce: 0.0 } }
+priv const DRAWER: motion.Token = motion.Token { enter: motion.Spring { duration: 0.26, bounce: 0.0 }, exit: motion.Spring { duration: 0.2, bounce: 0.0 } }
+priv const GLIDE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.22, bounce: 0.0 }, exit: motion.Spring { duration: 0.22, bounce: 0.0 } }
+
+/// What a key opens at once, where a click would have it move.
+@derive(Copy, Eq)
+pub enum Still { Settings, Keys, Info, NewFolder, Rename, Close, CloseFile }
+
+/// How far each of these has come, from 0 to 1.
+@derive(Copy)
+pub struct Moves { pub dialog: f32 = 1.0, pub menu: f32 = 1.0, pub info: f32 = 1.0, pub row: f32 = 1.0, pub placed: f32 = 1.0, pub turned: f32 = 1.0 }
+
+priv fn has_dialog(s: State) -> bool { is_covered(s) && !(s.over is .Move(_) | .Setup(_)) }
+
+priv fn to(on: bool) -> f32 { if on { 1.0 } else { 0.0 } }
+
+priv fn come(behind: f32) -> f32 { 1.0 - std.f32.clamp(-behind, 0.0, 1.0) }
+
+/// All of them are asked for each time: one that isn't is forgotten, and would start at its end.
+fn moves_of(s: State, mut v: ui.View<Msg>) -> Moves {
+    let dialog = v.spring("dialog", to(has_dialog(s)), QUICK)
+    let menu = v.spring("menu", to(match s.over { .Menu(m) => m.grows, _ => false }), MENU)
+    let info = v.spring("details", to(info_shown(s) || panel_shown(s)), DRAWER)
+    let row = v.spring("reading", to(match s.table { .Some(t) => t.row.is_some(), .None => false }), DRAWER)
+    // These two count up, and the way still to go is what's left of the last step.
+    let placed = v.spring("placed", s.placed.to_f32(), QUICK) - s.placed.to_f32()
+    let turned = v.spring("turned", s.turned.to_f32(), GLIDE) - s.turned.to_f32()
+    Moves {
+        dialog: if s.still { 1.0 } else { dialog }, menu: if match s.over { .Menu(m) => m.grows, _ => false } { menu } else { 1.0 }
+        info: if s.still { 1.0 } else { info }, row: row, placed: come(placed), turned: come(turned)
+    }
+}
+
+/// A box that grows into its place from just under its size. It's never quite clear, as what can't be
+/// seen can't be given the keyboard, and a dialog's field asks for it on its first frame.
+fn grown(st: ui.Style, k: f32, from: f32) -> ui.Style { ui.Style { scale: from + (1.0 - from) * k, opacity: std.f32.max(k, 0.01), ..st } }
+
+/// What only fades in and out by itself, such as a message.
+fn fading(rise: f32) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, enter_dy: rise, transition: .Curve(QUICK.enter) } }
+
+/// Where the pages of the Pages view are now, from the top left of all of them, also on their way to a new place.
+fn gliding(s: State, p: Pages, from: u64, to: u64, mut v: ui.View<Msg>) -> Vec<(f32, f32)> {
+    let n = sheets_across(s)
+    let out: Vec<(f32, f32)> = []
+    for i in from..to {
+        let x = p.now.order[i]
+        let at = v.spring("x$x", (i % n).to_f32() * (SHEET_W + SHEET_GAP), GLIDE)
+        let down = v.spring("y$x", (i / n).to_f32() * (SHEET_H + SHEET_GAP), GLIDE)
+        out.push((at, down))
+    }
+    out
+}
+
+/// How far a panel at the right still has to come in.
+fn slid_by(s: State, k: f32, w: f32) -> f32 { snap(s, w * (1.0 - k)) }

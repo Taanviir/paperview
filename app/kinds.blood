@@ -1,0 +1,114 @@
+/// The file types Paperview opens.
+namespace paperview
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Word, Pdf, Slides, Sheet, Image, Text, Web, Media, Mail, Archive, Other }
+
+priv const KINDS: [(Kind, str); 10] = [
+    (.Word, "docx"),
+    (.Pdf, "pdf"),
+    (.Slides, "pptx"),
+    (.Sheet, "xlsx xlsm xls ods csv tsv"),
+    (.Image, "png jpg jpeg gif webp bmp avif svg ico heic heif"),
+    (.Text, "txt md markdown"),
+    (.Web, "html htm"),
+    (.Mail, "eml msg"),
+    (.Archive, "zip"),
+    (.Media, "mp4 m4v mov webm mkv ogv mp3 m4a aac wav flac ogg opus"),
+]
+
+/// Whether a file of this name has a picture and not only sound.
+pub fn is_film(path: str) -> bool { " mp4 m4v mov webm mkv ogv ".contains(" ${ext_of(path)} ") }
+
+/// Whether two names part at `i`. On Linux a name can have a backslash in it.
+priv fn cuts(path: str, i: u64) -> bool { path.byte(i) == '/' || path.byte(i) == '\\' && !path.starts_with("/") }
+
+pub fn base_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() {
+        if cuts(path, i) { from = i + 1 }
+    }
+    path[from..path.len()].clone()
+}
+
+/// A folder without the separator at its end, which would leave it without a name. A drive and the
+/// top of a Linux distribution keep theirs.
+pub fn bare(dir: str) -> str {
+    let n = dir.len()
+    if n < 2 || !(dir.ends_with("\\") || dir.ends_with("/")) || dir.byte(n - 2) == ':' { return dir.clone() }
+    dir[0..n - 1].clone()
+}
+
+/// A drive root keeps its separator: on Windows "C:" alone means C's current folder.
+pub fn dir_name(path: str) -> str {
+    let at: Option<u64> = .None
+    for i in 0..path.len() {
+        if cuts(path, i) { at = .Some(i) }
+    }
+    let .Some(i) = at else { return path.clone() }
+    let keep = i == 0 || path.byte(i - 1) == ':'
+    path[0..(if keep { i + 1 } else { i })].clone()
+}
+
+pub fn join(dir: str, name: str) -> str {
+    let sep = if dir.contains("\\") && !dir.starts_with("/") || (dir.len() == 2 && dir.byte(1) == ':') { "\\" } else { "/" }
+    if dir != "" && cuts(dir, dir.len() - 1) { "${dir}${name}" } else { "${dir}${sep}${name}" }
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Lower case, without the dot. Empty when there is none.
+pub fn ext_of(path: str) -> str {
+    let name = base_name(path)
+    let at: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' { at = .Some(i) }
+    }
+    let .Some(i) = at else { return "" }
+    lower(name[(i + 1)..name.len()].clone())
+}
+
+/// Whether bytes are something other than text, going by the start as git does: text has no zero
+/// bytes (UTF-16 does, but says so with its first two) and few control characters.
+pub fn looks_binary(b: [u8]) -> bool {
+    if b.len() >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) { return false }
+    let n = std.num.min(b.len(), 8000)
+    let odd: u64 = 0
+    for i in 0..n {
+        if b[i] == 0 { return true }
+        if b[i] < 9 || (b[i] > 13 && b[i] < 32 && b[i] != 27) { odd += 1 }
+    }
+    odd > n / 10
+}
+
+pub fn kind_of(path: str) -> Kind {
+    let ext = ext_of(path)
+    if ext == "" { return .Other }
+    for (kind, exts) in KINDS {
+        for e in exts.split(" ") {
+            if e == ext { return kind }
+        }
+    }
+    .Other
+}
+
+priv const LANGUAGES: [(str, str); 44] = [
+    ("py", "Python"), ("js", "JavaScript"), ("mjs", "JavaScript"), ("cjs", "JavaScript"), ("jsx", "JSX"), ("ts", "TypeScript"), ("tsx", "TSX"), ("json", "JSON"), ("md", "Markdown"), ("markdown", "Markdown"), ("html", "HTML")
+    ("htm", "HTML"), ("css", "CSS"), ("scss", "SCSS"), ("less", "LESS"), ("xml", "XML"), ("svg", "XML"), ("yaml", "YAML"), ("yml", "YAML"), ("toml", "TOML"), ("ini", "Properties"), ("rs", "Rust")
+    ("go", "Go"), ("java", "Java"), ("kt", "Kotlin"), ("swift", "Swift"), ("c", "C"), ("h", "C"), ("cpp", "C++"), ("hpp", "C++"), ("cc", "C++"), ("cs", "C#"), ("rb", "Ruby")
+    ("php", "PHP"), ("pl", "Perl"), ("lua", "Lua"), ("r", "R"), ("sql", "SQL"), ("sh", "Shell"), ("bash", "Shell"), ("ps1", "PowerShell"), ("vue", "Vue"), ("tex", "LaTeX"), ("dart", "Dart")
+]
+
+/// The language a text is written in.
+pub fn language_of(path: str) -> str {
+    let ext = ext_of(path)
+    for l in LANGUAGES { if l.0 == ext { return l.1.clone() } }
+    if base_name(path).lower() == "dockerfile" { "Dockerfile" } else if !is_code(path) || ext == "" { "Text" } else { ext.upper() }
+}

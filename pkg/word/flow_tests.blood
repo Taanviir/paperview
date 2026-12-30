@@ -1,0 +1,502 @@
+/// With no fonts at hand every character is half an em wide and a line 1.15 em tall, so pages can
+/// be worked out by hand. Pages here have room for ten lines of twenty letters.
+namespace word
+
+priv fn file_of(body: str, more: str) -> Vec<u8> fails { zip.Error } {
+    let ns = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""
+    let z = zip.Archive.new()
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    z.put("_rels/.rels", "<Relationships><Relationship Id=\"a\" Type=\"$kind/officeDocument\" Target=\"word/document.xml\"/></Relationships>", .Stored)?
+    z.put("word/_rels/document.xml.rels", "<Relationships><Relationship Id=\"s\" Type=\"$kind/styles\" Target=\"styles.xml\"/><Relationship Id=\"f\" Type=\"$kind/footnotes\" Target=\"footnotes.xml\"/><Relationship Id=\"n\" Type=\"$kind/numbering\" Target=\"numbering.xml\"/><Relationship Id=\"h\" Type=\"$kind/footer\" Target=\"footer1.xml\"/></Relationships>", .Stored)?
+    z.put("word/styles.xml", "<w:styles $ns><w:style w:type=\"paragraph\" w:styleId=\"H1\"><w:name w:val=\"heading 1\"/><w:pPr><w:keepNext/></w:pPr></w:style></w:styles>", .Stored)?
+    z.put("word/footnotes.xml", "<w:footnotes $ns><w:footnote w:id=\"1\"><w:p><w:r><w:footnoteRef/><w:t>note</w:t></w:r></w:p></w:footnote></w:footnotes>", .Stored)?
+    z.put("word/footer1.xml", "<w:ftr $ns><w:p><w:fldSimple w:instr=\"PAGE\"/><w:r><w:t>/</w:t></w:r><w:fldSimple w:instr=\" NUMPAGES \"/></w:p></w:ftr>", .Stored)?
+    z.put("word/document.xml", "<w:document $ns xmlns:r=\"$kind\"><w:body>$body<w:sectPr>$more<w:pgSz w:w=\"3000\" w:h=\"3300\"/><w:pgMar w:top=\"500\" w:bottom=\"480\" w:left=\"500\" w:right=\"500\" w:header=\"100\" w:footer=\"100\"/></w:sectPr></w:body></w:document>", .Stored)?
+    z.to_bytes()
+}
+
+priv fn line_p(text: str, props: str) -> str { "<w:p><w:pPr>$props</w:pPr><w:r><w:t xml:space=\"preserve\">$text</w:t></w:r></w:p>" }
+
+priv fn many(from: u64, to: u64) -> str {
+    let s = ""
+    for i in from..to { s.push(line_p("line $i", "")) }
+    s
+}
+
+priv fn laid(body: str, more: str) -> Doc needs { layout.FontFiles } fails { Error, zip.Error } {
+    let b = layout.Book.new(font.Library.new())
+    open(file_of(body, more)?, mut b)?
+}
+
+/// The first text of each page.
+priv fn firsts(d: Doc) -> str {
+    let out: Vec<str> = []
+    for p in d.pages.pages {
+        let first = for s in p.spans { if s.para.is_some() { break s.text.clone() } } else { "" }
+        out.push(first)
+    }
+    std.text.join(out, "|")
+}
+
+test "ten lines fill a page, and paragraphs are numbered through" {
+    provide { layout.FontFiles.None } {
+        let d = laid(many(0, 25), "")?
+        assert firsts(d) == "line 0|line 10|line 20"
+        assert d.pages.pages[1].spans[0].para == .Some(10) && d.starts.len() == 25 && d.starts[10].page == 1
+        assert (d.pages.pages[0].spans[1].y - 36.5).abs() < 0.01
+    }
+}
+
+test "a heading goes along with what follows, and no line stays alone" {
+    provide { layout.FontFiles.None } {
+        let d = laid("${many(0, 9)}${line_p("Title", "<w:pStyle w:val=\"H1\"/>")}${many(9, 11)}", "")?
+        assert firsts(d) == "line 0|Title"
+        assert d.headings.len() == 1 && d.headings[0].title == "Title" && d.headings[0].page == 1 && d.headings[0].depth == 1
+        // Four lines with room for one, then for three.
+        let long = "aaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbb cccccccccccccccccc dddddddddddddddddd"
+        assert firsts(laid("${many(0, 9)}${line_p(long, "")}", "")?) == "line 0|aaaaaaaaaaaaaaaaaa "
+        assert firsts(laid("${many(0, 7)}${line_p(long, "")}", "")?) == "line 0|cccccccccccccccccc "
+        assert firsts(laid("${many(0, 7)}${line_p(long, "<w:keepLines/>")}", "")?) == "line 0|aaaaaaaaaaaaaaaaaa "
+    }
+}
+
+test "the larger of two spaces counts, and none at the top of a page" {
+    provide { layout.FontFiles.None } {
+        let d = laid("${line_p("a", "<w:spacing w:after=\"200\"/>")}${line_p("b", "<w:spacing w:before=\"300\"/>")}", "")?
+        assert (d.pages.pages[0].spans[1].y - 25.0 - 11.5 - 15.0).abs() < 0.01
+        let e = laid("${many(0, 10)}${line_p("b", "<w:spacing w:before=\"300\"/>")}", "")?
+        assert (e.pages.pages[1].spans[0].y - 25.0).abs() < 0.01
+    }
+}
+
+test "page breaks, notes at the foot and page numbers with their total" {
+    provide { layout.FontFiles.None } {
+        let broken = "<w:p><w:r><w:t>one</w:t><w:br w:type=\"page\"/><w:t>two</w:t></w:r></w:p>"
+        let noted = "<w:p><w:r><w:t>text</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p>"
+        let d = laid("$broken$noted", "<w:footerReference w:type=\"default\" r:id=\"h\"/>")?
+        assert d.pages.pages.len() == 2 && firsts(d) == "one|two"
+        let foot = ""
+        for s in d.pages.pages[1].spans { if s.para.is_none() { foot.push(s.text) } }
+        assert foot.contains("2/2") && foot.contains("1note")
+        let low: f64 = 0.0
+        for s in d.pages.pages[1].spans { if s.text.contains("note") { low = s.y } }
+        assert low > 120.0
+    }
+}
+
+test "heading rows come back on each page, and a row that does not fit is parted" {
+    provide { layout.FontFiles.None } {
+        let s = "<w:tbl><w:tblPr><w:tblCellMar><w:left w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc>${line_p("Head", "")}</w:tc></w:tr>"
+        for i in 0..12 { s.push("<w:tr><w:tc>${line_p("row $i", "")}</w:tc></w:tr>") }
+        s.push("</w:tbl>")
+        let d = laid(s, "")?
+        assert d.pages.pages.len() == 2
+        let second: Vec<str> = []
+        for x in d.pages.pages[1].spans { second.push(x.text.clone()) }
+        assert second.len() == 4 && second[0] == "Head" && second[1] == "row 9"
+        let tall = "<w:tbl><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc>${many(0, 14)}</w:tc></w:tr></w:tbl>"
+        assert firsts(laid(tall, "")?) == "line 0|line 10"
+    }
+}
+
+test "Word's own page starts count when they are close to those found here" {
+    provide { layout.FontFiles.None } {
+        let hint = "<w:p><w:r><w:lastRenderedPageBreak/><w:t>here</w:t></w:r></w:p>"
+        assert firsts(laid("${many(0, 9)}$hint${many(9, 12)}", "")?) == "line 0|here"
+        assert firsts(laid("${many(0, 11)}$hint", "")?) == "line 0|here"
+        // One left over from another layout is passed over.
+        assert firsts(laid("${many(0, 4)}$hint${many(4, 8)}", "")?) == "line 0"
+    }
+}
+
+test "what is no Word file says so" {
+    provide { layout.FontFiles.None } {
+        let b = layout.Book.new(font.Library.new())
+        let kinds: Vec<bool> = []
+        for data in [b"hello"[..].to_vec(), b"\xD0\xCF\x11\xE0 old"[..].to_vec()] {
+            let r = try open(data.clone(), mut b)
+            kinds.push(r is .Err(.Malformed | .NotWord))
+        }
+        assert kinds[0] && kinds[1]
+    }
+}
+
+/// The same file with some of its parts changed.
+priv fn with_parts(data: [u8], parts: [(str, str)]) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.from_bytes(data)?
+    for p in parts {
+        let _ = z.remove(p.0)
+        z.put(p.0, p.1, .Stored)?
+    }
+    z.to_bytes()
+}
+
+/// Footnotes whose lines are "alpha0", "alpha1" and so on, by name and number of lines.
+priv fn notes_xml(notes: [(str, u64)]) -> str {
+    let s = "<w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+    for i in 0..notes.len() {
+        s.push("<w:footnote w:id=\"${i + 1}\">")
+        for k in 0..notes[i].1 { s.push(line_p("${notes[i].0}$k", "")) }
+        s.push("</w:footnote>")
+    }
+    s.push("</w:footnotes>")
+    s
+}
+
+priv fn noted_file(body: str, more: str, notes: [(str, u64)]) -> Doc needs { layout.FontFiles } fails { Error, zip.Error } {
+    let b = layout.Book.new(font.Library.new())
+    open(with_parts(file_of(body, more)?, [("word/footnotes.xml", notes_xml(notes))])?, mut b)?
+}
+
+/// Every text on every page, in the order it is drawn.
+priv fn all_text(d: Doc) -> str {
+    let pages: Vec<str> = []
+    for p in d.pages.pages {
+        let out: Vec<str> = []
+        for s in p.spans { out.push(s.text.trim().clone()) }
+        pages.push(std.text.join(out, ","))
+    }
+    std.text.join(pages, "|")
+}
+
+priv fn table_p(cells: str, props: str) -> str { "<w:tbl><w:tblPr>$props</w:tblPr><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>$cells</w:tbl>" }
+
+test "text that stands at the bottom of the page leaves the notes at its foot" {
+    provide { layout.FontFiles.None } {
+        let d = noted_file("<w:p><w:r><w:t>text</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p>", "<w:vAlign w:val=\"bottom\"/>", [("alpha", 1)])?
+        let note: f64 = 0.0
+        let text: f64 = 0.0
+        for s in d.pages.pages[0].spans { if s.text.contains("alpha") { note = s.y } else if s.text.contains("text") { text = s.y } }
+        assert note > 120.0 && note < 141.0 && text > 100.0 && text < note
+    }
+}
+
+test "two long notes of one line both go on on later pages" {
+    provide { layout.FontFiles.None } {
+        let d = noted_file("<w:p><w:r><w:t>text</w:t><w:footnoteReference w:id=\"1\"/><w:footnoteReference w:id=\"2\"/></w:r></w:p>", "", [("alpha", 12), ("beta", 3)])?
+        let all = all_text(d)
+        let last: u64 = 0
+        for w in ["alpha0", "alpha7", "alpha8", "alpha9", "alpha10", "alpha11", "beta0", "beta1", "beta2"] {
+            let at = all.find(w) ?? 0
+            assert at > last
+            last = at
+        }
+    }
+}
+
+test "a page number in a table or a text box of the text is the page's own" {
+    provide { layout.FontFiles.None } {
+        let field = "<w:p><w:fldSimple w:instr=\"PAGE \\* roman \\* MERGEFORMAT\"/></w:p>"
+        let rows = ""
+        for _ in 0..12 { rows.push("<w:tr><w:tc>$field</w:tc></w:tr>") }
+        assert all_text(laid(table_p(rows, ""), "")?) == "i,i,i,i,i,i,i,i,i,i|ii,ii"
+        let box = "<w:p><w:r><w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\" type=\"#_x0000_t202\" style=\"width:60pt;height:20pt\"><v:textbox><w:txbxContent>$field</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"
+        assert all_text(laid("${many(0, 10)}$box", "")?).ends_with("|ii")
+    }
+}
+
+test "a table asking for a new page gets it from any column" {
+    provide { layout.FontFiles.None } {
+        let row = "<w:tr><w:tc>${line_p("cell", "<w:pageBreakBefore/>")}</w:tc></w:tr>"
+        let d = laid("${many(0, 3)}${table_p(row, "")}${line_p("after", "")}", "<w:cols w:num=\"2\" w:space=\"200\"/>")?
+        assert all_text(d) == "line 0,line 1,line 2|cell,after"
+    }
+}
+
+test "a row whose notes do not fit under it still shows them" {
+    provide { layout.FontFiles.None } {
+        let row = "<w:tr><w:tc><w:p><w:r><w:t>see</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p></w:tc></w:tr>"
+        let all = all_text(noted_file(table_p(row, ""), "", [("alpha", 12)])?)
+        for i in 0..12 { assert all.contains("alpha$i") }
+        // The row fills the page to its end, so the note begins on the next.
+        let full = "<w:tr><w:tc>${many(0, 9)}<w:p><w:r><w:t>see</w:t><w:footnoteReference w:id=\"1\"/></w:r></w:p></w:tc></w:tr>"
+        assert all_text(noted_file(table_p(full, ""), "", [("alpha", 2)])?).ends_with(",see,1|alpha0,alpha1")
+    }
+}
+
+test "a field whose instruction comes in pieces keeps the blanks between them" {
+    provide { layout.FontFiles.None } {
+        let run = "<w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:instrText xml:space=\"preserve\"> </w:instrText></w:r><w:r><w:instrText>\\* MERGEFORMAT</w:instrText></w:r>"
+        let d = laid("<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>$run<w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>77</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>", "")?
+        assert all_text(d) == "1"
+    }
+}
+
+/// The words a chart shows, from its plot area.
+priv fn chart_words(area: str) -> str fails { Error, zip.Error } {
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let data = with_parts(file_of("", "")?, [
+        ("word/_rels/document.xml.rels", "<Relationships><Relationship Id=\"c\" Type=\"$kind/chart\" Target=\"chart1.xml\"/></Relationships>"),
+        ("word/chart1.xml", "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea>$area</c:plotArea></c:chart></c:chartSpace>"),
+    ])?
+    let src = open_source(data)?
+    let shelf = Shelf {}
+    // In a group, as a chart may be.
+    shelf.arts.push(Art { w: 400.0, h: 200.0, shape: Shape { w: 400.0, h: 200.0, kind: .Group { parts: [Shape { w: 400.0, h: 200.0, kind: .Chart { part: "word/chart1.xml" } }], w: 400.0, h: 200.0 } } })
+    let b = layout.Book.new(font.Library.new())
+    provide { layout.FontFiles.None } { draw_figures(src, mut shelf, mut b) }
+    let out: Vec<str> = []
+    if shelf.arts[0].shape.kind is .Group { parts, .. } { if parts[0].kind is .Drawn { page: p, .. } { for x in p.spans { out.push(x.text.clone()) } } }
+    std.text.join(out, ",")
+}
+
+priv fn points(tag: str, format: str, values: [str]) -> str {
+    let s = "<c:$tag><c:numRef><c:numCache><c:formatCode>$format</c:formatCode>"
+    for i in 0..values.len() { s.push("<c:pt idx=\"$i\"><c:v>${values[i]}</c:v></c:pt>") }
+    s.push("</c:numCache></c:numRef></c:$tag>")
+    s
+}
+
+priv const IDS: str = "<c:axId val=\"1\"/><c:axId val=\"2\"/>"
+priv const ACROSS: str = "<c:axId val=\"1\"/><c:axPos val=\"b\"/><c:crossAx val=\"2\"/>"
+priv const UP: str = "<c:valAx><c:axId val=\"2\"/><c:axPos val=\"l\"/><c:crossAx val=\"1\"/></c:valAx>"
+
+test "chart categories that are dates read as dates" {
+    let values = points("val", "General", ["1", "2"])
+    let first = chart_words("<c:barChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser>$IDS</c:barChart><c:catAx>$ACROSS</c:catAx>$UP")?
+    assert first.contains("1/1/2021") && first.contains("2/1/2021") && !first.contains("44197")
+    let own = chart_words("<c:lineChart><c:ser>${points("cat", "m/d/yyyy", ["44197", "44228"])}$values</c:ser>$IDS</c:lineChart><c:dateAx>$ACROSS<c:numFmt formatCode=\"[$$-409]mmm\\-yy;@\" sourceLinked=\"0\"/></c:dateAx>$UP")?
+    assert own.contains("Jan-21") && own.contains("Feb-21")
+    let plain = chart_words("<c:barChart><c:ser>${points("cat", "General", ["2019", "2020"])}$values</c:ser>$IDS</c:barChart><c:catAx>$ACROSS</c:catAx>$UP")?
+    assert plain.contains("2019") && plain.contains("2020")
+}
+
+test "a scatter chart's upright scale comes from its upright axis" {
+    let axis = "<c:valAx><c:scaling><c:max val=\"10\"/><c:min val=\"0\"/></c:scaling><c:axPos val=\"b\"/><c:numFmt formatCode=\"0%\"/></c:valAx><c:valAx><c:scaling/><c:axPos val=\"l\"/><c:numFmt formatCode=\"General\"/></c:valAx>"
+    let words = chart_words("<c:scatterChart><c:ser>${points("xVal", "General", ["1", "9"])}${points("yVal", "General", ["100", "500"])}</c:ser></c:scatterChart>$axis")?
+    assert words.contains("100,200,300,400,500,600") && !words.contains("0%,200,")
+}
+
+priv fn tiny_wmf() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0x9AC6_CDD7)
+    for v in [0u16, 0, 0, 1440, 720, 1440, 0, 0, 0] { b.push_u16_le(v) }
+    for v in [1u16, 9, 0x300, 0, 0, 0, 0, 0, 0] { b.push_u16_le(v) }
+    // A brush, taken up, a rectangle, and "Hi".
+    for v in [7u16, 0, 0x02FC, 0, 0x00FF, 0, 0] { b.push_u16_le(v) }
+    for v in [4u16, 0, 0x012D, 0] { b.push_u16_le(v) }
+    for v in [7u16, 0, 0x041B, 720, 1440, 0, 0] { b.push_u16_le(v) }
+    for v in [7u16, 0, 0x0521, 2, 0x6948, 100, 200] { b.push_u16_le(v) }
+    for v in [3u16, 0, 0] { b.push_u16_le(v) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+test "a compressed metafile is unpacked, cut and drawn, and its words are found" {
+    provide { layout.FontFiles.None } {
+        let data = with_parts(file_of("", "")?, [("word/x.txt", "")])?
+        let z = zip.Archive.from_bytes(data)?
+        z.put("word/media/a.wmz", std.compress.gzip.compress(tiny_wmf()), .Stored)?
+        let src = open_source(z.to_bytes())?
+        let b = layout.Book.new(font.Library.new())
+        // With its left half cut off, "Hi" is gone with it.
+        for want in [(0.0f64, "Hi", 1.0f64), (0.5, "", 0.5)] {
+            let shelf = Shelf {}
+            let s = Shape { w: 72.0, h: 36.0, kind: picture_of(src, "word/media/a.wmz", [want.0, 0.0, 0.0, 0.0], want.2, mut shelf) }
+            assert draw_figures_in(src, mut s, 0, mut shelf, mut b)
+            let .Drawn { page: p, .. } = s.kind else { assert false; return }
+            let words = ""
+            for x in p.spans { words.push(x.text) }
+            assert words == want.1
+            assert (p.ops[0] is .GroupStart { .. }) == (want.2 < 1.0)
+        }
+    }
+}
+
+/// A paragraph whose mark was deleted while changes were tracked.
+priv fn unmarked(runs: str, props: str) -> str { "<w:p><w:pPr>$props<w:rPr><w:del w:id=\"9\"/></w:rPr></w:pPr>$runs</w:p>" }
+
+priv fn run_t(text: str, props: str) -> str { "<w:r><w:rPr>$props</w:rPr><w:t xml:space=\"preserve\">$text</w:t></w:r>" }
+
+test "a paragraph with a deleted mark stays above the table after it" {
+    provide { layout.FontFiles.None } {
+        let row = "<w:tr><w:tc>${line_p("cell", "")}</w:tc></w:tr>"
+        assert all_text(laid("${unmarked(run_t("Results", ""), "")}${table_p(row, "")}${line_p("after", "")}", "")?) == "Results,cell,after"
+        // With nothing in it, it takes no room.
+        assert all_text(laid("${unmarked("", "")}${table_p(row, "")}${line_p("after", "")}", "")?) == "cell,after"
+    }
+}
+
+test "a paragraph that goes on in the next brings its boxes, and leaves its number" {
+    provide { layout.FontFiles.None } {
+        let box = "<w:bdr w:val=\"single\" w:sz=\"4\"/>"
+        let a = read_joined("${unmarked(run_t("Hello ", ""), "")}<w:p>${run_t("World", box)}</w:p>")?
+        assert a.borders.len() == 1 && a.borders[0].from == 6 && a.borders[0].to == 11
+        let b = read_joined("${unmarked(run_t("Hello ", box), "")}<w:p>${run_t("World", "")}</w:p>")?
+        assert b.borders.len() == 1 && b.borders[0].from == 0 && b.borders[0].to == 6
+
+        let list = "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr>"
+        let numbers = "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:lvlText w:val=\"%1.\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"7\"/></w:num></w:numbering>"
+        let body = "${unmarked(run_t("Red", ""), list)}${line_p("Blue", list)}${line_p("Green", list)}"
+        let book = layout.Book.new(font.Library.new())
+        let d = open(with_parts(file_of(body, "")?, [("word/numbering.xml", numbers)])?, mut book)?
+        assert all_text(d).replace(",", "") == "1.RedBlue2.Green"
+    }
+}
+
+/// The first paragraph of a text as it is read.
+priv fn read_joined(body: str) -> Paragraph needs { layout.FontFiles } fails { Error, zip.Error } {
+    let src = open_source(file_of(body, "")?)?
+    let shelf = Shelf {}
+    let out: Vec<Block> = []
+    let book = layout.Book.new(font.Library.new())
+    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut book, mut out)
+    if out[0] is .Para(p) { return p.clone() }
+    Paragraph {}
+}
+
+test "a page number that moves to the next page keeps its format" {
+    provide { layout.FontFiles.None } {
+        assert all_text(laid("${many(0, 10)}<w:p><w:fldSimple w:instr=\"PAGE \\* ROMAN\"/></w:p>", "")?).ends_with("|II")
+    }
+}
+
+priv fn inline_box(body: str) -> str { "<w:p><w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:extent cx=\"762000\" cy=\"254000\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:wsp xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\"><wps:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"762000\" cy=\"254000\"/></a:xfrm></wps:spPr><wps:txbx><w:txbxContent>$body</w:txbxContent></wps:txbx><wps:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>" }
+
+test "the number of pages is right in the text, and in a footer's box that stands in line" {
+    provide { layout.FontFiles.None } {
+        let field = "<w:p><w:fldSimple w:instr=\"NUMPAGES\"/><w:r><w:t>+</w:t></w:r><w:fldSimple w:instr=\"SECTIONPAGES\"/></w:p>"
+        assert all_text(laid("$field${many(0, 25)}", "")?).starts_with("3,+,3,")
+        let row = "<w:tr><w:tc>$field</w:tc></w:tr>"
+        assert all_text(laid("${table_p(row, "")}${many(0, 25)}", "")?).starts_with("3,+,3,")
+
+        let foot = "<w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">${inline_box("<w:p><w:fldSimple w:instr=\"NUMPAGES\"/></w:p>")}</w:ftr>"
+        let book = layout.Book.new(font.Library.new())
+        let d = open(with_parts(file_of(many(0, 25), "<w:footerReference w:type=\"default\" r:id=\"h\"/>")?, [("word/footer1.xml", foot)])?, mut book)?
+        let last = d.pages.pages.len()
+        assert last > 2
+        for p in d.pages.pages {
+            let found = for s in p.spans { if s.text == "$last" { break true } } else { false }
+            assert found
+        }
+    }
+}
+
+test "what stands outside does so on the same side in the text as in a header" {
+    provide { layout.FontFiles.None } {
+        let body = "${many(0, 10)}<w:p><w:r><w:t>second</w:t></w:r></w:p>"
+        let book = layout.Book.new(font.Library.new())
+        let src = open_source(file_of(body, "")?)?
+        let sizes = Vec.filled<u64>(src.sections.len(), 1)
+        let j = Job { src: move src, nodes: [], sizes: move sizes }
+        for n in [1i64, 2] {
+            j.sheet.number = n
+            let c = column(j)
+            assert spots_of(j, c, 0.0, 0.0).odd == (n == 1)
+        }
+    }
+}
+
+test "a box around text after a picture is round that text" {
+    provide { layout.FontFiles.None } {
+        let picture = inline_box("<w:p/>").replace("</w:p>", "").replace("<w:p><w:r><w:drawing>", "<w:p>${run_t("ab", "")}<w:r><w:drawing>")
+        let body = "$picture${run_t("cd", "<w:bdr w:val=\"single\" w:sz=\"4\"/>")}${run_t("ef", "")}</w:p>"
+        let d = laid(body, "")?
+        let at: f64 = 0.0
+        for s in d.pages.pages[0].spans { if s.text == "ef" { at = s.x } }
+        let right: f64 = 0.0
+        for o in d.pages.pages[0].ops { if o is .Fill { cmds, .. } { for c in cmds { if c is .Line { x, .. } { right = std.f64.max(right, x) } } } }
+        assert at > 80.0 && (right - at).abs() < 1.0
+    }
+}
+
+priv fn placed_table(xml: str) -> PlacedTable needs { layout.FontFiles } fails { Error, zip.Error } {
+    let src = open_source(file_of(xml, "")?)?
+    let shelf = Shelf {}
+    let out: Vec<Block> = []
+    let book = layout.Book.new(font.Library.new())
+    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut book, mut out)
+    let book = layout.Book.new(font.Library.new())
+    if out[0] is .Table(t) { return place_table(src, shelf, t.clone(), 200.0, false, 1, mut book) }
+    fail Error.Malformed
+}
+
+test "turned text over several rows has room for the cell's margins" {
+    provide { layout.FontFiles.None } {
+        let turned = "<w:tcPr><w:vMerge w:val=\"restart\"/><w:tcMar><w:top w:w=\"400\" w:type=\"dxa\"/><w:bottom w:w=\"400\" w:type=\"dxa\"/></w:tcMar><w:textDirection w:val=\"btLr\"/></w:tcPr>"
+        let t = placed_table("<w:tbl><w:tblGrid><w:gridCol w:w=\"1000\"/><w:gridCol w:w=\"1000\"/></w:tblGrid><w:tr><w:tc>$turned${line_p("a rather long line of text", "")}</w:tc><w:tc>${line_p("x", "")}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr>${line_p("", "")}</w:tc><w:tc>${line_p("y", "")}</w:tc></w:tr></w:tbl>")?
+        assert t.rows[0].h + t.rows[1].h >= t.rows[0].cells[0].stack.w + 40.0 - 0.01
+    }
+}
+
+test "in a table from right to left each cell keeps its own border" {
+    provide { layout.FontFiles.None } {
+        let edge = "<w:tcPr><w:tcBorders><w:top w:val=\"single\" w:sz=\"8\"/><w:left w:val=\"single\" w:sz=\"8\"/></w:tcBorders></w:tcPr>"
+        let t = placed_table("<w:tbl><w:tblPr><w:bidiVisual/><w:tblCellSpacing w:w=\"40\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1000\"/><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc>$edge${line_p("a", "")}</w:tc><w:tc>${line_p("b", "")}</w:tc></w:tr></w:tbl>")?
+        let a: view PlacedCell = t.rows[0].cells[0]
+        assert t.across[a.col].is_some() && t.across[t.rows[0].cells[1].col].is_none()
+        assert (t.edges[a.col] - a.x).abs() < 0.01
+    }
+}
+
+test "a scrambled font that starts like UTF-16 comes out as it is" {
+    let z = zip.Archive.new()
+    z.put("font.odttf", b"\xFF\xFEab\x01\x02"[..], .Stored)?
+    z.put("a.xml", b"\xFF\xFE<\x00a\x00/\x00>\x00"[..], .Stored)?
+    let f = open_files(z.to_bytes())?
+    assert f.part("font.odttf").len() == 6
+    assert f.tree("a.xml").top() != 0
+}
+
+test "a list can have a picture for its bullet" {
+    let dot = "<w:numPicBullet w:numPicBulletId=\"3\"><w:pict><v:shape xmlns:v=\"urn:schemas-microsoft-com:vml\" style=\"width:24pt;height:12pt\"><v:imagedata r:id=\"p\"/></v:shape></w:pict></w:numPicBullet>"
+    let list = "<w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"x\"/><w:lvlPicBulletId w:val=\"3\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"7\"/></w:num>"
+    let data = with_parts(file_of("<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p>", "")?, [
+        ("word/numbering.xml", "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">$dot$list</w:numbering>"),
+        ("word/_rels/numbering.xml.rels", "<Relationships><Relationship Id=\"p\" Type=\"image\" Target=\"media/b.png\"/></Relationships>"),
+    ])?
+    let z = zip.Archive.from_bytes(data)?
+    z.put("word/media/b.png", image.png_encode(image.Image { w: 1, h: 1, pixels: [255, 0, 0, 255] })?, .Stored)?
+    provide { layout.FontFiles.None } {
+        let b = layout.Book.new(font.Library.new())
+        let d = open(z.to_bytes(), mut b)?
+        assert all_text(d).ends_with("one") && !all_text(d).contains("x")
+        let shapes: Vec<f64> = []
+        for op in d.pages.pages[0].ops { if op is .Image { m, .. } { shapes.push(m.a / m.d) } }
+        assert shapes.len() == 1 && (shapes[0] - 2.0).abs() < 0.01
+    }
+}
+
+test "text that keeps to Word's page breaks stops above the footer" {
+    provide { layout.FontFiles.None } {
+        // Eleven lines, where ten fit and Word had room for one more.
+        let more = "<w:p><w:r><w:lastRenderedPageBreak/><w:t>next</w:t></w:r></w:p>"
+        let free = laid("${many(0, 11)}$more", "")?
+        let tall = laid("${many(0, 11)}$more", "<w:footerReference w:type=\"default\" r:id=\"h\"/>")?
+        assert firsts(free) == "line 0|next" && firsts(tall) == "line 0|line 10"
+        for d in [free, tall] {
+            let end: f64 = 0.0
+            for s in d.pages.pages[0].spans { if s.para.is_some() { end = std.f64.max(end, s.y + s.h) } }
+            for s in d.pages.pages[0].spans { if s.para.is_none() { assert end <= s.y + 0.01 } }
+        }
+    }
+}
+
+test "an equation's words are found where it stands in the text" {
+    provide { layout.FontFiles.None } {
+        let half = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>a+b</m:t></m:r></m:den></m:f>"
+        let d = laid("<w:p><w:r><w:t>before </w:t></w:r><m:oMath>$half</m:oMath><w:r><w:t> after</w:t></w:r></w:p>", "")?
+        assert all_text(d).replace(",", "") == "before1/(a+b)after"
+        let (one, below) = (d.pages.pages[0].spans[1].clone(), d.pages.pages[0].spans[4].clone())
+        assert one.text == "1" && below.text == "a" && one.y < below.y && one.para == d.pages.pages[0].spans[0].para
+        // Alone on its line it stands in the middle.
+        let own = laid("<w:p><m:oMathPara><m:oMath>$half</m:oMath></m:oMathPara></w:p>", "")?
+        assert own.pages.pages[0].spans[0].x > d.pages.pages[0].spans[0].x + 20.0
+    }
+}
+
+test "a web page inside a document is left out, and said to be" {
+    provide { layout.FontFiles.None } {
+        assert laid("${many(0, 2)}<w:altChunk r:id=\"x\"/>", "")?.left_out && !laid(many(0, 2), "")?.left_out
+    }
+}
+
+test "links inside a document know the page and height they lead to" {
+    provide { layout.FontFiles.None } {
+        let brk = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"
+        let d = laid("${many(0, 2)}$brk<w:p><w:bookmarkStart w:name=\"inside\"/><w:r><w:t>here</w:t></w:r></w:p><w:bookmarkStart w:name=\"between\"/><w:p><w:r><w:t>next</w:t></w:r></w:p>", "")?
+        let (name, page, y) = d.places[0]
+        assert name == "inside" && page == 1
+        let (after, then, lower) = d.places[1]
+        assert after == "between" && then == 1 && lower > y
+    }
+}

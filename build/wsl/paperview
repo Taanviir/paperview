@@ -2,7 +2,7 @@
 # Opens files or folders in Paperview from a WSL shell, like `code .`. Run it
 # with no arguments for help.
 # Link it onto your PATH from the Paperview folder:
-#   ln -s "/mnt/c/.../Paperview/resources/wsl/paperview" ~/.local/bin/paperview
+#   ln -s "/mnt/c/.../Paperview/wsl/paperview" ~/.local/bin/paperview
 case "$1" in
   ''|-h|--help)
     cat <<'HELP'
@@ -25,30 +25,25 @@ HELP
     exit 0 ;;
 esac
 here=$(dirname "$(readlink -f "$0")")
-exe=${PAPERVIEW_EXE:-$here/../../Paperview.exe}
+exe=${PAPERVIEW_EXE:-$here/../Paperview.exe}
+# Up to 0.10 it was one folder further in, and links to it may still lead there.
+[ -f "$exe" ] || [ -n "$PAPERVIEW_EXE" ] || exe=$here/../../Paperview.exe
 if [ ! -f "$exe" ]; then
   echo "paperview: no Paperview.exe at $exe. Set PAPERVIEW_EXE to its path." >&2
   exit 1
 fi
-# What agents connected by an older version still start, until their next session.
-[ "$1" = turn ] && exit 0
 if [ "$1" = mcp ]; then
-  # Paperview's own exe, as plain Node: what it's asked goes on to the Paperview that's open.
-  export ELECTRON_RUN_AS_NODE=1 WSLENV="ELECTRON_RUN_AS_NODE/w${WSLENV:+:$WSLENV}"
+  # What it's asked goes on to the Paperview that's open.
   shift
-  exec "$exe" "$(wslpath -w "$here/..")\\app.asar\\src\\agents\\mcp.js" "$@" --distro "$WSL_DISTRO_NAME" --cwd "${CLAUDE_PROJECT_DIR:-$PWD}"
+  exec "$exe" --mcp "$@" --distro "$WSL_DISTRO_NAME" --cwd "${CLAUDE_PROJECT_DIR:-$PWD}"
 fi
 for arg; do
   line=
-  if [ ! -e "$arg" ]; then
-    # file:line, or file:line:column as compilers write it
-    file=$(printf '%s' "$arg" | sed -E 's/(:[0-9]+){1,2}$//')
-    if [ "$file" != "$arg" ] && [ -f "$file" ]; then
-      line=$(printf '%s' "${arg#"$file":}" | cut -d: -f1)
-      arg=$file
-    fi
-  fi
-  set -- "$@" ${line:+"--line=$line"} "$(wslpath -w "$arg" 2>/dev/null || printf '%s' "$arg")"
+  case "$arg" in
+    *:*[!0-9]*|*:) ;;
+    *:*) if [ ! -e "$arg" ] && [ -e "${arg%:*}" ]; then line=:${arg##*:}; arg=${arg%:*}; fi ;;
+  esac
+  set -- "$@" "$(wslpath -w "$arg" 2>/dev/null || printf '%s' "$arg")$line"
   shift
 done
 # Detached, so the window stays open after the shell closes.

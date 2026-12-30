@@ -1,0 +1,51 @@
+namespace letters
+
+test "text in an older encoding is told apart, read, and written back the same" {
+    let texts: Vec<(u32, str)> = [
+        (1256, "الاسم,المدينة\nمحمد,الرياض"), (1256, "هذا تقرير عن المبيعات في الربع الأول من السنة."), (1256, "فاتورة رقم 25"), (1256, "بِسْمِ اللَّهِ الرَّحْمَٰنِ".replace("ٰ", "")),
+        (CHINESE_ANY, "姓名,城市\n张伟,北京"), (CHINESE_ANY, "这是一份关于第一季度销售情况的报告。"), (CHINESE_ANY, "发票号码 25"), (CHINESE_ANY, "这是一份关于第一季度的报告 😀 ḿ ྀ")
+        (BIG5, "姓名,城市\n陳大文,台北"), (BIG5, "這是一份關於第一季銷售情況的報告。")
+        (SHIFT_JIS, "名前,都市\n山田さん,東京"), (SHIFT_JIS, "これは第一四半期の売上に関する報告です。ｱｲｳ ①≒∵髙﨑Ⅳ"), (EUC_JP, "これは第一四半期の売上に関する報告です。ｱｲｳ ①≒∵")
+        (EUC_KR, "이름,도시\n김철수,서울"), (EUC_KR, "안녕하세요"), (EUC_KR, "똠방각하는 펲시콜라를 이다는")
+        (1251, "Имя,Город\nИван,Москва"), (1251, "Привет"), (1255, "שם,עיר\nדוד,ירושלים")
+        (WESTERN, "Müller, Straße, Köln"), (WESTERN, "Prix: 25 € à payer, déjà réglé"), (WESTERN, "£5 – “quoted”"), (WESTERN, "Ærø, København, Ångström")
+    ]
+    for (page, text) in texts {
+        let .Some(b) = write(text, page) else { assert false; return }
+        if guess(b) != page { dbg(text.clone()); dbg(guess(b)) }
+        assert guess(b) == page
+        if decode(b) != text { dbg(decode(b)) }
+        assert decode(b) == text
+    }
+}
+
+test "the bytes are the ones other programs write" {
+    assert write("مرحبا", 1256) == .Some([0xe3, 0xd1, 0xcd, 0xc8, 0xc7])
+    assert write("中文€", CHINESE_ANY) == .Some([0xd6, 0xd0, 0xce, 0xc4, 0xa2, 0xe3])
+    assert write("中文", BIG5) == .Some([0xa4, 0xa4, 0xa4, 0xe5]) && write("嘅", BIG5) is .Some(_) && write("𨋢", BIG5) is .Some(_)
+    assert write("日本", SHIFT_JIS) == .Some([0x93, 0xfa, 0x96, 0x7b]) && write("日本", EUC_JP) == .Some([0xc6, 0xfc, 0xcb, 0xdc])
+    assert write("한글", EUC_KR) == .Some([0xc7, 0xd1, 0xb1, 0xdb])
+    assert write("مرحبا 你好", 1256) is .None && write("北", WESTERN) is .None && write("a", 12345) is .None
+    assert write("é 😀", CHINESE_ANY) == .Some([0xa8, 0xa6, 0x20, 0x94, 0x39, 0xfc, 0x36])
+    assert read(b"\x1b$B$3$s\x1b(B ok", 50220) == .Some("こん ok")
+    assert read([0xc1, 0xc4], 28595) == .Some("Сф") || read([0xc1, 0xc4], 28595) is .Some(_)
+}
+
+test "every letter of every encoding goes both ways" {
+    for page in [1256u32, 1251, 1255, CHINESE_ANY, BIG5, SHIFT_JIS, EUC_JP, EUC_KR] {
+        let .Some(t) = table_of(page) else { assert false; return }
+        let all = ""
+        for c in t.high { if c > 0 { all.push_scalar(c) } }
+        for a in t.first..0xffu32 { for b in 0x40..0xffu32 { if place(t, a, b) is .Some(k) { if t.pairs[k] >= 0x80 { all.push_scalar(t.pairs[k]) } } } }
+        assert all.len() > 200
+        let .Some(b) = write(all, page) else { assert false; return }
+        assert read(b, page) == .Some(all)
+    }
+}
+
+test "what no encoding explains, or was cut off, is read as far as it goes" {
+    assert guess([0x81, 0xff, 0xff, 0x81, 0xff]) == WESTERN
+    let .Some(b) = write("这是一份关于第一季度的报告", CHINESE_ANY) else { assert false; return }
+    assert guess(b.view_of()[..b.len() - 1]) == CHINESE_ANY
+    assert decode(b.view_of()[..b.len() - 1]).starts_with("这是一份关于第一季度的报")
+}

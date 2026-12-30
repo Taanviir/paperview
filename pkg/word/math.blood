@@ -1,0 +1,45 @@
+/// Equations: read here, set by `formula`, and put in the line as drawings are.
+namespace word
+
+/// The equation as `formula` takes it. A run comes with the look it has here.
+priv fn formula_of(src: Source, t: Tree, id: u32, depth: u32, b: Builder) -> formula.Node {
+    let out = formula.Node { name: std.text.from_utf8_lossy(t.name(id)), val: t.attr(id, "val") }
+    if out.name == "t" { out.text = t.text(id) }
+    if out.name == "r" { out.look = .Some(math_look(src, t, id, b)) }
+    if depth >= formula.MAX_DEPTH { return out }
+    let c = t.at(id).child
+    while c != 0 {
+        let n = t.at(c)
+        // Word's own properties of a run have the name of the equation's.
+        if n.name_to > n.name_from && !(n.space is .Word && t.is(c, "rPr")) { out.kids.push(formula_of(src, t, c, depth + 1, b)) }
+        c = n.next
+    }
+    out
+}
+
+priv fn math_look(src: Source, t: Tree, run: u32, b: Builder) -> layout.Style {
+    let own: u32 = 0
+    let c = t.at(run).child
+    while c != 0 {
+        if t.is(c, "rPr") && t.at(c).space is .Word { own = c }
+        c = t.at(c).next
+    }
+    let p = run_props(src, t, own, b.base)
+    if t.path(run, "rPr/nor") == 0 { p.ascii = .Some("Cambria Math") }
+    look_of_run(p, b.behind, "")
+}
+
+priv fn read_math(src: Source, t: Tree, id: u32, mut shelf: Shelf, mut book: layout.Book, mut b: Builder) needs { layout.FontFiles } {
+    let own_line = t.is(id, "oMathPara")
+    if own_line {
+        let side = t.attr(t.path(id, "oMathParaPr/jc"), "val")
+        b.alone = .Some(if side == "left" { .Left } else if side == "right" { .Right } else { .Center })
+    }
+    let base = math_look(src, t, 0, b)
+    let node = formula.Node { name: "", kids: [formula_of(src, t, id, 0, b)] }
+    if own_line { node = node.kids[0].clone() }
+    for p in formula.set(node, base, own_line, mut book) {
+        put_art(Art { w: p.w, h: p.h, below: p.below, formula: true, shape: Shape { w: p.w, h: p.h, kind: .Drawn { page: p.page.clone(), w: p.w, h: p.h } } }, mut shelf, mut b)
+        if p.ends { b.add("\n", base) }
+    }
+}

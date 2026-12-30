@@ -1,0 +1,169 @@
+namespace paperview
+
+priv fn view_of(text: str, cols: u64) -> Edit {
+    let d = Edit { e: open_editor(text, Format {}) }
+    d.lay_out(cols)
+    d
+}
+
+test "long lines wrap after a space, and words too long are cut" {
+    assert rows_of("one two three", 8) == [0, 8]
+    assert rows_of("abcdefghij", 4) == [0, 4, 8]
+    assert rows_of("", 8) == [0]
+    // Chinese letters are two cells each.
+    assert rows_of("中文中文", 4) == [0, 6]
+}
+
+test "every place is found again from where it shows" {
+    let d = view_of("one two three four\n\tif x\n\nمرحبا بالعالم and more\n中文 mixed text here", 9)
+    for line in 0..d.e.lines.len() {
+        let s = d.e.lines[line]
+        for at in 0..=s.len() {
+            if at < s.len() && (!s.is_char_boundary(at) || joins(s, at)) { continue }
+            let (row, cell) = d.seen_at(Pos { line: line, at: at })
+            let back = d.place(row, cell.to_f64())
+            assert back == Pos { line: line, at: at }
+        }
+    }
+}
+
+test "up and down keep to their column over short lines" {
+    let d = view_of("abcdef\nx\nabcdef", 80)
+    d.e.put(Pos { line: 0, at: 5 }, false)
+    d.act(.Down { rows: 1, select: false }, 300.0)
+    assert d.e.caret == Pos { line: 1, at: 1 }
+    d.act(.Down { rows: 1, select: false }, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 5 }
+}
+
+test "rows stay right after edits in the middle" {
+    let text = ""
+    for i in 0..200u64 { text.push("line $i with some words\n") }
+    let d = view_of(text, 12)
+    let seed: u64 = 3
+    for _ in 0..200u64 {
+        seed = (seed * 48271) % 2147483647
+        let line = seed % d.e.lines.len()
+        d.e.put(Pos { line: line, at: d.e.lines[line].len() }, false)
+        d.act(if seed % 3 == 0 { EditAct.Enter } else if seed % 3 == 1 { .Delete { go: .Left } } else { .Delete { go: .Right } }, 200.0)
+        let fresh = view_of(d.e.text(), 12)
+        assert d.tops == fresh.tops
+    }
+}
+
+test "the caret stays in view" {
+    let text = ""
+    for i in 0..500u64 { text.push("$i\n") }
+    let d = view_of(text, 80)
+    d.act(.Go { go: .Bottom, select: false }, 200.0)
+    let (row, _) = d.seen_at(d.e.caret)
+    let y = row.to_f64() * ROW - d.scroll
+    assert y > 0.0 && y < 200.0
+    d.act(.Go { go: .Top, select: false }, 200.0)
+    assert d.scroll == 0.0
+}
+
+test "marks on Thai and Hindi letters take no room" {
+    let d = view_of("ที่นี่\nक्", 40)
+    let ends = [d.seen_at(Pos { line: i, at: d.e.lines[i].len() }) for i in 0..2u64]
+    assert ends[0].1 == 2 && ends[1].1 == 1
+}
+
+test "the space bar types a space, which comes as a key and not as text" {
+    for (cmd, want) in [(false, true), (true, false)] {
+        let press = ui.InputEvent { kind: .Key { key: .Space, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, mods: ui.Mods { cmd: cmd }, time_ns: 0 }
+        assert (edit_input(press, false) == .Some(Msg.EditType { text: " " })) == want
+    }
+}
+
+test "letters that can't be seen show as a red dot, a cell wide" {
+    provide { layout.FontFiles.None } {
+        let text = "a\u{200b}b\u{202e}c"
+        let d = view_of(text, 40)
+        assert d.seen_at(Pos { line: 0, at: text.len() }) == (0, 5)
+        let book = layout.Book.new(font.Library.new())
+        let p = draw_editor(mut d, "a.js", 300.0, 60.0, false, mut book)
+        let dots: u64 = 0
+        for op in p.ops { if op is .Glyphs { run } { if run.paint is .Solid { color } { if color == svg.rgba(255, 0, 0, 255) { dots += 1 } } } }
+        assert dots == 2
+        // Joiners belong to the letters around them.
+        assert view_of("a\u{200d}b\tc", 40).seen_at(Pos { line: 0, at: 6 }) == (0, 4)
+    }
+}
+
+test "Hebrew and Arabic turn in their own stretch, and the caret and clicks turn with them" {
+    // The words around them stay where they are.
+    let s = "שלום עולם this is עברית text"
+    let turns = turns_of(s, 0, s.len())
+    assert turns.len() == 2 && turns[0].a == 0 && turns[0].b == 9 && s[turns[1].from..turns[1].to] == "עברית"
+    assert turns_of("abc 12", 0, 6).is_empty()
+    // In a line of its own the caret starts at the right, and ends at the left where the next letter goes.
+    let d = view_of("מילה", 40)
+    assert d.seen_at(Pos {}) == (0, 4) && d.seen_at(Pos { line: 0, at: 8 }) == (0, 0) && d.seen_at(Pos { line: 0, at: 2 }) == (0, 3)
+    for at in [0u64, 2, 4, 6, 8] { assert d.place(0, d.seen_at(Pos { line: 0, at }).1.to_f64()) == Pos { line: 0, at } }
+}
+
+test "a drag after two clicks takes in whole words, and after three whole lines" {
+    let d = view_of("one two three\nfour five\nsix", 40)
+    let at = d.gutter()
+    let y = (ABOVE + ROW / 2.0).to_f32()
+    d.act(.Point { x: (at + 5.0 * CELL).to_f32(), y, clicks: 2, select: false }, 300.0)
+    assert d.e.selected() == "two"
+    d.act(.Point { x: (at + 10.0 * CELL).to_f32(), y, clicks: 0, select: true }, 300.0)
+    assert d.e.selected() == "two three"
+    d.act(.Point { x: (at + 1.0 * CELL).to_f32(), y, clicks: 0, select: true }, 300.0)
+    assert d.e.selected() == "one two" && d.e.caret == Pos {}
+    d.act(.Point { x: (at + 1.0 * CELL).to_f32(), y, clicks: 3, select: false }, 300.0)
+    assert d.e.selected() == "one two three\n"
+    d.act(.Point { x: at.to_f32(), y: y + ROW.to_f32(), clicks: 0, select: true }, 300.0)
+    assert d.e.selected() == "one two three\nfour five\n"
+}
+
+test "a drag held under the last row moves the text along" {
+    let text = ""
+    for i in 0..200u64 { text.push("line $i\n") }
+    let d = view_of(text, 40)
+    d.act(.Point { x: 60.0, y: 20.0, clicks: 1, select: false }, 200.0)
+    d.act(.Point { x: 60.0, y: 230.0, clicks: 0, select: true }, 200.0)
+    assert d.scroll == 0.0 && d.pull.is_some()
+    let was = d.e.caret.line
+    for _ in 0..20u64 { d.act(.Pull, 200.0) }
+    assert d.scroll > 50.0 && d.e.caret.line > was + 3 && d.e.anchor.line == 0
+    d.act(.Point { x: 60.0, y: 100.0, clicks: 0, select: true }, 200.0)
+    assert d.pull.is_none()
+}
+
+test "Home and End go to the edge of a wrapped row first" {
+    let d = view_of("one two three", 8)
+    d.e.put(Pos { line: 0, at: 2 }, false)
+    d.act(.Go { go: .LineEnd, select: false }, 300.0)
+    assert d.e.caret.at == 7
+    d.act(.Go { go: .LineEnd, select: false }, 300.0)
+    assert d.e.caret.at == 13
+    d.act(.Go { go: .LineStart, select: false }, 300.0)
+    assert d.e.caret.at == 8
+    d.act(.Go { go: .LineStart, select: false }, 300.0)
+    assert d.e.caret.at == 0
+}
+
+test "with nothing selected a whole line is copied, and goes back in above the caret's" {
+    let e = open_editor("one\ntwo\nthree", Format {})
+    e.put(Pos { line: 1, at: 1 }, false)
+    assert e.copied() == "two\n"
+    e.paste("two\n", true)
+    assert e.text() == "one\ntwo\ntwo\nthree" && e.caret == Pos { line: 2, at: 1 }
+    e.step_back()
+    assert e.text() == "one\ntwo\nthree" && e.caret == Pos { line: 1, at: 1 }
+}
+
+test "what several carets copied goes back to each of them" {
+    let e = open_editor("a1 b2\nc3", Format {})
+    e.put(Pos { line: 0, at: 0 }, false)
+    e.put(Pos { line: 0, at: 2 }, true)
+    e.others = [(Pos { line: 1, at: 0 }, Pos { line: 1, at: 2 })]
+    let text = e.copied()
+    assert text == "a1\nc3"
+    e.go(.Right, false)
+    e.paste(text, false)
+    assert e.text() == "a1a1 b2\nc3c3"
+}

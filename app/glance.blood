@@ -1,0 +1,69 @@
+/// Quick look: a small window with only the file picked in File Explorer. Explorer keeps the keyboard, so
+/// the keys here are for after a click in it.
+namespace paperview
+
+/// How long the window stays ready, hidden, for the next file. In seconds.
+pub const STAYS: i64 = 600
+
+/// Around the file: the margins, and the bar.
+pub const AROUND_W: f32 = 40.0
+pub const AROUND_H: f32 = 84.0
+
+/// Quick look goes on filling the screen until it's made small again, also after a restart.
+priv fn large_mark() -> str needs { std.sys.Env } { join(home(), "look-large") }
+pub fn was_large() -> bool needs { std.sys.Env, std.sys.Fs } { let got: Option<bool> = try std.sys.Fs.exists(large_mark()); got == .Some(true) }
+pub fn keep_large(on: bool) needs { std.sys.Env, std.sys.Fs } { let _: Option<()> = if on { try std.sys.Fs.write(large_mark(), b"") } else { try std.sys.Fs.remove(large_mark()) } }
+
+/// Gives the window the room its file asks for, or all there is.
+pub fn place_glance(s: State) needs { winshell.Look } {
+    let (w, h) = wanted_size(s)
+    let _: Option<()> = if s.look_large { try winshell.Look.fill() } else { try winshell.Look.place(w, h, AROUND_W, AROUND_H) }
+}
+
+/// The size a file asks for: a page or a picture whole, a sheet as wide as it is, anything else enough to read.
+pub fn wanted_size(s: State) -> (f32, f32) {
+    if s.table is .Some(t) {
+        let (wide, tall) = t.size()
+        let w = (wide * 4.0 / 3.0).to_f32()
+        let h = (tall * 4.0 / 3.0).to_f32()
+        return (std.f32.clamp(w, 640.0, 1100.0), std.f32.clamp(h, 320.0, 620.0))
+    }
+    if s.leaves.len() > 0 && s.what != .Text { return (s.leaves[0].w, s.leaves[0].h) }
+    if s.playing is .Some(p) { if p.now.has_video && p.now.width > 0 { return (p.now.width.to_f32(), p.now.height.to_f32()) } else { return (460.0, 220.0) } }
+    (900.0, 620.0)
+}
+
+pub fn glance_bar(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("bar", ui.Box { h: .Fixed { pt: bar_h(s) }, gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true, pad: ui.Insets { left: 14.0 } }) }) { mut v =>
+        file_icon(mut v, "i", file_art(s.path), l)
+        v.text("n", shorten(base_name(s.path), std.num.max((s.win_w - 260.0).to_u64() / 8, 8)), strong_of(mut v, 13.0, l.text))
+        v.space()
+        act_on(mut v, "open", .None, "Open", .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, .Glance { open: true }, true, { move e => tip_reply(e, "Open in Paperview (Enter)", l) }) { mut v => v.text("w", "Open", text_of_size(mut v, 13.0, l.text)) }
+        glance_buttons(s, mut v, l)
+    }
+    v.on_input { move e => if e.kind is .Down { button: .Left, clicks } && clicks == 2 { .Send(.GlanceLarge) } else { .Pass } }
+}
+
+pub fn glance_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Space, ui.Mods {}, .Glance { open: false })
+    v.key(.Escape, ui.Mods {}, .Glance { open: false })
+    v.key(.Enter, ui.Mods {}, .Glance { open: true })
+    v.key(.F { n: 11 }, ui.Mods {}, .GlanceLarge)
+    v.key(.Char { ch: 'c' }, ctrl, .Copy)
+    v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
+    v.key(.Char { ch: '0' }, ctrl, .Fit)
+    v.key(.Char { ch: '1' }, ctrl, .Actual)
+    zoom_keys(mut v)
+    v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
+    v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+    v.key(.Home, ui.Mods {}, .Edge { end: false })
+    v.key(.End, ui.Mods {}, .Edge { end: true })
+    v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
+    v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
+}
+
+/// What the program that watches File Explorer asks of this window. A question mark is in no path.
+pub enum Asked { Show { path: str }, Hide, Quit }
+
+pub fn asked_of(message: str) -> Asked { if message == "?hide" { .Hide } else if message == "?quit" { .Quit } else { .Show { path: message.clone() } } }

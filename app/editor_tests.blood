@@ -1,0 +1,364 @@
+namespace paperview
+
+priv fn edit(text: str) -> Editor { open_editor(text, Format {}) }
+
+test "typing is undone a word at a time, and redone" {
+    let e = edit("")
+    for c in ["o", "n", "e", " ", "t", "w", "o"] { e.replace(c, true) }
+    assert e.text() == "one two" && e.is_changed()
+    e.step_back()
+    assert e.text() == "one"
+    e.step_back()
+    assert e.text() == ""
+    e.step_forward()
+    e.step_forward()
+    assert e.text() == "one two"
+}
+
+test "pasting over several lines swaps just those, and undo brings them back" {
+    let e = edit("a\nbb\nccc\nd")
+    e.put(Pos { line: 1, at: 1 }, false)
+    e.put(Pos { line: 2, at: 2 }, true)
+    assert e.selected() == "b\ncc"
+    e.replace("X\nY\nZ", false)
+    assert e.text() == "a\nbX\nY\nZc\nd"
+    assert e.caret == Pos { line: 3, at: 1 }
+    e.step_back()
+    assert e.text() == "a\nbb\nccc\nd"
+}
+
+test "Tab moves lines in and out the way the file does" {
+    let e = edit("if x {\n  y\n}")
+    e.put(Pos { line: 1, at: 0 }, false)
+    e.put(Pos { line: 1, at: 3 }, true)
+    e.tab(false)
+    assert e.text() == "if x {\n    y\n}"
+    e.tab(true)
+    assert e.text() == "if x {\n  y\n}"
+}
+
+test "Enter keeps the line's indent" {
+    let e = edit("\tone")
+    e.go(.LineEnd, false)
+    e.enter()
+    assert e.text() == "\tone\n\t"
+}
+
+test "find goes round, both ways" {
+    let e = edit("Lease\nother\nlease lease")
+    assert e.find("LEASE", true) && e.caret == Pos { line: 0, at: 5 }
+    assert e.find("lease", true) && e.caret == Pos { line: 2, at: 5 }
+    assert e.find("lease", true) && e.caret == Pos { line: 2, at: 11 }
+    assert e.find("lease", true) && e.caret == Pos { line: 0, at: 5 }
+    assert e.find("lease", false) && e.caret == Pos { line: 2, at: 11 }
+    assert !e.find("nothing", true)
+}
+
+test "undoing back to the saved text counts as saved, and other text never does" {
+    let e = edit("a")
+    e.go(.LineEnd, false)
+    e.replace("b", true)
+    e.mark_saved()
+    e.replace("c", true)
+    assert e.is_changed()
+    e.step_back()
+    assert !e.is_changed() && e.text() == "ab"
+    e.step_back()
+    assert e.is_changed() && e.text() == "a"
+    // From here the saved text can't be reached by undo or redo any more.
+    e.replace("x", true)
+    assert e.is_changed() && e.text() == "ax"
+    e.step_back()
+    assert e.is_changed()
+}
+
+test "Ctrl+D adds carets at the same word, and all of them are typed in and undone together" {
+    let e = edit("cost = 1\nprint(cost)\ncost, cost\n")
+    e.add_next()
+    assert e.selected() == "cost" && e.others.is_empty()
+    for _ in 0..3u64 { e.add_next() }
+    assert e.others.len() == 3
+    e.replace("p", true)
+    e.replace("q", true)
+    assert e.text() == "pq = 1\nprint(pq)\npq, pq\n"
+    e.go(.Right, false)
+    e.delete(.Left)
+    assert e.text() == "pq= 1\nprint(pq\npq pq"
+    e.step_back()
+    e.step_back()
+    // Undone, they're all there again with what they had selected.
+    assert e.text() == "cost = 1\nprint(cost)\ncost, cost\n" && !e.is_changed()
+    assert e.others.len() == 3 && e.selected() == "cost"
+    e.step_forward()
+    assert e.text() == "pq = 1\nprint(pq)\npq, pq\n" && e.others.len() == 3
+}
+
+test "lines move, and are commented out and back in" {
+    let e = edit("a\n  b\nc")
+    e.put(Pos { line: 1, at: 3 }, false)
+    e.move_lines(true)
+    assert e.text() == "a\nc\n  b" && e.caret == Pos { line: 2, at: 3 }
+    e.move_lines(true)
+    e.move_lines(false)
+    e.move_lines(false)
+    assert e.text() == "  b\na\nc" && e.caret.line == 0
+    e.go(.Top, false)
+    e.go(.Bottom, true)
+    e.comment("//", "")
+    assert e.text() == "//   b\n// a\n// c"
+    e.comment("//", "")
+    assert e.text() == "  b\na\nc"
+    e.put(Pos { line: 1, at: 1 }, false)
+    e.comment("<!--", "-->")
+    assert e.lines[1] == "<!-- a -->"
+    e.comment("<!--", "-->")
+    assert e.lines[1] == "a"
+    assert comment_of("py") == ("#", "") && comment_of("json") == ("", "") && comment_of("ts") == ("//", "")
+}
+
+test "replacing all is one change" {
+    let e = edit("One one\nnone\nTwo")
+    assert e.replace_all("ONE", "1") == 3
+    assert e.text() == "1 1\nn1\nTwo"
+    e.step_back()
+    assert e.text() == "One one\nnone\nTwo"
+    e.step_forward()
+    assert e.text() == "1 1\nn1\nTwo"
+}
+
+priv const BITS: [str; 9] = ["a", " ", "\n", "word", "é", "الخط", "👨‍👩‍👧", "\t", "中文"]
+
+priv fn sound(e: Editor) -> bool {
+    if e.caret.line >= e.lines.len() || e.anchor.line >= e.lines.len() { return false }
+    for p in [e.caret, e.anchor] { let s = e.lines[p.line]; if p.at > s.len() || !s.is_char_boundary(p.at) { return false } }
+    for o in e.others { for p in [o.0, o.1] { if p.line >= e.lines.len() { return false }; let s = e.lines[p.line]; if p.at > s.len() || !s.is_char_boundary(p.at) { return false } } }
+    true
+}
+
+test "any edits keep the caret on a letter, and undoing them all gives the file back" (seed: u64, mut t: std.Tape) {
+    let first = ""
+    for _ in 0..t.pick(12) { first.push(BITS[t.pick(9)]) }
+    let e = open_editor(first, Format {})
+    for _ in 0..t.pick(40) {
+        match t.pick(15) {
+            0 => e.replace(BITS[t.pick(9)], true)
+            1 => e.go(.Left, t.pick(2) == 1)
+            2 => e.go(.Right, t.pick(2) == 1)
+            3 => e.go(.WordLeft, t.pick(2) == 1)
+            4 => e.go(.Top, false)
+            5 => e.go(.Bottom, t.pick(2) == 1)
+            6 => e.delete(.Left)
+            7 => e.enter()
+            8 => e.move_lines(t.pick(2) == 1)
+            9 => e.add_next()
+            10 => e.comment("//", "")
+            11 => { let _ = e.replace_all(BITS[t.pick(9)], BITS[t.pick(9)]) }
+            12 => e.delete(.Right)
+            13 => e.delete(.WordRight)
+            _ => e.tab(t.pick(2) == 1)
+        }
+        assert sound(e)
+    }
+    let last = e.text()
+    let n: u64 = 0
+    while e.undo.len() > 0 && n < 5000 { e.step_back(); n += 1 }
+    assert e.text() == first
+    while e.redo.len() > 0 && n < 10000 { e.step_forward(); n += 1 }
+    assert e.text() == last
+}
+
+test "moving the last line down with everything to the end selected doesn't trap" {
+    let e = edit("a\nb\n")
+    e.put(Pos { line: 1, at: 0 }, false)
+    e.put(Pos { line: 2, at: 0 }, true)
+    e.move_lines(true)
+    assert e.caret.line < e.lines.len() && e.anchor.line < e.lines.len()
+}
+
+test "the caret goes over a flag, a family and marked Arabic as one letter" {
+    for s in ["\u{1F1E6}\u{1F1EA}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{0628}\u{06E1}"] {
+        let e = edit(s)
+        e.go(.Right, false)
+        assert e.caret.at == s.len()
+        e.delete(.Left)
+        assert e.text() == ""
+    }
+}
+
+test "selections that come to lie over each other become one" {
+    let e = edit("cost cost cost")
+    e.put(Pos { line: 0, at: 0 }, false)
+    for _ in 0..2u64 { e.add_next() }
+    for _ in 0..2u64 { e.go(.WordRight, true) }
+    e.delete(.Left)
+    assert !e.text().contains("cost cost")
+    let f = edit("aaa")
+    f.put(Pos { line: 0, at: 1 }, false)
+    f.put(Pos { line: 0, at: 3 }, true)
+    f.add_next()
+    f.delete(.Right)
+    assert f.text() == "" && f.others.is_empty()
+    f.step_back()
+    assert f.text() == "aaa"
+}
+
+test "with several carets each line goes in and out by itself" {
+    let e = edit("    x cost y\nz cost w")
+    e.put(Pos { line: 0, at: 6 }, false)
+    for _ in 0..2u64 { e.add_next() }
+    e.tab(false)
+    assert e.text() == "        x cost y\n    z cost w"
+    e.tab(true)
+    e.tab(true)
+    assert e.text() == "x cost y\nz cost w" && e.others.len() == 1
+    e.replace("price", false)
+    assert e.text() == "x price y\nz price w"
+    for _ in 0..4u64 { e.step_back() }
+    assert e.text() == "    x cost y\nz cost w"
+}
+
+test "a new line at each caret starts where its own line does" {
+    let e = edit("  one,\ntwo,")
+    e.put(Pos { line: 0, at: 5 }, false)
+    e.put(Pos { line: 0, at: 6 }, true)
+    e.add_next()
+    e.go(.Right, false)
+    e.enter()
+    assert e.text() == "  one,\n  \ntwo,\n"
+}
+
+test "words are found beside letters that change their size" {
+    let e = edit("İstanbul Cost")
+    assert e.find("Cost", true) && e.selected() == "Cost"
+    assert e.replace_all("cost", "price") == 1 && e.text() == "İstanbul price"
+}
+
+test "one undo takes back a replace-all in a file with thousands of lines" {
+    let e = edit("price 1\n".repeat(5000))
+    assert e.replace_all("price", "cost") == 5000 && e.text() == "cost 1\n".repeat(5000)
+    e.step_back()
+    assert e.text() == "price 1\n".repeat(5000) && !e.is_changed()
+}
+
+priv fn code(text: str) -> Editor {
+    let e = edit(text)
+    know_code(mut e, "/a/b.py")
+    e
+}
+
+priv fn strike(mut e: Editor, keys: str) {
+    for i in 0..keys.len() { e.typed(keys[i..i + 1].clone()) }
+}
+
+test "in code a line after an opening bracket or a colon goes further in" {
+    let e = code("  if x:")
+    e.go(.Bottom, false)
+    e.enter()
+    assert e.text() == "  if x:\n  ${e.unit}"
+    let f = code("")
+    strike(mut f, "f(")
+    f.enter()
+    assert f.text() == "f(\n${f.unit}\n)" && f.caret == Pos { line: 1, at: f.unit.len() }
+    f.step_back()
+    assert !f.text().contains("\n")
+    let plain = edit("Shopping:")
+    plain.go(.Bottom, false)
+    plain.enter()
+    strike(mut plain, "(")
+    assert plain.text() == "Shopping:\n("
+}
+
+test "in code brackets and quotes come in pairs, and are typed over" {
+    let e = code("")
+    strike(mut e, "f(\"a\", [1])")
+    assert e.text() == "f(\"a\", [1])" && e.caret.at == e.text().len()
+    let f = code("word")
+    strike(mut f, "(")
+    assert f.text() == "(word"
+    let g = code("")
+    strike(mut g, "don't")
+    assert g.text() == "don't"
+    let h = code("")
+    strike(mut h, "\"\"\"")
+    assert h.text() == "\"\"\""
+}
+
+test "deleting an opening bracket takes the closing one that came with it" {
+    let e = code("")
+    strike(mut e, "f(")
+    e.delete(.Left)
+    assert e.text() == "f"
+    let f = code("f()")
+    f.put(Pos { line: 0, at: 2 }, false)
+    f.delete(.Left)
+    assert f.text() == "f)"
+}
+
+test "a bracket goes around what's selected, and a closing one on its own line goes back out" {
+    let e = code("a b")
+    e.put(Pos { line: 0, at: 2 }, false)
+    e.put(Pos { line: 0, at: 3 }, true)
+    strike(mut e, "(")
+    assert e.text() == "a (b)" && e.selected() == "b"
+    let f = code("{\n    ")
+    f.go(.Bottom, false)
+    strike(mut f, "}")
+    assert f.text() == "{\n}"
+}
+
+test "taking letters away is undone a word at a time, with the caret where it was" {
+    let e = edit("one two")
+    e.go(.LineEnd, false)
+    for _ in 0..5u64 { e.delete(.Left) }
+    assert e.text() == "on"
+    e.step_back()
+    assert e.text() == "one " || e.text() == "one"
+    e.step_back()
+    assert e.text() == "one two" && e.caret == Pos { line: 0, at: 7 } && e.anchor == e.caret
+    e.go(.LineStart, false)
+    for _ in 0..3u64 { e.delete(.Right) }
+    assert e.text() == " two" && e.undo.len() == 1
+}
+
+test "typing something and taking it away again isn't a change" {
+    let e = edit("ab")
+    e.replace("x", true)
+    e.go(.Right, false)
+    e.go(.Left, false)
+    e.delete(.Left)
+    assert e.text() == "ab" && !e.is_changed()
+}
+
+test "word by word the caret stops at the end of words and of other signs" {
+    let e = edit("foo.bar(x)  — é中文。b")
+    let stops: Vec<u64> = []
+    for _ in 0..9u64 { e.go(.WordRight, false); stops.push(e.caret.at) }
+    let s = e.text()
+    assert stops[0..6] == [3u64, 4, 7, 8, 9, 10]
+    assert s[0..stops[6]] == "foo.bar(x)  —" && s[0..stops[7]] == "foo.bar(x)  — é中文" && s[0..stops[8]] == "foo.bar(x)  — é中文。"
+    let f = edit("a = b();   ")
+    f.go(.LineEnd, false)
+    f.delete(.WordLeft)
+    assert f.text() == "a = b();"
+    f.delete(.WordLeft)
+    assert f.text() == "a = b"
+    f.go(.LineStart, false)
+    f.delete(.WordRight)
+    assert f.text() == " = b"
+    f.delete(.WordRight)
+    assert f.text() == " b"
+}
+
+test "a double click takes the word on either side of it, or the signs" {
+    let e = edit("a foo() b")
+    for (at, want) in [(3u64, "foo"), (5, "foo"), (6, "()"), (9, "b"), (0, "a")] { e.pick_word(Pos { line: 0, at }); assert e.selected() == want }
+}
+
+test "the indent is the one most lines have" {
+    assert edit("a\n  b\n    c\n").unit == "  " && edit("a\n        b\nc\n    d\ne\n    f").unit == "    " && edit("a\n\tb").unit == "\t" && edit("x").unit == "  "
+}
+
+test "in a line of Arabic the arrow keys go the way they point" {
+    let e = edit("مرحبا")
+    assert e.turned(.Left) == .Right && e.turned(.WordRight) == .WordLeft && edit("a م").turned(.Left) == .Left
+}

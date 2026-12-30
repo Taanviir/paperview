@@ -1,0 +1,225 @@
+/// A CFF font made from outlines, for faces whose glyphs are not TrueType.
+namespace pdfsave
+
+priv fn put_index(mut out: Vec<u8>, items: [Vec<u8>]) {
+    out.push_u16_be(items.len().to_u16())
+    if items.len() == 0 { return }
+    out.push(4)
+    let at: u32 = 1
+    out.push_u32_be(at)
+    for x in items {
+        at += x.len().to_u32()
+        out.push_u32_be(at)
+    }
+    for x in items { out.push_bytes(x) }
+}
+
+/// A whole number in a dictionary, always five bytes so that places can be filled in later.
+priv fn put_long(mut out: Vec<u8>, n: u64) {
+    out.push(29)
+    out.push_u32_be(n.to_u32())
+}
+
+/// A decimal in a dictionary.
+priv fn put_decimal(mut out: Vec<u8>, x: f64) {
+    let text: Vec<u8> = []
+    put_num(mut text, x, 10)
+    let nibbles: Vec<u8> = []
+    for c in text {
+        nibbles.push(if c == '.' { 10 } else if c == '-' { 14 } else { c - '0' })
+    }
+    nibbles.push(15)
+    if nibbles.len() % 2 == 1 { nibbles.push(15) }
+    out.push(30)
+    for i in 0..nibbles.len() / 2 { out.push(nibbles[i * 2] * 16 + nibbles[i * 2 + 1]) }
+}
+
+/// A number in a glyph's program: whole where it can be, else in 65536ths.
+priv fn put_step(mut out: Vec<u8>, x: f64) {
+    let n = x.round()
+    if (x - n).abs() > 1.0e-4 {
+        out.push(255)
+        out.push_u32_be((std.f64.clamp(x, -32_000.0, 32_000.0) * 65_536.0).round().to_i32().to_u32())
+        return
+    }
+    let v = std.f64.clamp(n, -32_000.0, 32_000.0).to_i32()
+    if v >= -107 && v <= 107 {
+        out.push((v + 139).to_u8())
+    } else if v >= 108 && v <= 1131 {
+        out.push(((v - 108) / 256 + 247).to_u8())
+        out.push(((v - 108) % 256).to_u8())
+    } else if v <= -108 && v >= -1131 {
+        out.push(((0 - v - 108) / 256 + 251).to_u8())
+        out.push(((0 - v - 108) % 256).to_u8())
+    } else {
+        out.push(28)
+        out.push_u16_be(v.to_u16())
+    }
+}
+
+/// Draws relative to where the pen is, in font units. Steps are taken from rounded places, so
+/// rounding does not add up along an outline.
+priv struct Tracer { x: f64 = 0.0, y: f64 = 0.0, out: Vec<u8> = [], held: u64 = 0, op: u8 = 0, units: f64 }
+
+fn Tracer.flush(mut t: Tracer) {
+    if t.held > 0 { t.out.push(t.op) }
+    t.held = 0
+}
+
+fn Tracer.step(mut t: Tracer, op: u8, points: [(f64, f64)]) {
+    if t.op != op || t.held + points.len() * 2 > 48 { t.flush() }
+    t.op = op
+    for p in points {
+        let x = settle(p.0 * t.units)
+        let y = settle(p.1 * t.units)
+        put_step(mut t.out, x - t.x)
+        put_step(mut t.out, y - t.y)
+        t.x = x
+        t.y = y
+        t.held += 2
+    }
+}
+
+/// Outlines come back from ems a hair off the whole units they were drawn in.
+priv fn settle(x: f64) -> f64 {
+    if !x.is_finite() { return 0.0 }
+    let n = x.round()
+    if (x - n).abs() < 0.002 { n } else { (x * 256.0).round() / 256.0 }
+}
+
+priv const LINE: u8 = 5
+priv const CURVE: u8 = 8
+priv const MOVE: u8 = 21
+
+priv fn program_of(face: font.Face, gid: u32, units: f64, mut box: svg.BBox) -> Vec<u8> {
+    let t = Tracer { units }
+    put_step(mut t.out, (face.advance(gid) * units * 100.0).round() / 100.0)
+    let path = svg.path_buf_new(64)
+    face.outline(gid, mut path)
+    let b = svg.path_bbox(path)
+    if b.valid {
+        svg.bbox_include(mut box, b.min_x * units, b.min_y * units)
+        svg.bbox_include(mut box, b.max_x * units, b.max_y * units)
+    }
+    let (px, py) = (0.0f64, 0.0f64)
+    let (sx, sy) = (0.0f64, 0.0f64)
+    let open = false
+    for c in path.cmds {
+        if !(c is .Move { .. } | .Close) && !open {
+            t.flush()
+            t.step(MOVE, [(px, py)])
+            t.flush()
+            open = true
+        }
+        match c {
+            .Move { x, y } => {
+                px = x
+                py = y
+                sx = x
+                sy = y
+                open = false
+            }
+            .Line { x, y } => {
+                t.step(LINE, [(x, y)])
+                px = x
+                py = y
+            }
+            .Quad { cx, cy, x, y } => {
+                t.step(CURVE, [(px + (cx - px) * 2.0 / 3.0, py + (cy - py) * 2.0 / 3.0), (x + (cx - x) * 2.0 / 3.0, y + (cy - y) * 2.0 / 3.0), (x, y)])
+                px = x
+                py = y
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                t.step(CURVE, [(c1x, c1y), (c2x, c2y), (x, y)])
+                px = x
+                py = y
+            }
+            .Close => {
+                px = sx
+                py = sy
+                open = false
+            }
+        }
+        if t.out.len() > 60_000 { break }
+    }
+    t.flush()
+    t.out.push(14)
+    std.mem.take(mut t.out)
+}
+
+/// A CID-keyed font in which glyph `i`, the character `i`, is `gids[i]` of the face. Answers the
+/// font and the box around all its glyphs in thousandths of an em.
+priv fn make_cff(face: font.Face, gids: [u32], name: str) -> (Vec<u8>, svg.BBox) {
+    let units = units_of(face)
+    let box = svg.bbox_empty()
+    let programs: Vec<Vec<u8>> = []
+    for gid in gids { programs.push(program_of(face, gid, units, mut box)) }
+    let count = gids.len()
+
+    let out: Vec<u8> = [1, 0, 4, 4]
+    put_index(mut out, [std.bytes.of_str(name)])
+    let top_at = out.len()
+    let top: Vec<u8> = []
+    let tail: Vec<u8> = []
+    let places: [u64; 4] = [0; 4]
+    // The first pass finds out how long everything is, the second writes the places.
+    for _ in 0..2 {
+        top.clear()
+        for n in [391u64, 392, 0] { put_long(mut top, n) }
+        top.push_bytes(b"\x0c\x1e")
+        if units != 1000.0 {
+            for x in [1.0 / units, 0.0, 0.0, 1.0 / units, 0.0, 0.0] { put_decimal(mut top, x) }
+            top.push_bytes(b"\x0c\x07")
+        }
+        for x in [box.min_x.floor(), box.min_y.floor(), box.max_x.ceil(), box.max_y.ceil()] {
+            top.push(29)
+            top.push_u32_be(x.to_i32().to_u32())
+        }
+        top.push(5)
+        put_long(mut top, count)
+        top.push_bytes(b"\x0c\x22")
+        put_long(mut top, places[0])
+        top.push(15)
+        put_long(mut top, places[1])
+        top.push_bytes(b"\x0c\x25")
+        put_long(mut top, places[2])
+        top.push(17)
+        put_long(mut top, places[3])
+        top.push_bytes(b"\x0c\x24")
+
+        tail.clear()
+        put_index(mut tail, [std.bytes.of_str("Adobe"), std.bytes.of_str("Identity")])
+        put_index(mut tail, [])
+        let base = top_at + top.len() + 11
+        places[0] = base + tail.len()
+        tail.push(2)
+        tail.push_u16_be(1)
+        tail.push_u16_be(if count > 2 { (count - 2).to_u16() } else { 0 })
+        places[1] = base + tail.len()
+        tail.push(3)
+        tail.push_u16_be(1)
+        tail.push_u16_be(0)
+        tail.push(0)
+        tail.push_u16_be(count.to_u16())
+        places[2] = base + tail.len()
+        put_index(mut tail, programs)
+        let private = base + tail.len()
+        tail.push_bytes(b"\x8b\x14\x8b\x15")
+        places[3] = base + tail.len()
+        let one: Vec<u8> = []
+        put_long(mut one, 4)
+        put_long(mut one, private)
+        one.push(18)
+        put_index(mut tail, [move one])
+    }
+    put_index(mut out, [move top])
+    out.push_bytes(tail)
+    let k = 1000.0 / units
+    (out, svg.BBox { valid: box.valid, min_x: box.min_x * k, min_y: box.min_y * k, max_x: box.max_x * k, max_y: box.max_y * k })
+}
+
+test "steps in every size of number" {
+    let out: Vec<u8> = []
+    for x in [0.0f64, 107.0, 108.0, 1131.0, -108.0, -1131.0, 1132.0, 0.5] { put_step(mut out, x) }
+    assert out == [139, 246, 247, 0, 250, 255, 251, 0, 254, 255, 28, 4, 108, 255, 0, 0, 128, 0]
+}

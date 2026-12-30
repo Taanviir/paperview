@@ -1,0 +1,24 @@
+/// The stream of a compound file that holds an xls workbook.
+namespace sheet
+
+/// Zero past the end, so a cut-off record reads as empty.
+@inline
+priv fn u16_at(s: [u8], at: u64) -> u64 { if at + 2 <= s.len() { std.bytes.load_u16_le(s, at).to_u64() } else { 0 } }
+
+@inline
+priv fn u32_at(s: [u8], at: u64) -> u64 { if at + 4 <= s.len() { std.bytes.load_u32_le(s, at).to_u64() } else { 0 } }
+
+@inline
+priv fn u8_at(s: [u8], at: u64) -> u64 { if at < s.len() { s[at].to_u64() } else { 0 } }
+
+/// The stream named `Workbook`, or `Book` in files of Excel 5 and 95. Only the root's own streams
+/// count: an embedded workbook has a folder to itself.
+priv fn book_stream(move s: Vec<u8>) -> Vec<u8> fails { Error } {
+    let got: Option<ole.Files> = try ole.open(move s)
+    let .Some(f) = got else { fail .Malformed }
+    if f.find("EncryptedPackage").is_some() { fail .Encrypted }
+    let at = f.find("Workbook")
+    if at is .None { at = f.find("Book") }
+    let .Some(i) = at else { fail .Malformed }
+    f.read(i)
+}

@@ -1,0 +1,855 @@
+/// Spreadsheets, drawn as a sheet of paper on the desk: only the cells that are used, and of those
+/// only the ones in view.
+namespace paperview
+
+/// Rows from one up to another.
+@derive(Copy, Eq, Show)
+pub struct Rows { pub from: u64 = 0, pub to: u64 = 0 }
+
+/// The open sheet, and where each of its columns and rows starts, in points.
+pub struct Table {
+    pub book: sheet.Book
+    pub sheet: sheet.Sheet
+    pub xs: Vec<f64> = [0.0, 0.0]
+    pub ys: Vec<f64> = [0.0, 0.0]
+    /// The columns have other widths than the rows' heights were worked out for.
+    pub stale: bool = false
+    /// How wide the row numbers are.
+    pub head_w: f64 = 30.0
+    /// The row with the headings, and the rows that stay in view, from one up to another.
+    pub heads: Option<u64> = .None
+    pub pin: Rows = Rows {}
+    /// The other workbook has the sheet that shows, and this one doesn't.
+    pub gone: bool = false
+    /// What's said over the sheet.
+    pub note: str = ""
+    /// The cells selected: first row and column, last row and column.
+    pub sel: Option<(u64, u64, u64, u64)> = .None
+    /// Those are a row that's read at the side.
+    pub reading: bool = false
+    /// What a formula reads.
+    pub lit: Vec<(u64, u64, u64, u64)> = []
+    /// Those agents say something about, whether they stand out, and whether it's only a line around them.
+    pub said: Vec<((u64, u64, u64, u64), bool, bool)> = []
+    /// Cells that differ from the other workbook's, by row and column, in `differ_rgb`.
+    pub differs: Set<(u64, u64)> = Set.new()
+    pub differ_rgb: u32 = 0
+    /// Where the rows start when none are left out, what those left have, and which are out.
+    pub all_ys: Vec<f64> = [0.0, 0.0]
+    pub only: Vec<Only> = []
+    pub out: Vec<bool> = []
+    /// The size and the letters most of its text has.
+    pub usual: f64 = 11.0
+    pub family: str = "Calibri"
+    pub ruler: Ruler = Ruler {}
+    /// The merged cells in each row, and apart from those the ones over very many rows.
+    pub joined: Map<u64, Vec<u64>> = Map.new<u64, Vec<u64>>()
+    pub tall: Vec<u64> = []
+}
+
+/// What the window knows of it. `x` and `y` are how far it's scrolled, in points.
+pub struct TableInfo {
+    pub names: Vec<str>
+    /// Which of those the file hides.
+    pub hides: Vec<bool> = []
+    pub active: u64 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub px_w: u32 = 0
+    pub px_h: u32 = 0
+    /// Where columns and rows start, as the user has set them, and as they were.
+    pub xs: Vec<f64> = [0.0, 0.0]
+    pub ys: Vec<f64> = [0.0, 0.0]
+    pub first_xs: Vec<f64> = [0.0, 0.0]
+    pub head_w: f64 = 30.0
+    pub pin: Rows = Rows {}
+    pub frozen_cols: u64 = 0
+    /// The first that are used, and whether something is said over the sheet.
+    pub first_row: u64 = 0
+    pub first_col: u64 = 0
+    pub noted: bool = false
+    pub sel: Option<(u64, u64, u64, u64)> = .None
+    /// Where picking those began and how far it has come, when it began at a cell.
+    pub walk: Option<Walk> = .None
+    /// How far the row of sheet names is scrolled, and what the mouse is over.
+    pub tabs: f32 = 0.0
+    pub tab_near: Option<u64> = .None
+    pub hover: TableGrip = .None
+    /// Where the mouse was last while it held something.
+    pub at_x: f32 = 0.0
+    pub at_y: f32 = 0.0
+    /// Goes up when a column's width changes.
+    pub rev: u64 = 0
+    pub grip: TableGrip = .None
+    pub only: Vec<Only> = []
+    /// The row being read by itself, what it's called, and its values under their headings.
+    pub row: Option<u64> = .None
+    pub title: str = ""
+    pub values: Vec<(str, str)> = []
+    /// What the bar says of the cells picked, what they offer, and what it was worked out for.
+    pub says: Vec<(str, bool)> = []
+    pub offers: Vec<Offer> = []
+    pub said_for: Option<(u64, Option<(u64, u64, u64, u64)>, u64)> = .None
+    pub lit: Vec<(u64, u64, u64, u64)> = []
+    pub away: Option<Away> = .None
+    pub kept: Vec<KeptSheet> = []
+    /// What `image` was drawn for.
+    pub drawn: Option<TableShot> = .None
+}
+
+/// What the mouse holds: cells from one on, whole columns or rows, or a column's edge.
+@derive(Copy, Eq)
+pub enum TableGrip { None, Cells { row: u64, col: u64 }, Cols { col: u64 }, Rows { row: u64 }, Edge { col: u64 } }
+
+@derive(Copy, Eq)
+pub struct TableShot { pub sel: Option<(u64, u64, u64, u64)>, pub reading: bool, pub rev: u64, pub x: f64, pub y: f64, pub w: f32, pub h: f32, pub sharp: f32, pub dark: bool, pub active: u64, pub lit: u64, pub said: u64 }
+
+/// How high the column letters are.
+pub const HEAD_H: f64 = 16.875
+/// The desk around the paper, and the line over it that says what the file hides.
+priv const LEFT: f64 = 18.0
+priv const TOP: f64 = 4.5
+priv const UNDER: f64 = 30.0
+priv const NOTE_H: f64 = 18.0
+/// Headings that would take up more than this scroll away.
+priv const MOST_PINNED: f64 = 210.0
+
+pub fn open_table(move book: sheet.Book, active: u64) -> Table fails { sheet.Error } {
+    let s = book.load(active)?
+    let t = Table { book: move book, sheet: move s }
+    let (cols, rows) = (std.num.max(t.sheet.cols, 1), std.num.max(t.sheet.rows, 1))
+    t.xs = [if c <= t.sheet.first_col { 0.0 } else { (c - t.sheet.first_col).to_f64() * 60.0 } for c in 0..=cols]
+    t.ys = [if r <= t.sheet.first_row { 0.0 } else { (r - t.sheet.first_row).to_f64() * HEAD_H } for r in 0..=rows]
+    t.all_ys = t.ys.clone()
+    for i in 0..t.sheet.merges.len() {
+        let m = t.sheet.merges[i]
+        if m.rows > 1000 { t.tall.push(i); continue }
+        for r in m.row.to_u64()..std.num.min((m.row + m.rows).to_u64(), rows) {
+            let all = t.joined.get_cloned(r) ?? []
+            all.push(i)
+            t.joined.insert(r, move all)
+        }
+    }
+    if heading_rows(t.book, t.sheet) is .Some(p) { t.pin = p; t.heads = .Some(p.to - 1) }
+    t.note = hidden_in(t.sheet)
+    t
+}
+
+/// Opens a sheet and gives its columns and rows their sizes.
+pub fn fitted_table(move book: sheet.Book, active: u64, mut set: layout.Book) -> Table needs { layout.FontFiles } fails { sheet.Error } {
+    let t = open_table(move book, active)?
+    t.lay_out(mut set)
+    t
+}
+
+/// What to say of rows and columns that Excel wouldn't show, of those that hold something.
+priv fn hidden_in(s: sheet.Sheet) -> str {
+    let rows: u64 = 0
+    let held = Vec.filled<bool>(s.cols, false)
+    let any = false
+    for c in 0..s.cols { any = any || s.col_hidden(c) }
+    for r in s.first_row..s.rows {
+        let hides = s.row_hidden(r)
+        if !hides && !any { continue }
+        let some = false
+        for c in s.row(r) { if c.text != "" { some = true; if any && c.col.to_u64() < s.cols { held[c.col] = true } } }
+        if hides && some { rows += 1 }
+    }
+    let cols: u64 = 0
+    for c in 0..s.cols { if held[c] && s.col_hidden(c) { cols += 1 } }
+    let said: Vec<str> = []
+    if rows > 0 { said.push("${grouped(rows.to_f64(), 0, 0)} ${if rows == 1 { "row" } else { "rows" }}") }
+    if cols > 0 { said.push("${grouped(cols.to_f64(), 0, 0)} ${if cols == 1 { "column" } else { "columns" }}") }
+    if said.is_empty() { return "" }
+    "${std.text.join(said, " and ")} ${if rows + cols == 1 { "is" } else { "are" }} hidden in this file, and shown here in grey."
+}
+
+/// The rows to keep in view: those frozen in Excel, or a table's headings, or the first row that reads like
+/// headings: text all along it, over rows with numbers or a different look.
+priv fn heading_rows(book: sheet.Book, s: sheet.Sheet) -> Option<Rows> {
+    if s.frozen_rows > s.first_row { return .Some(Rows { from: s.first_row, to: s.frozen_rows }) }
+    if s.table_head is .Some(h) { return .Some(Rows { from: h, to: h + 1 }) }
+    let filled: Vec<u64> = []
+    let most: u64 = 0
+    for r in s.first_row..std.num.min(s.first_row + 30, s.rows) {
+        let n: u64 = 0
+        for c in s.row(r) { if c.text != "" { n += 1 } }
+        filled.push(n)
+        most = std.num.max(most, n)
+    }
+    for i in 0..std.num.min(filled.len(), 10) {
+        let r = s.first_row + i
+        if r + 1 >= s.rows { break }
+        if filled[i] < 2 || filled[i] * 10 < most * 6 { continue }
+        for c in s.row(r) { if c.kind == .Number || c.kind == .Error || c.text.len() > 80 { return .None } }
+        let differs = book.is_plain()
+        for c in s.row(r + 1) { if c.kind == .Number || c.kind == .Error { differs = true } }
+        for c in s.row(r) { if c.text != "" && !same_look(book.styles[c.style], book.styles[s.style_at(r + 1, c.col.to_u64())]) { differs = true } }
+        return if differs { .Some(Rows { from: r, to: r + 1 }) } else { .None }
+    }
+    .None
+}
+
+priv fn same_look(a: sheet.Style, b: sheet.Style) -> bool {
+    a.bold == b.bold && a.italic == b.italic && a.underline == b.underline && a.size == b.size && a.family == b.family && a.color == b.color && a.fill == b.fill
+        && a.across == b.across && a.top == b.top && a.bottom == b.bottom && a.left == b.left && a.right == b.right
+}
+
+/// Lets the window know where everything is.
+pub fn Table.tell(t: Table, mut i: TableInfo) {
+    i.xs = t.xs.clone()
+    i.ys = t.ys.clone()
+    i.head_w = t.head_w
+    i.pin = t.pin
+    i.frozen_cols = t.sheet.frozen_cols
+    i.first_row = t.sheet.first_row
+    i.first_col = t.sheet.first_col
+    i.noted = t.note != ""
+}
+
+priv fn far_edge(edges: Vec<f64>) -> f64 { edges[edges.len() - 1] }
+
+/// Where the parts of a sheet are on the screen. The letters, the numbers, the headings and the frozen columns stop
+/// at the window's edge while the rest goes on.
+@derive(Copy)
+pub struct Parts {
+    /// Where the first column and row start, or would if they weren't kept in view.
+    pub dx: f64
+    pub dy: f64
+    /// The paper's corner, and where the letters and numbers end.
+    pub left: f64
+    pub top: f64
+    pub cells_x: f64
+    pub cells_y: f64
+    /// Where the frozen columns end, and the rows kept in view start and end.
+    pub fixed_x: f64
+    pub pin_y: f64
+    pub pin_end: f64
+}
+
+priv fn parts_at(xs: Vec<f64>, ys: Vec<f64>, head_w: f64, pin: Rows, fixed: u64, x: f64, y: f64) -> Parts {
+    let left = std.f64.max(-x, 0.0)
+    let top = std.f64.max(-y, 0.0)
+    let dy = HEAD_H - y
+    let kept = if ys[pin.to] - ys[pin.from] > MOST_PINNED { Rows {} } else { pin }
+    let pin_y = if kept.to > kept.from { std.f64.max(ys[kept.from] + dy, top + HEAD_H) } else { top + HEAD_H }
+    Parts { dx: head_w - x, dy: dy, left: left, top: top, cells_x: left + head_w, cells_y: top + HEAD_H, fixed_x: left + head_w + xs[fixed], pin_y: pin_y, pin_end: pin_y + ys[kept.to] - ys[kept.from] }
+}
+
+priv fn over_sheet(noted: bool) -> f64 { if noted { TOP + NOTE_H } else { TOP } }
+
+/// Where things are in the window as it's scrolled.
+pub fn TableInfo.parts(t: TableInfo) -> Parts { parts_at(t.xs, t.ys, t.head_w, t.pin, std.num.min(t.frozen_cols, t.xs.len() - 1), t.x - LEFT, t.y - over_sheet(t.noted)) }
+
+/// How much there is to scroll over, the desk around the paper counted in.
+pub fn TableInfo.size(t: TableInfo) -> (f64, f64) { (2.0 * LEFT + t.head_w + far_edge(t.xs), over_sheet(t.noted) + HEAD_H + far_edge(t.ys) + UNDER) }
+
+/// Whether a point is on the sheet, its letters and numbers counted in.
+pub fn TableInfo.has(t: TableInfo, x: f64, y: f64) -> bool {
+    let p = t.parts()
+    far_edge(t.ys) > 0.0 && x >= p.left && y >= p.top && x < std.f64.max(far_edge(t.xs) + p.dx, p.fixed_x) && y < std.f64.max(far_edge(t.ys) + p.dy, p.pin_end)
+}
+
+pub fn TableInfo.on_cells(t: TableInfo, x: f64, y: f64) -> bool { let p = t.parts(); t.has(x, y) && x > p.cells_x && y > p.cells_y }
+
+/// The row and column under a point of the view, both in points. Points over the letters or the numbers, or off the
+/// paper, count as the nearest one in view.
+pub fn cell_under(t: TableInfo, x: f64, y: f64) -> (u64, u64) {
+    let p = t.parts()
+    let ax = std.f64.max(x, p.cells_x)
+    let ay = std.f64.max(y, p.cells_y)
+    let cx = if ax < p.fixed_x { ax - p.cells_x } else { ax - p.dx }
+    let cy = if ay >= p.pin_y && ay < p.pin_end { ay - p.pin_y + t.ys[t.pin.from] } else { ay - p.dy }
+    (index_at(t.ys, std.f64.min(cy, far_edge(t.ys) - 0.01)), index_at(t.xs, std.f64.min(cx, far_edge(t.xs) - 0.01)))
+}
+
+/// The column whose right edge is at a point over the letters.
+pub fn edge_under(t: TableInfo, x: f64, y: f64) -> Option<u64> {
+    let p = t.parts()
+    if y < p.top || y > p.cells_y || x < p.cells_x { return .None }
+    let (_, c) = cell_under(t, x, y)
+    let shift = if x < p.fixed_x { p.cells_x } else { p.dx }
+    if std.f64.abs(t.xs[c + 1] + shift - x) < 3.5 { return .Some(c) }
+    if c > t.first_col && std.f64.abs(t.xs[c] + shift - x) < 3.5 { return .Some(c - 1) }
+    .None
+}
+
+/// How far a point is from the left of a column.
+pub fn into_column(t: TableInfo, col: u64, x: f64) -> f64 { let p = t.parts(); x - t.xs[col] - (if col < t.frozen_cols { p.cells_x } else { p.dx }) }
+
+/// Makes a column `w` points wide.
+pub fn widen(mut t: TableInfo, col: u64, w: f64) {
+    let by = std.f64.max(std.f64.min(w, 900.0), 18.0) - (t.xs[col + 1] - t.xs[col])
+    for i in col + 1..t.xs.len() { t.xs[i] += by }
+    t.rev += 1
+}
+
+/// Scrolls a cell into a view `w` by `h`, unless it's there already: to the middle, or with `near` no further than it takes.
+pub fn bring(mut t: TableInfo, row: u64, col: u64, w: f64, h: f64, near: bool = false) {
+    let p = t.parts()
+    let top = over_sheet(t.noted)
+    // One larger than the view shows from its start.
+    if row < t.pin.from || row >= t.pin.to {
+        let under = if row < t.pin.from { p.cells_y } else { p.pin_end }
+        let first = t.ys[row] + top - (if row < t.pin.from { 0.0 } else { p.pin_end - p.pin_y })
+        if t.ys[row] + p.dy < under { t.y = first }
+        else if t.ys[row + 1] + p.dy > h - 20.0 { t.y = std.f64.min(first, t.ys[row + 1] + top + HEAD_H - if near { h - 20.0 } else { h / 2.0 }) }
+    }
+    if col >= t.frozen_cols {
+        let first = t.xs[col] + LEFT - t.xs[t.frozen_cols]
+        if t.xs[col] + p.dx < p.fixed_x { t.x = first }
+        else if t.xs[col + 1] + p.dx > w - 10.0 { t.x = std.f64.min(first, t.xs[col + 1] + LEFT + t.head_w - if near { w - 10.0 } else { w / 2.0 }) }
+    }
+}
+
+/// The selected cells as text, tabs between the columns, the way Excel takes them.
+pub fn cells_text(t: Table, sel: (u64, u64, u64, u64)) -> str {
+    let out = ""
+    let some = false
+    for r in sel.0..=std.num.min(sel.2, std.num.max(t.sheet.rows, 1) - 1) {
+        if t.is_out(r) { continue }
+        if some { out.push("\r\n") }
+        some = true
+        let begun = false
+        for c in sel.1..=std.num.min(sel.3, std.num.max(t.sheet.cols, 1) - 1) {
+            if begun { out.push("\t") }
+            begun = true
+            if t.sheet.cell(r, c) is .Some(x) {
+                if x.text.contains("\n") || x.text.contains("\t") || x.text.contains("\"") { out.push("\"${x.text.replace("\"", "\"\"")}\"") } else { out.push(x.text) }
+            }
+        }
+    }
+    out
+}
+
+/// The column or row that holds `at`.
+pub fn index_at(edges: Vec<f64>, at: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = edges.len() - 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if edges[mid + 1] <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// 0 is A, 26 is AA.
+pub fn column_name(c: u64) -> str {
+    let n = c
+    let out = ""
+    loop {
+        let letter = std.bytes.Bytes.new()
+        letter.push_byte('A' + (n % 26).to_u8())
+        out = "${letter.to_str() ?? ""}$out"
+        if n < 26 { break }
+        n = n / 26 - 1
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Inks { desk: svg.Rgba8, paper: svg.Rgba8, text: svg.Rgba8, line: svg.Rgba8, pinned: svg.Rgba8, head: svg.Rgba8, muted: svg.Rgba8, link: svg.Rgba8, accent: svg.Rgba8, picked: svg.Rgba8, picked_text: svg.Rgba8, wrong: svg.Rgba8, dark: bool }
+
+priv fn tone(rgb: u32, a: u8 = 255) -> svg.Rgba8 { svg.rgba((rgb >> 16 & 255).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8(), a) }
+
+priv fn faded(c: svg.Rgba8, a: u8) -> svg.Rgba8 { svg.rgba(c.r, c.g, c.b, a) }
+
+priv fn inks(dark: bool) -> Inks {
+    if dark {
+        Inks { desk: tone(0x1c1c20), paper: tone(0x232328), text: tone(0xe4e4e9), line: tone(0x38383f), pinned: tone(0x3a3a42), head: tone(0x2e2e34), muted: tone(0x9b9ba5), link: tone(0x8fb0ff), accent: tone(0x5f8cf5), picked: tone(0x273657), picked_text: tone(0xc6d5ff), wrong: tone(0xc62828), dark: true }
+    } else {
+        Inks { desk: tone(0xe8e8ea), paper: tone(0xffffff), text: tone(0x1f1f23), line: tone(0xe4e4e8), pinned: tone(0xd4d4d8), head: tone(0xf3f3f5), muted: tone(0x6b6b73), link: tone(0x2b5fd9), accent: tone(0x2b5fd9), picked: tone(0xdde5fa), picked_text: tone(0x1b3f99), wrong: tone(0xc62828), dark: false }
+    }
+}
+
+/// Lightness from 0 to 1, how strong a colour is, and its two parts, as the eye takes them.
+priv fn seen_as(c: svg.Rgba8) -> (f64, f64, f64) {
+    let plain: fn(u8) -> f64 = { v => let x = v.to_f64() / 255.0; if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+    let (r, g, b) = (plain(c.r), plain(c.g), plain(c.b))
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+}
+
+priv fn cube(x: f64) -> f64 { x * x * x }
+
+priv fn as_ink(light: f64, a: f64, b: f64) -> svg.Rgba8 {
+    let l = cube(light + 0.3963377774 * a + 0.2158037573 * b)
+    let m = cube(light - 0.1055613458 * a - 0.0638541728 * b)
+    let s = cube(light - 0.0894841775 * a - 1.2914855480 * b)
+    let coded: fn(f64) -> u8 = { v => let x = std.f64.clamp(v, 0.0, 1.0); ((if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f64.pow(x, 1.0 / 2.4) - 0.055 }) * 255.0).round().to_u8() }
+    svg.rgba(coded(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s), coded(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s), coded(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s), 255)
+}
+
+/// The same hue, as light as `light` and no stronger than `most`.
+priv fn relit(c: svg.Rgba8, light: f64, more: f64, most: f64) -> svg.Rgba8 {
+    let (_, a, b) = seen_as(c)
+    let strong = std.f64.sqrt(a * a + b * b)
+    let k = if strong > 0.0 { std.f64.min(strong * more, most) / strong } else { 0.0 }
+    as_ink(light, a * k, b * k)
+}
+
+priv fn lightness(c: svg.Rgba8) -> f64 { (0.299 * c.r.to_f64() + 0.587 * c.g.to_f64() + 0.114 * c.b.to_f64()) / 255.0 }
+
+/// Files have their colours for white paper. On dark paper text gets lighter, and pale cells darker.
+priv fn fill_ink(k: Inks, st: sheet.Style) -> Option<svg.Rgba8> {
+    let .Some(f) = st.fill else { return .None }
+    let c = ink(f)
+    if c == tone(0xffffff) { return .None }
+    .Some(if k.dark && lightness(c) > 0.7 { relit(c, 0.36, 1.2, 0.09) } else { c })
+}
+
+priv fn text_ink(k: Inks, st: sheet.Style, cell: sheet.Cell) -> svg.Rgba8 {
+    let own: Option<svg.Rgba8> = match st.color { .Some(c) => .Some(ink(c)), .None => .None }
+    let fill: Option<svg.Rgba8> = match st.fill { .Some(f) if ink(f) != tone(0xffffff) => .Some(ink(f)), _ => .None }
+    if fill is .Some(f) {
+        let light = lightness(f)
+        if k.dark && light > 0.7 { return relit(own ?? tone(0xffffff), 0.86, 1.0, 0.1) }
+        return own ?? (if light > 0.55 { tone(0x1f1f23) } else { tone(0xffffff) })
+    }
+    if own is .Some(c) { if lightness(c) > 0.12 { return if k.dark { relit(c, 0.86, 1.0, 0.1) } else { c } } }
+    if cell.kind == .Error { k.wrong } else if cell.link { k.link } else { k.text }
+}
+
+priv fn line_ink(k: Inks, c: svg.Rgba8) -> svg.Rgba8 {
+    if !k.dark { return c }
+    if lightness(c) < 0.3 { return tone(0x8a8a94) }
+    let (l, a, b) = seen_as(c)
+    let (l1, a1, b1) = seen_as(tone(0x232328))
+    as_ink(l * 0.45 + l1 * 0.55, a * 0.45 + a1 * 0.55, b * 0.45 + b1 * 0.55)
+}
+
+priv fn box(x: f64, y: f64, w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let p = svg.path_buf_new(5)
+    svg.build_rect_path(mut p, x, y, w, h, 0.0, 0.0)
+    p.cmds.clone()
+}
+
+priv fn fill(mut p: page.Page, x: f64, y: f64, w: f64, h: f64, color: svg.Rgba8) {
+    if w > 0.0 && h > 0.0 { p.ops.push(.Fill { cmds: box(x, y, w, h), rule: .NonZero, paint: .Solid { color: color } }) }
+}
+
+/// A line across or down, which `paint` keeps to whole pixels.
+priv fn rule(mut p: page.Page, x0: f64, y0: f64, x1: f64, y1: f64, color: svg.Rgba8) {
+    p.ops.push(.Stroke {
+        cmds: [.Move { x: x0, y: y0 }, .Line { x: x1, y: y1 }]
+        style: svg.StrokeStyle { width: 0.75, cap: .Butt, join: .Miter, miter_limit: 4.0 }
+        dash: [], dash_at: 0.0, paint: .Solid { color: color }
+    })
+}
+
+/// Part of the grid: rows and columns, where their edges fall, and the box they are kept inside.
+@derive(Copy)
+priv struct Pane { r0: u64, r1: u64, c0: u64, c1: u64, dx: f64, dy: f64, x: f64, y: f64, w: f64, h: f64 }
+
+/// Draws the sheet in a window `w` by `h` points, scrolled to (`x`, `y`): the desk, the paper on it, and what's said
+/// over it.
+pub fn draw_table(t: Table, w: f64, h: f64, x: f64, y: f64, dark: bool, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let k = inks(dark)
+    let p = page.Page { w: w, h: h }
+    fill(mut p, 0.0, 0.0, w, h, k.desk)
+    if t.note != "" && y < TOP + NOTE_H { line_at(mut p, t.note, layout.Style { family: "Segoe UI", size: CELL_TEXT, color: k.muted }, LEFT - x, TOP - y, mut book) }
+    let top = over_sheet(t.note != "")
+    if t.sheet.rows == 0 || t.gone {
+        let said = if t.gone { "This version doesn't have this sheet." } else { "This sheet is empty." }
+        let st = layout.Style { family: "Segoe UI", size: CELL_TEXT, color: k.muted }
+        let para = layout.Para {}
+        para.text(said, st)
+        let wide = layout.widths(para, mut book).1
+        paper(mut p, k, LEFT - x, top - y, wide + 48.0, CELL_TEXT * CELL_LINE + 36.0)
+        line_at(mut p, said, st, LEFT - x + 24.0, top - y + 18.0, mut book)
+        return p
+    }
+    paper(mut p, k, LEFT - x, top - y, t.head_w + far_edge(t.xs), HEAD_H + far_edge(t.ys))
+    draw_cells(mut p, t, k, w, h, x - LEFT, y - top, mut book)
+    p
+}
+
+/// The paper and its soft shadow, each step of it a little larger and fainter.
+priv fn paper(mut p: page.Page, k: Inks, x: f64, y: f64, w: f64, h: f64) {
+    for (out, a) in [(3.375f64, 2u8), (2.625, 3), (1.875, 5), (1.125, 9), (0.375, 16)] {
+        let path = svg.path_buf_new(10)
+        svg.build_rect_path(mut path, x - out, y - out + 0.75, w + 2.0 * out, h + 2.0 * out, out, out)
+        p.ops.push(.Fill { cmds: path.cmds.clone(), rule: .NonZero, paint: .Solid { color: svg.rgba(0, 0, 0, a) } })
+    }
+    fill(mut p, x, y, w, h, k.paper)
+}
+
+priv fn line_at(mut p: page.Page, text: str, st: layout.Style, x: f64, y: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let para = layout.Para {}
+    para.text(text, st)
+    let l = layout.set(para, 100000.0, mut book)
+    let _ = layout.draw(l, 0, 1, x, y, mut p, .None)
+}
+
+/// The columns or rows whose edges fall between two places.
+priv fn between(edges: Vec<f64>, shift: f64, from: f64, to: f64, least: u64) -> (u64, u64) {
+    let end = edges.len() - 1
+    if to <= from || least >= end { return (least, least) }
+    (std.num.max(index_at(edges, from - shift), least), std.num.max(std.num.min(index_at(edges, to - shift) + 1, end), least))
+}
+
+/// Draws the letters, the numbers and the cells, with the sheet's corner at (-`x`, -`y`) or kept at the edge.
+priv fn draw_cells(mut p: page.Page, t: Table, k: Inks, w: f64, h: f64, x: f64, y: f64, mut book: layout.Book) needs { layout.FontFiles } {
+    let fixed = std.num.min(t.sheet.frozen_cols, t.xs.len() - 1)
+    let at = parts_at(t.xs, t.ys, t.head_w, t.pin, fixed, x, y)
+    let right = std.f64.min(std.f64.max(far_edge(t.xs) + at.dx, at.fixed_x), w)
+    let end = std.f64.min(std.f64.max(far_edge(t.ys) + at.dy, at.pin_end), h)
+    let pinned = at.pin_end > at.pin_y
+    let (c0, c1) = between(t.xs, at.dx, at.fixed_x, right, fixed)
+    // Each: the rows, where they'd start from, and what they're kept between.
+    let rows: Vec<(u64, u64, f64, f64, f64)> = []
+    if pinned {
+        let (a, b) = between(t.ys, at.dy, at.cells_y, at.pin_y, 0)
+        if t.pin.from > 0 && at.pin_y > at.cells_y { rows.push((a, std.num.min(b, t.pin.from), at.dy, at.cells_y, at.pin_y)) }
+        rows.push((t.pin.from, t.pin.to, at.pin_y - t.ys[t.pin.from], at.pin_y, std.f64.min(at.pin_end, end)))
+    }
+    let (r0, r1) = between(t.ys, at.dy, at.pin_end, end, if pinned { t.pin.to } else { 0 })
+    rows.push((r0, r1, at.dy, at.pin_end, end))
+    for (a, b, dy, from, to) in rows {
+        pane(mut p, t, k, Pane { r0: a, r1: b, c0: c0, c1: c1, dx: at.dx, dy: dy, x: at.fixed_x, y: from, w: right - at.fixed_x, h: to - from }, mut book)
+        if fixed > 0 { pane(mut p, t, k, Pane { r0: a, r1: b, c0: 0, c1: fixed, dx: at.cells_x, dy: dy, x: at.cells_x, y: from, w: std.f64.min(at.fixed_x, right) - at.cells_x, h: to - from }, mut book) }
+    }
+    if pinned { rule(mut p, at.left, at.pin_end + 0.75, right, at.pin_end + 0.75, k.pinned) }
+    if fixed > 0 { rule(mut p, at.fixed_x, at.top, at.fixed_x, end, k.pinned) }
+
+    fill(mut p, at.left, at.top, right - at.left, HEAD_H, k.head)
+    fill(mut p, at.left, at.top, t.head_w, end - at.top, k.head)
+    if fixed > 0 { heads(mut p, t, k, 0, fixed, at.cells_x, at.cells_x, std.f64.min(at.fixed_x, right), true, at, mut book) }
+    heads(mut p, t, k, c0, c1, at.dx, at.fixed_x, right, true, at, mut book)
+    for (a, b, dy, from, to) in rows { heads(mut p, t, k, a, b, dy, from, to, false, at, mut book) }
+    rule(mut p, at.left, at.top, right, at.top, k.line)
+    rule(mut p, at.left, at.cells_y, right, at.cells_y, k.line)
+    rule(mut p, at.left, at.top, at.left, end, k.line)
+    rule(mut p, at.cells_x, at.top, at.cells_x, end, k.line)
+}
+
+/// The card's picture: how wide it is, the most it can be high, and how much of the sheet it shows.
+pub const CARD_SHEET_W: f64 = 164.0
+pub const CARD_SHEET_H: f64 = 113.0
+priv const CARD_COLS: f64 = 465.0
+priv const CARD_ROWS: u64 = 24
+
+/// The sheet's top left as it goes on a folder's card.
+pub fn table_card(t: Table, dark: bool, mut book: layout.Book) -> page.Page needs { layout.FontFiles } {
+    let w = std.f64.min(t.head_w + far_edge(t.xs), CARD_COLS)
+    let h = std.f64.min(HEAD_H + t.ys[std.num.min(t.sheet.first_row + CARD_ROWS, t.ys.len() - 1)], CARD_SHEET_H * w / CARD_SHEET_W)
+    let p = page.Page { w: w, h: h }
+    fill(mut p, 0.0, 0.0, w, h, inks(dark).paper)
+    draw_cells(mut p, t, inks(dark), w, h, 0.0, 0.0, mut book)
+    p
+}
+
+priv const PAPER_W: f64 = 841.9
+priv const PAPER_H: f64 = 595.3
+priv const PAPER_EDGE: f64 = 28.0
+priv const MOST_PAPER: u64 = 500
+
+/// Where each page starts in `edges`, `room` points at a time from `from` to `to`.
+priv fn breaks(edges: Vec<f64>, from: u64, to: u64, room: f64) -> Vec<u64> {
+    let out: Vec<u64> = [from]
+    let start = from
+    for i in from..to {
+        if edges[i + 1] - edges[start] > room && i > start { out.push(i); start = i }
+    }
+    out.push(to)
+    out
+}
+
+/// The used cells, cut into landscape pages of A4. The headings and the frozen columns are on each.
+pub fn paper_pages(t: Table, mut book: layout.Book) -> Vec<page.Page> needs { layout.FontFiles } {
+    let out: Vec<page.Page> = []
+    let fixed = std.num.min(t.sheet.frozen_cols, t.xs.len() - 1)
+    let kept = t.ys[t.pin.to] - t.ys[t.pin.from]
+    if kept > MOST_PINNED { kept = 0.0 }
+    let across = breaks(t.xs, fixed, t.xs.len() - 1, std.f64.max(PAPER_W - 2.0 * PAPER_EDGE - t.head_w - t.xs[fixed], 60.0))
+    let down = breaks(t.ys, 0, t.ys.len() - 1, std.f64.max(PAPER_H - 2.0 * PAPER_EDGE - HEAD_H - kept, 40.0))
+    for i in 0..across.len() - 1 {
+        for j in 0..down.len() - 1 {
+            if out.len() >= MOST_PAPER { return out }
+            let above = if down[j] >= t.pin.to { kept } else { 0.0 }
+            let w = std.f64.min(t.head_w + t.xs[fixed] + t.xs[across[i + 1]] - t.xs[across[i]], PAPER_W - 2.0 * PAPER_EDGE)
+            let h = std.f64.min(HEAD_H + above + t.ys[down[j + 1]] - t.ys[down[j]], PAPER_H - 2.0 * PAPER_EDGE)
+            let inner = page.Page { w: w, h: h }
+            draw_cells(mut inner, t, inks(false), w, h, t.xs[across[i]] - t.xs[fixed], t.ys[down[j]] - above, mut book)
+            let p = page.Page { w: PAPER_W, h: PAPER_H }
+            p.ops.push(.Save)
+            p.ops.push(.Concat { m: page.translate(PAPER_EDGE, PAPER_EDGE) })
+            p.ops.push(.Clip { cmds: box(-0.4, -0.4, w + 0.8, h + 0.8), rule: .NonZero })
+            p.ops.append_move(move inner.ops)
+            p.ops.push(.Restore)
+            for x in inner.spans { p.spans.push(page.Span { x: x.x + PAPER_EDGE, y: x.y + PAPER_EDGE, ..x.clone() }) }
+            out.push(move p)
+        }
+    }
+    out
+}
+
+/// The letters over columns, or the numbers beside rows, between `from` and `to`.
+priv fn heads(mut p: page.Page, t: Table, k: Inks, a: u64, b: u64, shift: f64, from: f64, to: f64, across: bool, at: Parts, mut book: layout.Book) needs { layout.FontFiles } {
+    if a >= b || to <= from { return }
+    let clip = if across { box(from, at.top, to - from, HEAD_H) } else { box(at.left, from, t.head_w, to - from) }
+    p.ops.push(.Save)
+    p.ops.push(.Clip { cmds: move clip, rule: .NonZero })
+    for i in a..b {
+        let start = (if across { t.xs[i] } else { t.ys[i] }) + shift
+        let size = (if across { t.xs[i + 1] } else { t.ys[i + 1] }) + shift - start
+        if size <= 0.0 { continue }
+        let picked = match t.sel { .Some(s) => if across { i >= s.1 && i <= s.3 } else { i >= s.0 && i <= s.2 }, .None => false }
+        let hidden = if across { t.sheet.col_hidden(i) } else { t.sheet.row_hidden(i) }
+        let color = if picked { k.picked_text } else if hidden { faded(k.muted, 140) } else { k.muted }
+        if picked { if across { fill(mut p, start, at.top, size, HEAD_H, k.picked) } else { fill(mut p, at.left, start, t.head_w, size, k.picked) } }
+        let l = set_text(if across { column_name(i) } else { "${i + 1}" }, layout.Style { family: t.family.clone(), size: CELL_TEXT, color: color }, if across { size } else { t.head_w }, .Center, mut book)
+        let _ = layout.draw(l.0, 0, 1, if across { start } else { at.left }, (if across { at.top } else { start }) + PAD_Y + l.1, mut p, .None)
+        if across { rule(mut p, start + size, at.top, start + size, at.cells_y, k.line) } else { rule(mut p, at.left, start + size, at.cells_x, start + size, k.line) }
+    }
+    p.ops.push(.Restore)
+}
+
+/// Sets a cell's text in lines as high as a browser has them, and says how far to move it for that.
+priv fn set_text(text: str, look: layout.Style, w: f64, side: layout.Align, mut book: layout.Book) -> (layout.Lines, f64) needs { layout.FontFiles } {
+    let para = layout.Para { align: side, rtl: from_right(text), spacing: .Exactly(look.size * CELL_LINE) }
+    para.text(text, look)
+    let (up, down, _) = book.metrics(book.pick(look.family, look.bold, look.italic))
+    let lines = layout.set(para, w, mut book)
+    // Letters from another face, such as Arabic ones, stand on the same line as the rest.
+    for l in mut lines.lines { l.ascent = (CELL_LINE - down) * look.size }
+    (move lines, (up + down - CELL_LINE) / 2.0 * look.size)
+}
+
+priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book) needs { layout.FontFiles } {
+    if n.w <= 0.0 || n.h <= 0.0 || n.r0 >= n.r1 || n.c0 >= n.c1 { return }
+    p.ops.push(.Save)
+    p.ops.push(.Clip { cmds: box(n.x, n.y, n.w, n.h), rule: .NonZero })
+    fill(mut p, n.x, n.y, n.w, n.h, k.paper)
+    let merged: Vec<sheet.Merge> = []
+    for m in t.sheet.merges {
+        let r = m.row.to_u64()
+        let c = m.col.to_u64()
+        if r < n.r1 && r + m.rows.to_u64() > n.r0 && c < n.c1 && c + m.cols.to_u64() > n.c0 { merged.push(m) }
+    }
+    for r in n.r0..n.r1 {
+        if t.ys[r + 1] <= t.ys[r] { continue }
+        for c in n.c0..n.c1 { if !in_merge(merged, r, c) { backing(mut p, t, k, n, r, c, 1, 1) } }
+    }
+    if t.sheet.grid {
+        for c in n.c0..n.c1 { if t.xs[c + 1] > t.xs[c] { rule(mut p, t.xs[c + 1] + n.dx, n.y, t.xs[c + 1] + n.dx, n.y + n.h, k.line) } }
+        for r in n.r0..n.r1 { if t.ys[r + 1] > t.ys[r] { rule(mut p, n.x, t.ys[r + 1] + n.dy, n.x + n.w, t.ys[r + 1] + n.dy, k.line) } }
+    }
+    for m in merged {
+        let (r, c) = (m.row.to_u64(), m.col.to_u64())
+        joined(mut p, t, k, n, r, c, m.rows.to_u64(), m.cols.to_u64())
+    }
+    // Text can start left of what's in view, and so can its lines.
+    for r in n.r0..n.r1 {
+        if t.ys[r + 1] <= t.ys[r] { continue }
+        let cells = t.sheet.row(r)
+        for i in 0..cells.len() {
+            let c = cells[i].col.to_u64()
+            if c >= n.c1 { break }
+            if cells[i].text == "" || in_merge(merged, r, c) { continue }
+            let to = if c + 1 < t.sheet.cols && t.runs_on(r, cells, i) { t.runs_to(r, cells, i) } else { c }
+            if to < n.c0 { continue }
+            words(mut p, t, k, n, cells[i], r, c, 1, to - c + 1, mut book)
+        }
+    }
+    for r in n.r0..n.r1 {
+        if t.ys[r + 1] <= t.ys[r] { continue }
+        for c in n.c0..n.c1 { if !in_merge(merged, r, c) { borders(mut p, t, k, n, r, c, 1, 1) } }
+    }
+    for m in merged {
+        let (r, c) = (m.row.to_u64(), m.col.to_u64())
+        borders(mut p, t, k, n, r, c, m.rows.to_u64(), m.cols.to_u64())
+        if t.sheet.cell(r, c) is .Some(cell) { words(mut p, t, k, n, cell, r, c, m.rows.to_u64(), m.cols.to_u64(), mut book) }
+    }
+    if t.differs.len() > 0 {
+        for r in n.r0..n.r1 { for c in n.c0..n.c1 { if t.differs.contains((r, c)) { tint_cells(mut p, t, n, (r, c, r, c), tone(t.differ_rgb, 70), tone(0), 0.0) } } }
+    }
+    for (b, on, line) in t.said {
+        tint_cells(mut p, t, n, b, tone(0xffcd28, if line { 0 } else if on { 107 } else { 51 }), tone(0xe89600), if line || on { 1.5 } else { 0.0 })
+        if !line { corner(mut p, t, n, b, tone(0xe89600)) }
+    }
+    for b in t.lit { tint_cells(mut p, t, n, b, tone(0xe8b030, 61), tone(0xd99a1c), 1.125) }
+    if t.sel is .Some(s) {
+        let b = t.whole(s)
+        if t.reading { tint_cells(mut p, t, n, b, faded(k.accent, 41), k.accent, 0.0) } else if one_cell(s) { tint_cells(mut p, t, n, b, faded(k.accent, 0), k.accent, 1.5) } else { tint_cells(mut p, t, n, b, faded(k.accent, 41), k.accent, 0.75) }
+    }
+    p.ops.push(.Restore)
+}
+
+/// One cell of a merged one stands for all of it.
+fn Table.whole(t: Table, b: (u64, u64, u64, u64)) -> (u64, u64, u64, u64) {
+    if !one_cell(b) { return b }
+    let .Some(i) = t.merge_at(b.0, b.1) else { return b }
+    let m = t.sheet.merges[i]
+    (m.row.to_u64(), m.col.to_u64(), (m.row + m.rows).to_u64() - 1, (m.col + m.cols).to_u64() - 1)
+}
+
+/// The small corner a cell with a comment has.
+priv fn corner(mut p: page.Page, t: Table, n: Pane, b: (u64, u64, u64, u64), ink: svg.Rgba8) {
+    let right = t.xs[std.num.min(b.3 + 1, t.xs.len() - 1)] + n.dx
+    let y = t.ys[std.num.min(b.0, t.ys.len() - 1)] + n.dy
+    for k in 0..5u64 { fill(mut p, right - 5.25 + k.to_f64() * 1.05, y + k.to_f64() * 1.05, 5.25 - k.to_f64() * 1.05, 1.06, ink) }
+}
+
+/// Colours a run of cells, over what's in them, with a line inside its edge.
+priv fn tint_cells(mut p: page.Page, t: Table, n: Pane, b: (u64, u64, u64, u64), tint: svg.Rgba8, line: svg.Rgba8, thick: f64) {
+    let x = t.xs[std.num.min(b.1, t.xs.len() - 1)] + n.dx
+    let y = t.ys[std.num.min(b.0, t.ys.len() - 1)] + n.dy
+    let w = t.xs[std.num.min(b.3 + 1, t.xs.len() - 1)] + n.dx - x
+    let h = t.ys[std.num.min(b.2 + 1, t.ys.len() - 1)] + n.dy - y
+    if w <= 0.0 || h <= 0.0 { return }
+    if tint.a > 0 { fill(mut p, x, y, w, h, tint) }
+    if thick <= 0.0 { return }
+    fill(mut p, x, y, w, thick, line)
+    fill(mut p, x, y + h - thick, w, thick, line)
+    fill(mut p, x, y + thick, thick, h - 2.0 * thick, line)
+    fill(mut p, x + w - thick, y + thick, thick, h - 2.0 * thick, line)
+}
+
+fn span(edges: Vec<f64>, at: u64, n: u64) -> f64 {
+    let last = edges.len() - 1
+    edges[std.num.min(at + n, last)] - edges[std.num.min(at, last)]
+}
+
+priv fn in_merge(merged: Vec<sheet.Merge>, r: u64, c: u64) -> bool {
+    for m in merged { if holds(m, r, c) { return true } }
+    false
+}
+
+priv fn ink(c: sheet.Color) -> svg.Rgba8 { svg.rgba(c.r, c.g, c.b, 255) }
+
+priv fn Table.hides(t: Table, r: u64, c: u64) -> bool { t.sheet.row_hidden(r) || t.sheet.col_hidden(c) }
+
+/// A cell's colour. What the file hides is grey instead.
+priv fn backing(mut p: page.Page, t: Table, k: Inks, n: Pane, r: u64, c: u64, rows: u64, cols: u64) {
+    if c + 1 >= t.xs.len() || r + 1 >= t.ys.len() { return }
+    let x = t.xs[c] + n.dx
+    let y = t.ys[r] + n.dy
+    let w = span(t.xs, c, cols)
+    let h = span(t.ys, r, rows)
+    if t.hides(r, c) { fill(mut p, x, y, w, h, faded(k.muted, 31)); return }
+    let style = t.sheet.style_at(r, c).to_u64()
+    if style == 0 || style >= t.book.styles.len() { return }
+    if fill_ink(k, t.book.styles[style]) is .Some(f) { fill(mut p, x, y, w, h, f) }
+}
+
+/// Cells made one: the lines between them go.
+priv fn joined(mut p: page.Page, t: Table, k: Inks, n: Pane, r: u64, c: u64, rows: u64, cols: u64) {
+    if c + 1 >= t.xs.len() || r + 1 >= t.ys.len() { return }
+    let edge = 0.5
+    fill(mut p, t.xs[c] + n.dx + edge, t.ys[r] + n.dy + edge, span(t.xs, c, cols) - 2.0 * edge, span(t.ys, r, rows) - 2.0 * edge, k.paper)
+    backing(mut p, t, k, n, r, c, rows, cols)
+    if t.sheet.grid {
+        let (x0, y0) = (t.xs[c] + n.dx, t.ys[r] + n.dy)
+        let (x1, y1) = (x0 + span(t.xs, c, cols), y0 + span(t.ys, r, rows))
+        rule(mut p, x0, y0, x1, y0, k.line)
+        rule(mut p, x0, y1, x1, y1, k.line)
+        rule(mut p, x0, y0, x0, y1, k.line)
+        rule(mut p, x1, y0, x1, y1, k.line)
+    }
+}
+
+priv fn borders(mut p: page.Page, t: Table, k: Inks, n: Pane, r: u64, c: u64, rows: u64, cols: u64) {
+    let style = t.sheet.style_at(r, c).to_u64()
+    if style == 0 || style >= t.book.styles.len() || c + 1 >= t.xs.len() || r + 1 >= t.ys.len() { return }
+    let st = t.book.styles[style]
+    let x = t.xs[c] + n.dx
+    let y = t.ys[r] + n.dy
+    let w = span(t.xs, c, cols)
+    let h = span(t.ys, r, rows)
+    if w <= 0.0 || h <= 0.0 { return }
+    if st.top is .Some(b) { edge(mut p, k, b, x, y, x + w, y) }
+    if st.bottom is .Some(b) { edge(mut p, k, b, x, y + h, x + w, y + h) }
+    if st.left is .Some(b) { edge(mut p, k, b, x, y, x, y + h) }
+    if st.right is .Some(b) { edge(mut p, k, b, x + w, y, x + w, y + h) }
+}
+
+priv fn edge(mut p: page.Page, k: Inks, b: sheet.Border, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let dash: Vec<f64> = match b.line { .Solid | .Double => [], .Dotted => [1.0, 1.0], .Dashed => [3.0, 2.0], .DashDot | .DashDotDot => [4.0, 2.0, 1.0, 2.0] }
+    p.ops.push(.Stroke {
+        cmds: [.Move { x: x0, y: y0 }, .Line { x: x1, y: y1 }]
+        style: svg.StrokeStyle { width: b.width, cap: .Butt, join: .Miter, miter_limit: 4.0 }
+        dash: dash, dash_at: 0.0, paint: .Solid { color: line_ink(k, ink(b.color)) }
+    })
+}
+
+/// A cell's text, over `rows` by `cols` of them: merged ones, or the empty ones it runs over.
+priv fn words(mut p: page.Page, t: Table, k: Inks, n: Pane, cell: sheet.Cell, r: u64, c: u64, rows: u64, cols: u64, mut book: layout.Book) needs { layout.FontFiles } {
+    let x = t.xs[c] + n.dx
+    let y = t.ys[r] + n.dy
+    let w = span(t.xs, c, cols)
+    let h = span(t.ys, r, rows)
+    if w <= 0.0 || h <= 0.0 || cell.text == "" { return }
+    let st = t.book.styles[cell.style]
+    let hidden = t.hides(r, c)
+    let look = layout.Style {
+        family: st.family.clone(), size: t.size_of(st), bold: st.bold, italic: st.italic || hidden, strike: st.strike, color: if hidden { k.muted } else { text_ink(k, st, cell) }
+        underline: if st.underline || cell.link { .Single } else { .None }
+    }
+    // Filled up after its end, it stands at the left.
+    let filled = cell.pad is .Some(at) && at.to_u64() == cell.text.len()
+    let number = cell.kind == .Number || cell.kind == .Error
+    let side: layout.Align = if filled { .Left } else { match st.across {
+        .Left | .Fill | .Distributed => .Left
+        .Justify => .Justify
+        .Center | .CenterAcross => .Center
+        .Right => .Right
+        .General => if cell.kind == .Number { .Right } else if from_right(cell.text) { .Right } else { .Left }
+    } }
+    let indent = t.indent_of(st)
+    let room = std.f64.max(w - 2.0 * PAD - indent, 4.0)
+    let from = x + PAD + (if side == .Right { 0.0 } else { indent })
+    let clip = box(x, y, w, h)
+    if cell.pad is .Some(at) && !filled {
+        let cut = at.to_u64()
+        if cut > 0 && cell.text.is_char_boundary(cut) {
+            let a = set_text(cell.text[0..cut].clone(), look, room, .Left, mut book)
+            let b = set_text(cell.text[cut..cell.text.len()].clone(), look, w - PAD, .Right, mut book)
+            p.ops.push(.Save)
+            p.ops.push(.Clip { cmds: move clip, rule: .NonZero })
+            let down = down_at(st, y, h, a.0.height())
+            let _ = layout.draw(a.0, 0, 1, from, down + a.1, mut p, .None)
+            let _ = layout.draw(b.0, 0, 1, x, down + b.1, mut p, .None)
+            p.ops.push(.Restore)
+            return
+        }
+    }
+    let l = set_text(if number { cell.text.replace("\n", " ") } else { cell.text.clone() }, look, if number { 100000.0 } else { room }, if number { .Left } else { side }, mut book)
+    let left = from
+    if number {
+        // One too long for its column is cut with dots, as nothing of it may be taken for all of it.
+        if l.0.lines.is_empty() { return }
+        if l.0.lines[0].width > room + 0.75 { l = shortened(cell.text, look, room, mut book) }
+        let wide = l.0.lines[0].width
+        left = match side { .Right => from + room - wide, .Center => from + (room - wide) / 2.0, _ => from }
+    }
+    let down = down_at(st, y, h, l.0.height())
+    // Letters lean out of their line a little, which isn't worth a clip.
+    let tight = l.0.height() > h
+    if tight { p.ops.push(.Save); p.ops.push(.Clip { cmds: move clip, rule: .NonZero }) }
+    let _ = layout.draw(l.0, 0, l.0.lines.len(), left, down + l.1, mut p, .None)
+    if tight { p.ops.push(.Restore) }
+}
+
+priv fn shortened(text: str, look: layout.Style, room: f64, mut book: layout.Book) -> (layout.Lines, f64) needs { layout.FontFiles } {
+    let n = letters_in(text)
+    loop {
+        n = std.num.max(n, 1) - 1
+        let l = set_text("${text[0..byte_of(text, n)]}…", look, 100000.0, .Left, mut book)
+        if n == 0 || l.0.lines[0].width <= room { return l }
+    }
+}
+
+priv fn from_right(text: str) -> bool { layout.reads_from_right(text) ?? false }
+
+/// Text is at the top of its cell unless the file says where.
+priv fn down_at(st: sheet.Style, y: f64, h: f64, text: f64) -> f64 {
+    match st.down {
+        .Middle | .Distributed => y + (h - text) / 2.0
+        .Bottom if st.sets_down => y + h - text - PAD_Y
+        _ => y + PAD_Y
+    }
+}

@@ -1,0 +1,678 @@
+/// Diagrams of what's inside what, and what leads to what: trees of files, fishbones, Venn diagrams
+/// and Wardley maps.
+namespace textpage
+
+// ---- trees of files ----
+
+priv struct Leaf { deep: u64, name: str, about: str, marked: bool, up: Option<u64> = .None, folder: bool = false }
+
+/// How far in a line of `tree`'s own drawing is, and where its name starts. `.None` when there's
+/// nothing of that in it, and no name when it's only lines.
+priv fn branch_of(raw: str) -> Option<(u64, str)> {
+    let (i, column, seen, inset) = (0u64, 0u64, false, 0u64)
+    while i < raw.len() {
+        let bar = has_at(raw, i, "│") || has_at(raw, i, "┃")
+        let turn = has_at(raw, i, "├") || has_at(raw, i, "└") || has_at(raw, i, "┣") || has_at(raw, i, "┗")
+        if turn { inset = column + 1; seen = true }
+        if bar { seen = true }
+        if bar || turn || has_at(raw, i, "─") || has_at(raw, i, "━") { i += 3; column += 1; continue }
+        // A space that can't be broken, as `tree` writes it.
+        if has_at(raw, i, "\u{a0}") { i += 2; column += 1; continue }
+        if raw.byte(i) != ' ' && raw.byte(i) != '\t' { break }
+        column += if raw.byte(i) == '\t' { 4 } else { 1 }
+        i += 1
+    }
+    if seen { .Some((inset, raw[i..].trim().clone())) } else { .None }
+}
+
+/// The name a line starts with, in quotes or up to a sign of `stops`, and the rest.
+priv fn name_first(s: str, stops: str) -> (str, str) {
+    if s.starts_with("\"") || s.starts_with("'") {
+        let end = std.bytes.find_byte(s, 1, s.len(), s.byte(0))
+        if end < s.len() { return (clean_label(s[1..end].clone()), s[end + 1..].trim().clone()) }
+    }
+    let i: u64 = 0
+    while i < s.len() && !holds(stops, s.byte(i)) { i += 1 }
+    (clean_label(s[0..i].clone()), s[i..].trim().clone())
+}
+
+priv fn tree_view(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = source.title.clone()
+    let all: Vec<Leaf> = [Leaf { deep: 0, name: "/", about: "", marked: false, folder: true }]
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i].clone()
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if s.starts_with("accTitle") || s.starts_with("accDescr") { continue }
+        let deep = insets_of(source.raws[i])
+        if branch_of(source.raws[i]) is .Some((inset, name)) { if name == "" { continue }; deep = inset; s = name }
+        let about = ""
+        if cut_at(s, "## ") is .Some(x) { about = clean_label(x.1); s = x.0 }
+        let (name, rest) = if holds("\"'", s.byte(0)) { name_first(s, "") } else {
+            let end = std.num.min(match cut_at(s, " :::") { .Some(x) => x.0.len(), .None => s.len() }, match cut_at(s, " icon(") { .Some(x) => x.0.len(), .None => s.len() })
+            (clean_label(s[0..end].clone()), s[end..].trim().clone())
+        }
+        if rest != "" && !rest.starts_with(":::") && !rest.starts_with("icon(") { return .None }
+        let folder = name.ends_with("/") && name.len() > 1
+        if folder { name = name[0..name.len() - 1].clone() }
+        let up: u64 = 0
+        for back in 0..all.len() - 1 { let k = all.len() - 1 - back; if all[k].deep < deep + 1 { up = k; break } }
+        all[up].folder = true
+        all.push(Leaf { deep: deep + 1, name, about, marked: rest.contains(":::highlight"), up: .Some(up), folder })
+    }
+    source.at = source.lines.len()
+    if all.len() < 2 { return .None }
+    let p = page.Page { w: 0.0, h: 0.0 }
+    let steps: Vec<u64> = []
+    let names: Vec<(layout.Lines, f64, f64)> = []
+    let wide = 0.0f64
+    for x in all {
+        let step: u64 = match x.up { .Some(u) => steps[u] + 1, .None => 0 }
+        let l = label_lines(x.name, look.text, x.folder, 600.0, mut book)
+        wide = std.f64.max(wide, 14.0 + step.to_f64() * 15.0 + l.1)
+        steps.push(step)
+        names.push(move l)
+    }
+    let notes = wide + 12.0
+    let abouts: Vec<Option<(layout.Lines, f64, f64)>> = []
+    for x in all {
+        if x.about == "" { abouts.push(.None); continue }
+        let l = label_lines(x.about, look.muted, false, 300.0, mut book)
+        wide = std.f64.max(wide, notes + l.1)
+        abouts.push(.Some(move l))
+    }
+    p.w = wide + 14.0
+    let y = put_title(title, look, mut p, mut book)
+    let mids: Vec<(f64, f64)> = []
+    let last: Vec<f64> = [0.0 for _ in all]
+    for k in 0..all.len() {
+        let h = std.f64.max(names[k].2, match abouts[k] { .Some(l) => l.2, .None => 0.0 }) + 6.0
+        let (x, mid) = (14.0 + steps[k].to_f64() * 15.0, y + h / 2.0)
+        if all[k].marked {
+            p.ops.push(fill_rect(x - 3.0, y + 1.0, p.w - x - 5.0, h - 2.0, 3.0, hue(1, look, 0.2)))
+            p.ops.push(stroke_of(rect_path(x - 3.0, y + 1.0, p.w - x - 5.0, h - 2.0, 3.0), 0.75, hue(1, look, 0.7), false))
+        }
+        put_left(names[k], x, mid, mut p)
+        if abouts[k] is .Some(l) { put_left(l, notes, mid, mut p) }
+        if all[k].up is .Some(u) { last[u] = mid; p.ops.push(line_op(x - 11.0, mid, x - 3.0, mid, 0.75, look.muted, false)) }
+        mids.push((x + 4.0, y + h))
+        y += h
+    }
+    for k in 0..all.len() { if last[k] > 0.0 { p.ops.push(line_op(mids[k].0, mids[k].1 - 2.0, mids[k].0, last[k], 0.75, look.muted, false)) } }
+    p.h = y + 10.0
+    .Some(p)
+}
+
+// ---- fishbones ----
+
+priv struct Cause { name: str, deep: u64, kids: Vec<u64> = [] }
+
+/// The bone a cause hangs on, how many hang there and how many of them are placed.
+priv struct Bone { ax: f64, ay: f64, bx: f64, by: f64, level: u64, placed: u64 = 0 }
+
+/// Everything under `at` as (cause, level, where along the bone, the one it hangs on), as in the
+/// original: those that lie flat come before what's under them, and the others after.
+priv fn bones_under(all: Vec<Cause>, at: u64, level: u64, above: bool, on: Option<u64>, mut next: u64, mut out: Vec<(u64, u64, u64, Option<u64>)>) {
+    for n in 0..all[at].kids.len() {
+        let k = all[at].kids[if above { all[at].kids.len() - 1 - n } else { n }]
+        let own = out.len()
+        out.push((k, level, next, on))
+        if level % 2 == 0 { next += 1 }
+        if level < 40 { bones_under(all, k, level + 1, above, .Some(own), mut next, mut out) }
+        if level % 2 == 1 { out[own].2 = next; next += 1 }
+    }
+}
+
+priv fn bone_op(mut p: page.Page, look: Look, b: Bone, width: f64) {
+    p.ops.push(line_op(b.ax, b.ay, b.bx, b.by, width, look.muted, false))
+    let far = std.f64.sqrt((b.ax - b.bx) * (b.ax - b.bx) + (b.ay - b.by) * (b.ay - b.by))
+    if far > 1.0 { head(mut p, look, b.ax, b.ay, (b.ax - b.bx) / far, (b.ay - b.by) / far, .Arrow) }
+}
+
+/// The original's own measures, at three quarters.
+priv fn fishbone(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let all: Vec<Cause> = []
+    let open: Vec<u64> = []
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        if s.starts_with("accTitle") || s.starts_with("accDescr") { continue }
+        let deep = insets_of(source.raws[i])
+        while open.len() > 0 { if all[open[open.len() - 1]].deep >= deep { let _ = open.try_pop() } else { break } }
+        all.push(Cause { name: clean_label(s), deep })
+        let own = all.len() - 1
+        // Whatever isn't further in than the effect is a cause of it all the same.
+        if own > 0 { let up = if open.is_empty() { 0 } else { open[open.len() - 1] }; all[up].kids.push(own) }
+        if own > 0 { open.push(own) }
+    }
+    source.at = source.lines.len()
+    if all.is_empty() || all.len() > 300 { return .None }
+    let (cos, sin) = (std.f64.cos(82.0 * std.f64.PI / 180.0), std.f64.sin(82.0 * std.f64.PI / 180.0))
+    let causes = all[0].kids.clone()
+    let laid: Vec<Vec<(u64, u64, u64, Option<u64>)>> = []
+    let (sums, mosts) = ([0.0f64, 0.0], [0.0f64, 0.0])
+    for n in 0..causes.len() {
+        let under: Vec<(u64, u64, u64, Option<u64>)> = []
+        let next: u64 = 0
+        bones_under(all, causes[n], 2, n % 2 == 0, .None, mut next, mut under)
+        sums[n % 2] += under.len().to_f64()
+        mosts[n % 2] = std.f64.max(mosts[n % 2], under.len().to_f64())
+        laid.push(move under)
+    }
+    let total = sums[0] + sums[1]
+    let long = [std.f64.max(if total > 0.0 { std.f64.max(56.0, 375.0 * sums[s] / total) } else { 187.0 }, mosts[s] * 21.0) for s in 0..2u64]
+    let p = page.Page { w: 0.0, h: 0.0 }
+    let effect = label_lines(all[0].name, look.text, true, 96.0, mut book)
+    let (wide, high) = (std.f64.max(45.0, effect.1 + 6.0), std.f64.max(34.0, effect.2 * 2.0 + 24.0))
+    let labels: Vec<((layout.Lines, f64, f64), f64, f64, bool)> = []
+    let at = if causes.is_empty() { 0.0f64 } else { -15.0f64 }
+    let left = at
+    let (top, low) = (-high / 2.0, high / 2.0)
+    for n in 0..causes.len() {
+        if n % 2 == 0 {
+            at = left
+            // A short bone's name mustn't lie over the head.
+            for k in [n, n + 1] {
+                if k >= causes.len() { continue }
+                if laid[k].is_empty() { let l = label_lines(all[causes[k]].name, look.text, false, 200.0, mut book); if long[k % 2] * 0.2 < high / 2.0 + l.2 { at = std.f64.min(at, left - l.1 / 2.0 - 8.0) } }
+                else { at = std.f64.min(at, left - label_lines(all[causes[k]].name, look.text, false, 200.0, mut book).1 / 2.0 - 8.0 + (if n == 0 { 30.0 } else { 0.0 })) }
+            }
+            left = at
+        }
+        let way = if n % 2 == 0 { -1.0f64 } else { 1.0f64 }
+        let l = label_lines(all[causes[n]].name, look.text, false, 200.0, mut book)
+        let far = if laid[n].is_empty() { std.f64.max(long[n % 2] * 0.2, l.2 + 8.0) } else { long[n % 2] }
+        let main = Bone { ax: at, ay: 0.0, bx: at - cos * far, by: sin * far * way, level: 1 }
+        bone_op(mut p, look, main, 1.5)
+        let ly = main.by + way * (l.2 / 2.0 + 2.0)
+        left = std.f64.min(left, main.bx - l.1 / 2.0 - 15.0)
+        top = std.f64.min(top, ly - l.2 / 2.0 - 4.0)
+        low = std.f64.max(low, ly + l.2 / 2.0 + 4.0)
+        labels.push((move l, main.bx, ly, true))
+        let bones: Vec<Bone> = []
+        let base = main.clone()
+        for (k, level, slot, on) in laid[n] {
+            let y = main.by * (slot.to_f64() + 1.0) / (laid[n].len().to_f64() + 1.0)
+            let from = match on { .Some(o) => bones[o].clone(), .None => base.clone() }
+            let count = match on { .Some(o) => all[laid[n][o].0].kids.len(), .None => all[causes[n]].kids.len() }
+            let l = label_lines(all[k].name, look.text, false, 125.0, mut book)
+            let b = if level % 2 == 0 {
+                let share = if std.f64.abs(from.by - from.ay) > 0.01 { (y - from.ay) / (from.by - from.ay) } else { 0.5 }
+                let x = from.ax + (from.bx - from.ax) * share
+                Bone { ax: x, ay: y, bx: x - (if all[k].kids.is_empty() { 22.0 } else { 45.0 + 4.0 * all[k].kids.len().to_f64() }), by: y, level }
+            } else {
+                let x = from.ax + (from.bx - from.ax) * (count - std.num.min(from.placed, count)).to_f64() / (count.to_f64() + 1.0)
+                Bone { ax: x, ay: from.ay, bx: x - cos / sin * std.f64.abs(y - from.ay), by: y, level }
+            }
+            if on is .Some(o) { bones[o].placed += 1 }
+            bone_op(mut p, look, b, 0.75)
+            let (x, my) = if level % 2 == 0 { (b.bx - l.1 / 2.0 - 2.0, b.by) } else { (b.bx - l.1 / 2.0, b.by + way * (l.2 / 2.0)) }
+            left = std.f64.min(left, x - l.1 / 2.0 - 6.0)
+            top = std.f64.min(top, my - l.2 / 2.0)
+            low = std.f64.max(low, my + l.2 / 2.0)
+            labels.push((move l, x, my, false))
+            bones.push(b)
+        }
+    }
+    p.ops.push(line_op(left, 0.0, 0.0, 0.0, 1.5, look.muted, false))
+    for (l, x, y, boxed) in labels {
+        if boxed {
+            p.ops.push(fill_rect(x - l.1 / 2.0 - 7.0, y - l.2 / 2.0 - 2.0, l.1 + 14.0, l.2 + 4.0, 2.0, mixed(look.accent, look.paper, 0.1)))
+            p.ops.push(stroke_of(rect_path(x - l.1 / 2.0 - 7.0, y - l.2 / 2.0 - 2.0, l.1 + 14.0, l.2 + 4.0, 2.0), 1.0, mixed(look.accent, look.paper, 0.62), false))
+        } else { p.ops.push(fill_rect(x - l.1 / 2.0, y - l.2 / 2.0, l.1, l.2, 0.0, look.paper)) }
+        put_label(l, x, y, mut p)
+    }
+    // The fish's head.
+    let shape: Vec<svg.PathCmd> = [.Move { x: 0.0, y: -high / 2.0 }, .Cubic { c1x: wide * 1.6, c1y: -high / 6.0, c2x: wide * 1.6, c2y: high / 6.0, x: 0.0, y: high / 2.0 }, .Close]
+    p.ops.push(.Fill { cmds: shape.clone(), rule: .NonZero, paint: .Solid { color: mixed(look.accent, look.paper, 0.1) } })
+    p.ops.push(stroke_of(move shape, 1.5, mixed(look.accent, look.paper, 0.62), false))
+    put_label(effect, wide / 2.0 + 2.0, 0.0, mut p)
+    let out = page.Page { w: wide * 1.25 - left + 24.0, h: low - top + 20.0 }
+    put_page(mut out, p, 12.0 - left, 10.0 - top)
+    .Some(out)
+}
+
+// ---- Venn diagrams ----
+
+/// Some sets, and what they are called where they overlap. One alone is a set.
+priv struct Region { sets: Vec<u64>, label: str, size: f64, notes: Vec<str> = [], tint: Tint = Tint {} }
+
+/// `A,"b c"` at the start of a line, as the numbers of those sets, and the rest.
+priv fn sets_first(s: str, names: Vec<str>) -> Option<(Vec<u64>, str)> {
+    let out: Vec<u64> = []
+    let rest = s.clone()
+    loop {
+        let (name, more) = name_first(rest, " ,[:")
+        let own: Option<u64> = .None
+        for k in 0..names.len() { if names[k] == name { own = .Some(k) } }
+        let .Some(k) = own else { return .None }
+        if !out.contains(k) { out.push(k) }
+        rest = more
+        if !rest.starts_with(",") { break }
+        rest = rest[1..].trim().clone()
+    }
+    out.sort()
+    .Some((out, rest))
+}
+
+/// `["Words"]:12`
+priv fn words_and_size(s: str) -> Option<(str, Option<f64>)> {
+    let (words, rest) = ("", s.trim().clone())
+    if rest.starts_with("[") {
+        let inner = rest[1..].trim().clone()
+        if inner.starts_with("\"") { let (w, more) = name_first(inner, ""); words = w; if !more.starts_with("]") { return .None }; rest = more[1..].trim().clone() }
+        else { let .Some(x) = cut_at(inner, "]") else { return .None }; words = clean_label(x.0); rest = x.1 }
+    }
+    if rest == "" { return .Some((words, .None)) }
+    if !rest.starts_with(":") { return .None }
+    let .Some(n) = amount(rest[1..].clone()) else { return .None }
+    if n <= 0.0 { .None } else { .Some((words, .Some(n))) }
+}
+
+/// How much of two circles lies in both, `d` apart.
+priv fn shared_area(a: f64, b: f64, d: f64) -> f64 {
+    if d >= a + b { return 0.0 }
+    let small = std.f64.min(a, b)
+    if d <= std.f64.abs(a - b) { return std.f64.PI * small * small }
+    let x = std.f64.clamp((d * d + a * a - b * b) / (2.0 * d * a), -1.0, 1.0)
+    let y = std.f64.clamp((d * d + b * b - a * a) / (2.0 * d * b), -1.0, 1.0)
+    let (p, q) = (std.f64.acos(x), std.f64.acos(y))
+    a * a * (p - x * std.f64.sin(p)) + b * b * (q - y * std.f64.sin(q))
+}
+
+/// How far apart two circles stand to share that much.
+priv fn apart_for(a: f64, b: f64, area: f64) -> f64 {
+    let (low, high) = (std.f64.abs(a - b), a + b)
+    for _ in 0..50u64 { let mid = (low + high) / 2.0; if shared_area(a, b, mid) > area { low = mid } else { high = mid } }
+    (low + high) / 2.0
+}
+
+priv fn venn(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = source.title.clone()
+    let names: Vec<str> = []
+    let all: Vec<Region> = []
+    let last: Option<u64> = .None
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if s.starts_with("accTitle") || s.starts_with("accDescr") { continue }
+        if after(s, "set") is .Some(x) {
+            let (name, rest) = name_first(x, " [:")
+            let .Some((words, size)) = words_and_size(rest) else { return .None }
+            if name == "" || names.contains(name) { return .None }
+            names.push(name.clone())
+            all.push(Region { sets: [names.len() - 1], label: if words == "" { name } else { words }, size: size ?? 10.0 })
+            last = .Some(all.len() - 1)
+            continue
+        }
+        if after(s, "union") is .Some(x) {
+            let .Some((sets, rest)) = sets_first(x, names) else { return .None }
+            let .Some((words, size)) = words_and_size(rest) else { return .None }
+            if sets.len() < 2 { return .None }
+            let n = sets.len().to_f64()
+            last = .Some(region_at(mut all, sets))
+            let k = last ?? 0
+            all[k].label = words
+            all[k].size = size ?? 10.0 / (n * n)
+            continue
+        }
+        if after(s, "text") is .Some(x) {
+            // Under a set, the line says only the text's own name.
+            let own = insets_of(source.raws[i]) > insets_of(source.raws[i - 1]) || source.lines[i - 1].starts_with("text ") && insets_of(source.raws[i]) == insets_of(source.raws[i - 1])
+            let (k, rest) = match sets_first(x, names) {
+                .Some((sets, rest)) => (region_at(mut all, sets), rest)
+                .None => { let .Some(k) = last else { return .None }; if !own { return .None }; (k, x.clone()) }
+            }
+            if rest == "" { return .None }
+            let (name, more) = name_first(rest, " [")
+            let .Some((words, _)) = words_and_size(more) else { return .None }
+            all[k].notes.push(if words == "" { name } else { words })
+            continue
+        }
+        if after(s, "style") is .Some(x) {
+            // One for a text has no box to colour.
+            if sets_first(x, names) is .Some((sets, rest)) { let k = region_at(mut all, sets); all[k].tint = over(all[k].tint, tint_of(rest)) }
+            continue
+        }
+        return .None
+    }
+    source.at = source.lines.len()
+    let n = names.len()
+    if n == 0 || n > 12 || all.len() > 100 { return .None }
+    let own: Vec<u64> = []
+    for k in 0..all.len() { if all[k].sets.len() == 1 { own.push(k) } }
+    let r = [std.f64.sqrt(all[k].size / std.f64.PI) for k in own]
+    let largest = 0.0f64
+    for x in r { largest = std.f64.max(largest, x) }
+    r = [std.f64.max(100.0 * x / largest, 12.0) for x in r]
+    let unit = (100.0 / largest) * (100.0 / largest)
+    // How far each two stand apart: as their overlap says, or not touching.
+    let want: Vec<Option<f64>> = [.None for _ in 0..n * n]
+    for x in all {
+        for i in x.sets {
+            for j in x.sets {
+                if i >= j { continue }
+                if x.sets.len() == 2 { want[i * n + j] = .Some(apart_for(r[i], r[j], std.f64.min(x.size * unit, std.f64.PI * std.f64.min(r[i], r[j]) * std.f64.min(r[i], r[j])))) }
+                else if want[i * n + j].is_none() { want[i * n + j] = .Some(apart_for(r[i], r[j], std.f64.min(2.5 * unit, 1.5 * std.f64.min(r[i], r[j]) * std.f64.min(r[i], r[j])))) }
+            }
+        }
+    }
+    let at: Vec<(f64, f64)> = [(120.0 * std.f64.cos(k.to_f64() * 2.0 * std.f64.PI / n.to_f64() + std.f64.PI * 1.17), 120.0 * std.f64.sin(k.to_f64() * 2.0 * std.f64.PI / n.to_f64() + std.f64.PI * 1.17)) for k in 0..n]
+    if n == 2 { at = [(-60.0, 0.0), (60.0, 0.0)] }
+    for _ in 0..600u64 {
+        for i in 0..n {
+            for j in i + 1..n {
+                let (dx, dy) = (at[j].0 - at[i].0, at[j].1 - at[i].1)
+                let far = std.f64.max(std.f64.sqrt(dx * dx + dy * dy), 0.01)
+                let to = match want[i * n + j] { .Some(d) => d, .None => std.f64.max(far, r[i] + r[j] + 6.0) }
+                let push = (far - to) / far * 0.2
+                at[i] = (at[i].0 + dx * push, at[i].1 + dy * push)
+                at[j] = (at[j].0 - dx * push, at[j].1 - dy * push)
+            }
+        }
+    }
+    let box = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for k in 0..n { box = (std.f64.min(box.0, at[k].0 - r[k]), std.f64.min(box.1, at[k].1 - r[k]), std.f64.max(box.2, at[k].0 + r[k]), std.f64.max(box.3, at[k].1 + r[k])) }
+    // Few sets are drawn as large as many.
+    let zoom = std.f64.min(std.f64.min(420.0 / (box.2 - box.0), 300.0 / (box.3 - box.1)), 1.4)
+    let p = page.Page { w: std.f64.max((box.2 - box.0) * zoom + 24.0, 200.0), h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    let shift = (p.w - (box.2 - box.0) * zoom) / 2.0
+    at = [((q.0 - box.0) * zoom + shift, (q.1 - box.1) * zoom + top) for q in at]
+    r = [x * zoom for x in r]
+    p.h = top + (box.3 - box.1) * zoom + 12.0
+    let rings = [ellipse_path(at[k].0, at[k].1, r[k], r[k]) for k in 0..n]
+    for k in 0..n {
+        let t = all[own[k]].tint
+        let base = t.fill ?? hue(k, look, 1.0)
+        p.ops.push(.Fill { cmds: rings[k].clone(), rule: .NonZero, paint: .Solid { color: svg.Rgba8 { a: 56, ..base } } })
+    }
+    for x in all {
+        if x.sets.len() < 2 { continue }
+        let .Some(c) = x.tint.fill else { continue }
+        p.ops.push(.Save)
+        for k in 1..x.sets.len() { p.ops.push(.Clip { cmds: rings[x.sets[k]].clone(), rule: .NonZero }) }
+        p.ops.push(.Fill { cmds: rings[x.sets[0]].clone(), rule: .NonZero, paint: .Solid { color: c } })
+        p.ops.push(.Restore)
+    }
+    for k in 0..n { let t = all[own[k]].tint; p.ops.push(stroke_of(rings[k].clone(), t.width ?? 1.5, t.stroke ?? t.fill ?? hue(k, look, 0.8), t.dash)) }
+    for x in all {
+        if x.label == "" && x.notes.is_empty() { continue }
+        let (cx, cy, room) = widest_spot(x.sets, at, r)
+        let wide = std.f64.clamp(room * 1.8, 46.0, 170.0)
+        let name = label_lines(x.label, x.tint.ink ?? look.text, x.sets.len() == 1, wide, mut book)
+        let notes = label_lines(std.text.join(x.notes, "\n"), x.tint.ink ?? look.muted, false, wide, mut book)
+        let (a, b) = (if x.label == "" { 0.0 } else { name.2 }, if x.notes.is_empty() { 0.0 } else { notes.2 })
+        if a > 0.0 { put_label(name, cx, cy - b / 2.0, mut p) }
+        if b > 0.0 { put_label(notes, cx, cy + a / 2.0, mut p) }
+    }
+    .Some(p)
+}
+
+priv fn region_at(mut all: Vec<Region>, sets: Vec<u64>) -> u64 {
+    for k in 0..all.len() { if all[k].sets == sets { return k } }
+    all.push(Region { sets: sets.clone(), label: "", size: 1.0 })
+    all.len() - 1
+}
+
+/// The roomiest place that's in all of `sets` and in no other, and how far its edge is.
+priv fn widest_spot(sets: Vec<u64>, at: Vec<(f64, f64)>, r: Vec<f64>) -> (f64, f64, f64) {
+    let small = sets[0]
+    for k in sets { if r[k] < r[small] { small = k } }
+    let best = (at[small].0, at[small].1, -1.0e9f64)
+    for i in 0..=40u64 {
+        for j in 0..=40u64 {
+            let (x, y) = (at[small].0 + r[small] * (i.to_f64() / 20.0 - 1.0), at[small].1 + r[small] * (j.to_f64() / 20.0 - 1.0))
+            let room = 1.0e9f64
+            for k in 0..r.len() {
+                let d = std.f64.sqrt((x - at[k].0) * (x - at[k].0) + (y - at[k].1) * (y - at[k].1))
+                room = std.f64.min(room, if sets.contains(k) { r[k] - d } else { d - r[k] })
+            }
+            if room > best.2 + 0.001 { best = (x, y, room) }
+        }
+    }
+    best
+}
+
+// ---- Wardley maps ----
+
+priv struct Need { name: str, x: f64, y: f64, anchor: bool = false, holds: bool = false, off: Option<(f64, f64)> = .None, how: str = "", inert: bool = false }
+
+/// `[0.5, 0.7]` at the start of a line, as one or two numbers, and the rest.
+priv fn pair_first(s: str) -> Option<(Vec<f64>, str)> {
+    if !s.starts_with("[") { return .None }
+    let .Some((inner, rest)) = cut_at(s[1..].clone(), "]") else { return .None }
+    let out: Vec<f64> = []
+    for x in inner.split(",") { let .Some(n) = amount(x) else { return .None }; out.push(n) }
+    if out.len() > 2 { .None } else { .Some((out, rest)) }
+}
+
+/// A place on the map. Over 1, it's a share of a hundred.
+priv fn share_of(x: f64) -> f64 { std.f64.clamp(if x > 1.0 { x / 100.0 } else { x }, 0.0, 1.0) }
+
+/// `component Name [0.5, 0.7] label [1, 2] (build) (inertia)`, after the first word. In a pipeline
+/// only how evolved it is.
+priv fn need_of(s: str, level: Option<f64>) -> Option<Need> {
+    let (name, rest) = name_first(s, "[")
+    let .Some((at, more)) = pair_first(rest) else { return .None }
+    if name == "" || at.len() != (if level.is_some() { 1 } else { 2 }) { return .None }
+    let out = Need { name, x: share_of(at[at.len() - 1]), y: level ?? share_of(at[0]) }
+    rest = more
+    while rest != "" {
+        if after(rest, "label") is .Some(x) { let .Some((off, more)) = pair_first(x) else { return .None }; if off.len() != 2 { return .None }; out.off = .Some((std.f64.clamp(off[0], -900.0, 900.0), std.f64.clamp(off[1], -600.0, 600.0))); rest = more; continue }
+        if after(rest, "inertia") is .Some(x) { out.inert = true; rest = x; continue }
+        let .Some((word, more)) = cut_at(rest, ")") else { return .None }
+        match word { "(inertia" => out.inert = true, "(build" | "(buy" | "(outsource" | "(market" => out.how = word[1..].clone(), _ => { return .None } }
+        rest = more
+    }
+    .Some(out)
+}
+
+priv fn placed(chart: (f64, f64, f64, f64), x: f64, y: f64) -> (f64, f64) { (chart.0 + x * chart.2, chart.1 + (1.0 - y) * chart.3) }
+
+/// The arrow in `A -> B; words`, longer ones first.
+priv const WAYS: [str; 5] = ["-.->", "-->", "---", "->", ">"]
+
+/// A link as the names at its ends, whether it's dashed, the flow (1 on, 2 back, 3 both), and its words.
+priv fn link_of(s: str) -> Option<(str, str, bool, u64, str)> {
+    let (line, words) = cut_at(s, ";") ?? (s.clone(), "")
+    let flow: u64 = 0
+    // `+'words'>`
+    if cut_at(line, "+'") is .Some((left, more)) {
+        if cut_at(more, "'") is .Some((said, end)) {
+            flow = if end.starts_with("<>") { 3 } else if end.starts_with("<") { 2 } else { 1 }
+            let k: u64 = 0
+            while k < end.len() && holds("<>", end.byte(k)) { k += 1 }
+            return .Some((clean_label(left), clean_label(end[k..].clone()), false, flow, clean_label(said)))
+        }
+    }
+    for (port, kind) in [("+<>", 3u64), ("+<", 2), ("+>", 1)] { if line.contains(port) { flow = kind; line = line.replace(port, " ") } }
+    for way in WAYS { if cut_at(line, way) is .Some((a, b)) { return if a == "" || b == "" { .None } else { .Some((clean_label(a), clean_label(b), way == "-.->", flow, clean_label(words))) } } }
+    if flow > 0 { let w = words_of(line); if w.len() == 2 { return .Some((w[0].clone(), w[1].clone(), false, flow, clean_label(words))) } }
+    .None
+}
+
+priv fn need_named(all: Vec<Need>, name: str) -> Option<u64> { for k in 0..all.len() { if all[k].name == name { return .Some(k) } }; .None }
+
+priv fn wardley(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = source.title.clone()
+    let all: Vec<Need> = []
+    let links: Vec<(str, str, bool, u64, str)> = []
+    let lines_of: Vec<(str, Vec<u64>)> = []
+    let moves: Vec<(str, f64)> = []
+    let notes: Vec<(str, f64, f64)> = []
+    let marks: Vec<(str, f64, f64, str)> = []
+    let marks_at: Option<(f64, f64)> = .None
+    let forces: Vec<(str, f64, f64, bool)> = []
+    let stages: Vec<(str, Option<f64>)> = []
+    let filling = false
+    let size = (675.0f64, 450.0f64)
+    // Pipelines first name what they hold a level for, which can come later.
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        let line = lines_of.len()
+        if filling {
+            if s == "}" { filling = false; continue }
+            let .Some(x) = after(s, "component") else { return .None }
+            let .Some(n) = need_of(x, .Some(-1.0)) else { return .None }
+            if need_named(all, n.name).is_none() { all.push(n.clone()) }
+            let .Some(k) = need_named(all, n.name) else { return .None }
+            lines_of[line - 1].1.push(k)
+            continue
+        }
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if s.starts_with("accTitle") || s.starts_with("accDescr") { continue }
+        if after(s, "size") is .Some(x) { let .Some((d, _)) = pair_first(x) else { return .None }; if d.len() != 2 { return .None }; size = (std.f64.clamp(d[0], 300.0, 2400.0) * PX, std.f64.clamp(d[1], 200.0, 2400.0) * PX); continue }
+        if after(s, "evolution") is .Some(x) {
+            for part in x.split("->") {
+                let (name, rest) = name_first(part.trim().clone(), "@/")
+                let end: Option<f64> = .None
+                if rest.starts_with("@") { let (n, more) = name_first(rest[1..].clone(), "/"); end = amount(n); if end.is_none() { return .None }; rest = more }
+                if rest.starts_with("/") { name = "$name / ${clean_label(rest[1..].clone())}" }
+                stages.push((name, end))
+            }
+            continue
+        }
+        if after(s, "anchor") is .Some(x) { let .Some(n) = need_of(x, .None) else { return .None }; all.push(Need { anchor: true, ..n }); continue }
+        if after(s, "component") is .Some(x) {
+            let .Some(n) = need_of(x, .None) else { return .None }
+            if need_named(all, n.name) is .Some(k) { all[k] = n } else { all.push(n) }
+            continue
+        }
+        if after(s, "pipeline") is .Some(x) { if !x.ends_with("{") { return .None }; lines_of.push((clean_label(x[0..x.len() - 1].clone()), [])); filling = true; continue }
+        if after(s, "evolve") is .Some(x) {
+            let k: Option<u64> = .None
+            for j in 0..x.len() { if x.byte(j) == ' ' { k = .Some(j) } }
+            let .Some(j) = k else { return .None }
+            let .Some(to) = amount(x[j..].clone()) else { return .None }
+            moves.push((clean_label(x[0..j].clone()), share_of(to)))
+            continue
+        }
+        if after(s, "note") is .Some(x) { let (words, rest) = name_first(x, "["); let .Some((at, _)) = pair_first(rest) else { return .None }; if at.len() != 2 { return .None }; notes.push((words, share_of(at[1]), share_of(at[0]))); continue }
+        if after(s, "annotations") is .Some(x) { let .Some((at, _)) = pair_first(x) else { return .None }; if at.len() != 2 { return .None }; if marks_at.is_none() { marks_at = .Some((share_of(at[1]), share_of(at[0]))) }; continue }
+        if after(s, "annotation") is .Some(x) {
+            let .Some((number, rest)) = cut_at(x, ",") else { return .None }
+            let .Some((at, words)) = pair_first(rest) else { return .None }
+            if at.len() != 2 || whole(number).is_none() { return .None }
+            marks.push((number, share_of(at[1]), share_of(at[0]), clean_label(words)))
+            continue
+        }
+        let force = after(if s.starts_with("de") { s[2..].clone() } else { s.clone() }, "accelerator")
+        if force is .Some(x) { let (words, rest) = name_first(x, "["); let .Some((at, _)) = pair_first(rest) else { return .None }; if at.len() != 2 { return .None }; forces.push((words, share_of(at[1]), share_of(at[0]), s.starts_with("de"))); continue }
+        let .Some(l) = link_of(s) else { return .None }
+        links.push(l)
+    }
+    if filling { return .None }
+    source.at = source.lines.len()
+    if all.len() + notes.len() + marks.len() + forces.len() == 0 || all.len() > 300 { return .None }
+    let p = page.Page { w: size.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book) + 4.0
+    p.h = size.1
+    let (left, wide, high) = (36.0f64, size.0 - 60.0, size.1 - top - 44.0)
+    let chart = (left, top, wide, high)
+    if stages.is_empty() { stages = [("Genesis", .None), ("Custom Built", .None), ("Product", .None), ("Commodity", .None)] }
+    let named = true
+    for x in stages { if x.1.is_none() { named = false } }
+    let from = 0.0f64
+    for k in 0..stages.len() {
+        let to = if named { share_of(stages[k].1 ?? 1.0) } else { (k + 1).to_f64() / stages.len().to_f64() }
+        let (a, b) = (placed(chart, from, 0.0), placed(chart, to, 1.0))
+        if k > 0 { p.ops.push(line_op(a.0, top, a.0, a.1, 0.75, look.line, true)) }
+        put_label(label_lines(stages[k].0, look.muted, false, std.f64.max(b.0 - a.0 - 4.0, 40.0), mut book), (a.0 + b.0) / 2.0, a.1 + 12.0, mut p)
+        from = to
+    }
+    p.ops.push(stroke_of([.Move { x: left, y: top }, .Line { x: left, y: top + high }, .Line { x: left + wide, y: top + high }], 0.75, look.muted, false))
+    put_label(label_lines("Evolution", look.text, true, 200.0, mut book), left + wide / 2.0, p.h - 10.0, mut p)
+    let side = page.Page { w: 0.0, h: 0.0 }
+    put_label(label_lines("Visibility", look.text, true, 200.0, mut book), 0.0, 0.0, mut side)
+    p.ops.push(.Save)
+    p.ops.push(.Concat { m: page.Matrix { a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: 16.0, f: top + high / 2.0 } })
+    for o in side.ops { p.ops.push(o.clone()) }
+    p.ops.push(.Restore)
+
+    // What a pipeline holds stands at the level of what it's for, which moves to the top of its box.
+    let level = [x.y for x in all]
+    for l in lines_of { if need_named(all, l.0) is .Some(o) { for k in l.1 { if level[k] < 0.0 { level[k] = level[o] } } } }
+    let at = [placed(chart, all[k].x, std.f64.max(level[k], 0.0)) for k in 0..all.len()]
+    let blue = mixed(look.accent, look.paper, 0.62)
+    for l in lines_of {
+        if l.1.is_empty() { continue }
+        let (a, b, y) = (1.0e9f64, 0.0f64, at[l.1[l.1.len() - 1]].1)
+        for k in l.1 { a = std.f64.min(a, at[k].0); b = std.f64.max(b, at[k].0) }
+        p.ops.push(line_op(a, y, b, y, 0.75, look.muted, true))
+        p.ops.push(stroke_of(rect_path(a - 11.0, y - 9.0, b - a + 22.0, 18.0, 3.0), 1.1, look.muted, false))
+        if need_named(all, l.0) is .Some(o) { all[o].holds = true; at[o] = ((a + b) / 2.0, y - 13.0) }
+    }
+    for (a, b, dashed, flow, words) in links {
+        let .Some(m) = need_named(all, a) else { continue }
+        let .Some(n) = need_named(all, b) else { continue }
+        let (dx, dy) = (at[n].0 - at[m].0, at[n].1 - at[m].1)
+        let far = std.f64.sqrt(dx * dx + dy * dy)
+        let inside = false
+        for l in lines_of { if l.0 == a && l.1.contains(n) || l.0 == b && l.1.contains(m) { inside = true } }
+        if far < 12.0 || inside { continue }
+        let (ux, uy) = (dx / far, dy / far)
+        let (s, e) = (if all[m].anchor { 7.0f64 } else { 5.0f64 }, if all[n].anchor { 7.0f64 } else { 5.0f64 })
+        let (ax, ay, bx, by) = (at[m].0 + ux * s, at[m].1 + uy * s, at[n].0 - ux * e, at[n].1 - uy * e)
+        p.ops.push(line_op(ax, ay, bx, by, 0.9, look.muted, dashed))
+        if flow % 2 == 1 { head(mut p, look, bx, by, ux, uy, .Arrow) }
+        if flow >= 2 { head(mut p, look, ax, ay, -ux, -uy, .Arrow) }
+        if words != "" { let l = label_lines(words, look.muted, false, 130.0, mut book); let (x, y) = ((ax + bx) / 2.0, (ay + by) / 2.0); p.ops.push(fill_rect(x - l.1 / 2.0, y - l.2 / 2.0, l.1, l.2, 1.0, look.paper)); put_label(l, x, y, mut p) }
+    }
+    let red = look.clone()
+    red.muted = hue(3, look, 0.9)
+    for (name, to) in moves {
+        let .Some(k) = need_named(all, name) else { continue }
+        let x = placed(chart, to, 0.0).0
+        let way = if x >= at[k].0 { 1.0f64 } else { -1.0f64 }
+        if std.f64.abs(x - at[k].0) < 14.0 { continue }
+        p.ops.push(line_op(at[k].0 + way * 6.0, at[k].1, x - way * 5.0, at[k].1, 0.9, red.muted, true))
+        head(mut p, red, x, at[k].1, way, 0.0, .Arrow)
+    }
+    for k in 0..all.len() {
+        let (n, (x, y)) = (all[k].clone(), at[k])
+        if n.how != "" && !n.anchor {
+            let shade = match n.how { "build" => hex(0xeeeeee), "buy" => hex(0xaaa5a9), "outsource" => hex(0x444444), _ => look.paper }
+            p.ops.push(dot_op(x, y, 9.0, mixed(shade, look.paper, 0.8)))
+            p.ops.push(stroke_of(shape_path(.Circle, x - 9.0, y - 9.0, 18.0, 18.0), 0.75, look.muted, false))
+        }
+        if n.holds { p.ops.push(fill_rect(x - 4.0, y - 4.0, 8.0, 8.0, 0.0, look.paper)); p.ops.push(stroke_of(rect_path(x - 4.0, y - 4.0, 8.0, 8.0, 0.0), 1.1, blue, false)) }
+        else if n.how == "market" { for (a, b) in [(0.0f64, -4.5f64), (-4.0, 2.5), (4.0, 2.5)] { p.ops.push(dot_op(x + a, y + b, 2.6, blue)) } }
+        else if !n.anchor { p.ops.push(dot_op(x, y, 4.5, look.paper)); p.ops.push(stroke_of(shape_path(.Circle, x - 4.5, y - 4.5, 9.0, 9.0), 1.1, blue, false)) }
+        if n.inert { let far = if n.how == "" { 15.0 } else { 21.0 }; p.ops.push(line_op(x + far, y - 6.0, x + far, y + 6.0, 4.0, look.text, false)) }
+        let l = label_lines(n.name, look.text, n.anchor, 140.0, mut book)
+        if n.anchor { let o = n.off ?? (0.0, 0.0); put_label(l, x + o.0 * PX, y + o.1 * PX, mut p); continue }
+        let o: (f64, f64) = match n.off { .Some(o) => (o.0 * PX, o.1 * PX), .None => if n.how == "" { (6.0, -6.0) } else { (12.0, -10.0) } }
+        put_left(l, std.f64.clamp(x + o.0, 2.0, std.f64.max(p.w - l.1 - 2.0, 2.0)), y + o.1 - l.2 / 2.0 + 3.0, mut p)
+    }
+    for (words, x, y) in notes { let q = placed(chart, x, y); put_left(label_lines(words, look.muted, true, 160.0, mut book), q.0, q.1, mut p) }
+    for (words, x, y, back) in forces {
+        let (a, b) = placed(chart, x, y)
+        let (tail, neck, tip) = if back { (a + 45.0, a + 15.0, a) } else { (a, a + 30.0, a + 45.0) }
+        let shape = corners([(tail, b - 8.0), (neck, b - 8.0), (neck, b - 14.0), (tip, b), (neck, b + 14.0), (neck, b + 8.0), (tail, b + 8.0)])
+        p.ops.push(.Fill { cmds: shape.clone(), rule: .NonZero, paint: .Solid { color: look.paper } })
+        p.ops.push(stroke_of(move shape, 1.0, look.muted, false))
+        put_label(label_lines(words, look.text, false, 140.0, mut book), a + 22.0, b + 22.0, mut p)
+    }
+    let said = ""
+    for (number, x, y, words) in marks {
+        let (a, b) = placed(chart, x, y)
+        p.ops.push(dot_op(a, b, 7.5, look.paper))
+        p.ops.push(stroke_of(shape_path(.Circle, a - 7.5, b - 7.5, 15.0, 15.0), 1.1, look.muted, false))
+        put_label(label_lines(number, look.text, false, 40.0, mut book), a, b, mut p)
+        if words != "" { said.push(if said == "" { "$number. $words" } else { "\n$number. $words" }) }
+    }
+    if marks_at is .Some((x, y)) {
+        if said != "" {
+            let l = label_lines(said, look.text, false, 260.0, mut book)
+            let q = placed(chart, x, y)
+            let (a, b) = (std.f64.clamp(q.0, left, std.f64.max(left, left + wide - l.1 - 14.0)), std.f64.clamp(q.1, top, std.f64.max(top, top + high - l.2 - 10.0)))
+            p.ops.push(fill_rect(a, b, l.1 + 14.0, l.2 + 10.0, 3.0, look.paper))
+            p.ops.push(stroke_of(rect_path(a, b, l.1 + 14.0, l.2 + 10.0, 3.0), 1.0, look.muted, false))
+            put_left(l, a + 7.0, b + 5.0 + l.2 / 2.0, mut p)
+        }
+    }
+    .Some(p)
+}

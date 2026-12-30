@@ -1,0 +1,207 @@
+/// JBIG2 text regions: symbols from dictionaries put in their places.
+namespace scancodec
+
+/// The arithmetic integer decoders, each with its own 512 statistics.
+priv const DT: u64 = 0
+priv const FS: u64 = 1
+priv const DS: u64 = 2
+priv const IT: u64 = 3
+priv const RI: u64 = 4
+priv const RDW: u64 = 5
+priv const RDH: u64 = 6
+priv const RDX: u64 = 7
+priv const RDY: u64 = 8
+const DH: u64 = 9
+const DW: u64 = 10
+const EX: u64 = 11
+const AI: u64 = 12
+
+/// The statistics of everything but pixels.
+struct Numbers {
+    cx: Vec<u8>
+    ids: Vec<u8>
+    id_bits: u64
+}
+
+fn Numbers.new(id_bits: u64) -> Numbers { Numbers { cx: Vec.zeroed_u8(13 * 512), ids: Vec.zeroed_u8(1u64 << id_bits), id_bits } }
+
+/// A number by annex A.2, or `.None` for the out-of-band one.
+fn Numbers.read(mut n: Numbers, d: [u8], mut m: Mq, which: u64) -> Option<i64> {
+    let base = which * 512
+    let prev: u64 = 1
+    let negative = n.step(d, mut m, base, mut prev)
+    let bits: u64 = 32
+    let low: i64 = 4436
+    for (b, l): (u64, i64) in [(2u64, 0i64), (4, 4), (6, 20), (8, 84), (12, 340)] {
+        if n.step(d, mut m, base, mut prev) == 0 {
+            bits = b
+            low = l
+            break
+        }
+    }
+    let v: i64 = 0
+    for _ in 0..bits { v = v * 2 + n.step(d, mut m, base, mut prev).to_i64() }
+    v += low
+    if negative == 0 { return .Some(v) }
+    if v == 0 { .None } else { .Some(0 - v) }
+}
+
+@inline
+priv fn Numbers.step(mut n: Numbers, d: [u8], mut m: Mq, base: u64, mut prev: u64) -> u32 {
+    let bit = m.bit(d, mut n.cx, base + prev)
+    prev = if prev < 256 { prev * 2 + bit.to_u64() } else { ((prev * 2 + bit.to_u64()) & 511) | 256 }
+    bit
+}
+
+/// The number of a symbol.
+fn Numbers.id(mut n: Numbers, d: [u8], mut m: Mq) -> u64 {
+    let prev: u64 = 1
+    for _ in 0..n.id_bits { prev = prev * 2 + m.bit(d, mut n.ids, prev).to_u64() }
+    prev - (1u64 << n.id_bits)
+}
+
+/// How many bits number `n` things.
+fn bits_for(n: u64) -> u64 { if n <= 1 { 0 } else { 64 - (n - 1).leading_zeros() } }
+
+/// The prefix codes of a text region.
+struct TextCodes {
+    ids: Huffman
+    fs: Huffman
+    ds: Huffman
+    dt: Huffman
+    rdw: Huffman
+    rdh: Huffman
+    rdx: Huffman
+    rdy: Huffman
+    size: Huffman
+}
+
+@derive(Copy)
+enum Corner { BottomLeft, TopLeft, BottomRight, TopRight }
+
+struct Text {
+    count: u64
+    /// Rows in a strip are 1 to 8, as a power of two.
+    strip: u64 = 0
+    corner: Corner = .TopLeft
+    transposed: bool = false
+    mix: Mix = .Or
+    spacing: i64 = 0
+    refine: bool = false
+    refine_template: u64 = 0
+    refine_at: Vec<At>
+}
+
+/// Where numbers come from: the arithmetic decoder, or prefix codes read at `p`.
+@derive(Copy)
+struct Source { m: Mq, p: BitPos }
+
+/// Draws the text's symbols on `out`. `ids` are places in `symbols`. On a failure what was drawn stays.
+fn text(d: [u8], mut s: Source, codes: Option<TextCodes>, mut n: Numbers, mut refine_cx: [u8], t: Text, symbols: Vec<Bits>, ids: [u32], mut out: Bits, mut work: Work) fails { Error } {
+    let step = 1i64 << t.strip.to_i64()
+    let strip = 0 - read_dt(d, mut s, codes, mut n)? * step
+    let first: i64 = 0
+    let done: u64 = 0
+    while done < t.count {
+        strip = near(strip + read_dt(d, mut s, codes, mut n)? * step)?
+        let along: i64 = 0
+        let head = true
+        while true {
+            let gap = match codes {
+                .Some(c) => if head { c.fs.read(d, mut s.p)? } else { c.ds.read(d, mut s.p)? }
+                .None => n.read(d, mut s.m, if head { FS } else { DS })
+            }
+            let .Some(v) = gap else {
+                if head { fail .Malformed }
+                break
+            }
+            if done >= t.count { break }
+            if head {
+                first = near(first + v)?
+                along = first
+                head = false
+            } else {
+                along = near(along + v + t.spacing)?
+            }
+            let across = strip
+            if t.strip > 0 {
+                across += match codes {
+                    .Some(_) => s.p.take(d, t.strip).to_i64()
+                    .None => n.read(d, mut s.m, IT) ?? 0
+                }
+            }
+            let id = match codes {
+                .Some(c) => (c.ids.read(d, mut s.p)? ?? 0).to_u64()
+                .None => n.id(d, mut s.m)
+            }
+            if id >= ids.len() { fail .Malformed }
+            let refined = false
+            if t.refine {
+                refined = match codes { .Some(_) => s.p.take(d, 1) == 1, .None => (n.read(d, mut s.m, RI) ?? 0) != 0 }
+            }
+            if refined {
+                let glyph = refined_symbol(d, mut s, codes, mut n, mut refine_cx, t, symbols[ids[id]], mut work)?
+                place(mut out, glyph, t, mut along, across, mut work)?
+            } else {
+                place(mut out, symbols[ids[id]], t, mut along, across, mut work)?
+            }
+            done += 1
+        }
+    }
+}
+
+/// Keeps places small enough to add up without overflow.
+priv fn near(v: i64) -> i64 fails { Error } { if v > -0x1_0000_0000 && v < 0x1_0000_0000 { v } else { fail .Malformed } }
+
+priv fn read_dt(d: [u8], mut s: Source, codes: Option<TextCodes>, mut n: Numbers) -> i64 fails { Error } {
+    let v = match codes { .Some(c) => c.dt.read(d, mut s.p)?, .None => n.read(d, mut s.m, DT) }
+    near(v ?? 0)?
+}
+
+priv fn place(mut out: Bits, glyph: Bits, t: Text, mut along: i64, across: i64, mut work: Work) fails { Error } {
+    let w = glyph.w.to_i64()
+    let h = glyph.h.to_i64()
+    work.spend(glyph.w.to_u64() / 4 + 16, glyph.h.to_u64() + 16)?
+    let right = t.corner is .TopRight | .BottomRight
+    let bottom = t.corner is .BottomLeft | .BottomRight
+    if !t.transposed && right { along += w - 1 }
+    if t.transposed && bottom { along += h - 1 }
+    let x = if t.transposed { across } else { along }
+    let y = if t.transposed { along } else { across }
+    if right { x += 1 - w }
+    if bottom { y += 1 - h }
+    out.draw(glyph, x, y, t.mix)
+    if !t.transposed && !right { along += w - 1 }
+    if t.transposed && !bottom { along += h - 1 }
+}
+
+priv fn refined_symbol(d: [u8], mut s: Source, codes: Option<TextCodes>, mut n: Numbers, mut cx: [u8], t: Text, from: Bits, mut work: Work) -> Bits fails { Error } {
+    let v: [i64; 4] = [0; 4]
+    let size: u64 = 0
+    if codes is .Some(c) {
+        v[0] = c.rdw.read(d, mut s.p)? ?? 0
+        v[1] = c.rdh.read(d, mut s.p)? ?? 0
+        v[2] = c.rdx.read(d, mut s.p)? ?? 0
+        v[3] = c.rdy.read(d, mut s.p)? ?? 0
+        size = (c.size.read(d, mut s.p)? ?? 0).to_u64()
+        s.p.align()
+    } else {
+        for i in 0..4u64 { v[i] = n.read(d, mut s.m, RDW + i) ?? 0 }
+    }
+    for x in v { let _ = near(x)? }
+    let w = from.w.to_i64() + v[0]
+    let h = from.h.to_i64() + v[1]
+    if w < 0 || h < 0 { fail .Malformed }
+    let r = Refine { w: w.to_u64(), h: h.to_u64(), template: t.refine_template, dx: (v[0] >> 1) + v[2], dy: (v[1] >> 1) + v[3], at: t.refine_at.clone() }
+    if codes is .Some(_) { sized_refine(d, mut s.p, size, mut cx, r, from, mut work)? } else { refine(d, mut s.m, mut cx, r, from, mut work)? }
+}
+
+/// A refinement with an arithmetic decoder of its own, in the `size` bytes at `p`.
+fn sized_refine(d: [u8], mut p: BitPos, size: u64, mut cx: [u8], r: Refine, from: Bits, mut work: Work) -> Bits fails { Error } {
+    let at = p.at / 8
+    let end = p.end / 8
+    if at > end || size > end - at { fail .Malformed }
+    let m = Mq.new(d, at, at + size)
+    p.at += size * 8
+    refine(d, mut m, mut cx, r, from, mut work)?
+}

@@ -1,0 +1,106 @@
+/// Numbering: what stands before a numbered paragraph.
+namespace slides
+
+/// Where each level of a list has got to.
+priv struct Counts { n: [u64; 9] = [0; 9], kind: [str; 9] = ["", "", "", "", "", "", "", "", ""] }
+
+/// Counts a paragraph in. `kind` is empty for one with no number.
+priv fn count_in(mut c: Counts, level: u64, kind: str, start: u64) -> u64 {
+    for i in level + 1..9u64 {
+        c.n[i] = 0
+        c.kind[i] = ""
+    }
+    if kind.len() == 0 {
+        c.n[level] = 0
+        c.kind[level] = ""
+        return 0
+    }
+    let key = "$kind $start"
+    if c.kind[level] == key { c.n[level] += 1 } else {
+        c.n[level] = 1
+        c.kind[level] = key
+    }
+    start + c.n[level] - 1
+}
+
+priv fn roman(n: u64) -> str {
+    if n == 0 || n > 3999 { return "$n" }
+    let table: [(u64, str); 13] = [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")]
+    let out = ""
+    let left = n
+    for t in table {
+        while left >= t.0 {
+            out.push(t.1)
+            left -= t.0
+        }
+    }
+    out
+}
+
+/// a to z, then aa, bb and so on, as PowerPoint counts.
+priv fn letters(n: u64) -> str {
+    if n == 0 { return "" }
+    let c = 'a' + ((n - 1) % 26).to_u32()
+    let out = ""
+    for _ in 0..std.num.min<u64>((n - 1) / 26 + 1, 30) { out.push_scalar(c) }
+    out
+}
+
+priv fn chinese(n: u64) -> str {
+    let digits: [str; 10] = ["〇", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+    if n < 10 { return digits[n].clone() }
+    if n < 100 {
+        let tens = if n >= 20 { digits[n / 10].clone() } else { "" }
+        let ones = if n % 10 > 0 { digits[n % 10].clone() } else { "" }
+        return "$tens十$ones"
+    }
+    let out = ""
+    for c in "$n".chars() { out.push(digits[(c - '0').to_u64()]) }
+    out
+}
+
+priv fn number_text(kind: str, n: u64) -> str {
+    let core = if kind.starts_with("alphaLc") { letters(n) }
+        else if kind.starts_with("alphaUc") { std.text.upper(letters(n)) }
+        else if kind.starts_with("romanLc") { roman(n) }
+        else if kind.starts_with("romanUc") { std.text.upper(roman(n)) }
+        else if kind.starts_with("ea1") { chinese(n) }
+        else if kind.starts_with("circleNum") && n >= 1 && n <= 20 {
+            let s = ""
+            s.push_scalar((if kind.contains("Black") { if n <= 10 { 0x2775u32 } else { 0x24e0u32 } } else { 0x245fu32 }) + n.to_u32())
+            s
+        } else { "$n" }
+    if kind.ends_with("ParenBoth") { "($core)" } else if kind.ends_with("ParenR") { "$core)" } else if kind.ends_with("Period") { "$core." } else if kind.ends_with("Minus") { "$core-" } else { core }
+}
+
+/// Fonts whose characters are pictures, reached through a range of their own.
+priv fn is_symbol_font(name: str) -> bool {
+    let n = std.text.lower(name)
+    n.starts_with("wingdings") || n == "webdings" || n == "symbol"
+}
+
+/// The text with each character moved to where symbol fonts keep it.
+priv fn to_symbols(s: str) -> str {
+    let out = ""
+    for c in s.chars() { out.push_scalar(if c >= 0x20 && c < 0x100 { 0xf000 + c } else { c }) }
+    out
+}
+
+test "numbers in every style" {
+    assert number_text("arabicPeriod", 3) == "3."
+    assert number_text("alphaUcParenR", 28) == "BB)"
+    assert number_text("romanLcParenBoth", 14) == "(xiv)"
+    assert number_text("ea1ChsPeriod", 21) == "二十一."
+    assert number_text("circleNumDbPlain", 2) == "②"
+}
+
+test "counting starts again after a shallower paragraph" {
+    let c = Counts {}
+    assert count_in(mut c, 0, "arabicPeriod", 1) == 1
+    assert count_in(mut c, 1, "arabicPeriod", 5) == 5
+    assert count_in(mut c, 1, "arabicPeriod", 5) == 6
+    assert count_in(mut c, 0, "arabicPeriod", 1) == 2
+    assert count_in(mut c, 1, "arabicPeriod", 5) == 5
+    assert count_in(mut c, 0, "", 1) == 0
+    assert count_in(mut c, 0, "arabicPeriod", 1) == 1
+}

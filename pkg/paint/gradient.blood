@@ -1,0 +1,152 @@
+/// Gradient colours, looked up from a ramp by position along the gradient.
+namespace paint
+
+priv const RAMP: u64 = 1024
+
+priv struct Gradient {
+    ramp: Vec<u32> = []
+    // Device pixels to the gradient's own space.
+    inv: page.Matrix = page.Matrix {}
+    radial: bool = false
+    x0: f64 = 0.0
+    y0: f64 = 0.0
+    r0: f64 = 0.0
+    dx: f64 = 0.0
+    dy: f64 = 0.0
+    dr: f64 = 0.0
+    before: bool = false
+    after: bool = false
+}
+
+priv fn mix_channel(a: u8, b: u8, t: f64) -> u8 { (a.to_f64() + (b.to_f64() - a.to_f64()) * t + 0.5).to_u8() }
+
+priv fn ramp_of(stops: [page.Stop]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(RAMP)
+    if stops.len() == 0 { return out }
+    let i: u64 = 0
+    // Position of the stop on each side, kept from running backwards.
+    let lo = std.f64.clamp(stops[0].at, 0.0, 1.0)
+    let hi = lo
+    let left = stops[0].color
+    let right = left
+    for k in 0..RAMP {
+        let t = k.to_f64() / (RAMP - 1).to_f64()
+        while i < stops.len() && t >= hi {
+            lo = hi
+            left = right
+            i += 1
+            if i < stops.len() {
+                hi = std.f64.max(lo, std.f64.clamp(stops[i].at, 0.0, 1.0))
+                right = stops[i].color
+            }
+        }
+        let c = left
+        if i >= stops.len() { c = right } else if t > lo && hi > lo {
+            let f = (t - lo) / (hi - lo)
+            c = svg.Rgba8 {
+                r: mix_channel(left.r, right.r, f)
+                g: mix_channel(left.g, right.g, f)
+                b: mix_channel(left.b, right.b, f)
+                a: mix_channel(left.a, right.a, f)
+            }
+        }
+        out.push(svg.pack_premul_rgba(c))
+    }
+    out
+}
+
+@inline(always)
+priv fn ramp_at(g: Gradient, t: f64) -> u32 {
+    if t < 0.0 { return if g.before { g.ramp[0] } else { 0 } }
+    if t > 1.0 { return if g.after { g.ramp[RAMP - 1] } else { 0 } }
+    g.ramp[(t * (RAMP - 1).to_f64() + 0.5).to_u64()]
+}
+
+/// The larger `t` whose circle, of a radius that is not negative, passes through the point.
+priv fn radial_at(g: Gradient, x: f64, y: f64, a: f64) -> u32 {
+    let px = x - g.x0
+    let py = y - g.y0
+    let b = px * g.dx + py * g.dy + g.r0 * g.dr
+    let c = px * px + py * py - g.r0 * g.r0
+    let hi: f64 = 0.0
+    let lo: f64 = 0.0
+    if a.abs() < 1.0e-9 {
+        if b == 0.0 { return 0 }
+        hi = c / (2.0 * b)
+        lo = hi
+    } else {
+        let disc = b * b - a * c
+        if disc < 0.0 { return 0 }
+        let root = std.f64.sqrt(disc)
+        hi = (b + root) / a
+        lo = (b - root) / a
+        if hi < lo {
+            let swap = hi
+            hi = lo
+            lo = swap
+        }
+    }
+    if g.r0 + hi * g.dr >= 0.0 && (hi >= 0.0 || g.before) && (hi <= 1.0 || g.after) { return ramp_at(g, hi) }
+    if g.r0 + lo * g.dr >= 0.0 && (lo >= 0.0 || g.before) && (lo <= 1.0 || g.after) { return ramp_at(g, lo) }
+    0
+}
+
+/// `n` premultiplied pixels from device pixel (x, y) rightwards.
+priv fn gradient_row(g: Gradient, x: i64, y: i64, n: u64, mut out: [u8]) {
+    let cx = x.to_f64() + 0.5
+    let cy = y.to_f64() + 0.5
+    let gx = g.inv.a * cx + g.inv.c * cy + g.inv.e
+    let gy = g.inv.b * cx + g.inv.d * cy + g.inv.f
+    if g.radial {
+        let a = g.dx * g.dx + g.dy * g.dy - g.dr * g.dr
+        for i in 0..n {
+            let at = i.to_f64()
+            std.bytes.store_u32_le_slice(mut out, i * 4, radial_at(g, gx + g.inv.a * at, gy + g.inv.b * at, a))
+        }
+        return
+    }
+    let len2 = g.dx * g.dx + g.dy * g.dy
+    let t0 = ((gx - g.x0) * g.dx + (gy - g.y0) * g.dy) / len2
+    let dt = (g.inv.a * g.dx + g.inv.b * g.dy) / len2
+    for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, ramp_at(g, t0 + dt * i.to_f64())) }
+}
+
+priv fn inverse(m: page.Matrix) -> Option<page.Matrix> {
+    let det = m.a * m.d - m.b * m.c
+    let inv = 1.0 / det
+    if !inv.is_finite() || !det.is_finite() { return .None }
+    let out = page.Matrix {
+        a: m.d * inv
+        b: -m.b * inv
+        c: -m.c * inv
+        d: m.a * inv
+        e: (m.c * m.f - m.d * m.e) * inv
+        f: (m.b * m.e - m.a * m.f) * inv
+    }
+    if !(out.a + out.b + out.c + out.d + out.e + out.f).is_finite() { return .None }
+    .Some(out)
+}
+
+/// `.None` when there is nothing to see. `to_device` takes the paint's outer space to pixels.
+priv fn gradient_of(paint: page.Paint, to_device: page.Matrix) -> Option<Gradient> {
+    let g = Gradient {}
+    let m = page.Matrix {}
+    match paint {
+        .Linear { x0, y0, x1, y1, stops, extend_start, extend_end, m: own } => {
+            g = Gradient { ramp: ramp_of(stops), x0, y0, dx: x1 - x0, dy: y1 - y0, before: extend_start, after: extend_end }
+            m = own
+            let len2 = g.dx * g.dx + g.dy * g.dy
+            if !(len2 > 0.0) || !len2.is_finite() || !(x0 + y0).is_finite() { return .None }
+        }
+        .Radial { x0, y0, r0, x1, y1, r1, stops, extend_start, extend_end, m: own } => {
+            if !(r0 >= 0.0) || !(r1 >= 0.0) || !(x0 + y0 + r0 + x1 + y1 + r1).is_finite() { return .None }
+            g = Gradient { ramp: ramp_of(stops), radial: true, x0, y0, r0, dx: x1 - x0, dy: y1 - y0, dr: r1 - r0, before: extend_start, after: extend_end }
+            m = own
+        }
+        _ => return .None
+    }
+    if g.ramp.len() == 0 { return .None }
+    let .Some(inv) = inverse(page.concat(to_device, m)) else { return .None }
+    g.inv = inv
+    .Some(move g)
+}

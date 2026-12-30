@@ -1,0 +1,58 @@
+namespace paperview
+
+test "what wasn't saved comes back after a crash, pictures too, and goes once it's saved" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Pictures.Memory } {
+        let s = State { path: "/d/a.pdf", seen: "1", changed: true, leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        s.doc.pages.push(page.Page { w: 600.0, h: 750.0 })
+        let ink = page.Picture { w: 2, h: 1, rgba: [1, 2, 3, 255, 4, 5, 6, 255] }
+        s.stamps = [
+            Stamp { kind: .Shape { form: .Line { from: Dot { x: 0.0, y: 0.0 }, to: Dot { x: 1.0, y: 1.0 }, arrow: true }, look: Stroke { fill: .Some(5) } }, page: 0, x: 1.0, y: 2.0, w: 3.0, h: 4.0 }
+            Stamp { kind: .Text { text: "é\n2", look: Wording { rtl: .Some(true), was: [Mark { x: 1.0, y: 1.0, w: 2.0, h: 2.0 }] } }, page: 0, x: 5.0, y: 5.0, w: 9.0, h: 9.0 }
+            Stamp { kind: .Signature, page: 0, x: 0.0, y: 0.0, w: 20.0, h: 10.0, picture: ink, ink: 1 }
+        ]
+        s.pdf.fills = [Filled { field: 2, value: ["Ada"] }]
+        keep_work(mut s)
+        assert left_work().is_empty()
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/a.pdf", b"x")?
+        assert left_work() == ["/d/a.pdf"]
+        let t = State { path: "/d/a.pdf", seen: "2", leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        assert put_work_back(mut t).is_some() && t.changed && t.toast.contains("has changed since")
+        assert t.stamps[0].kind == s.stamps[0].kind && t.stamps[1].kind == s.stamps[1].kind && t.pdf.fills == s.pdf.fills
+        t.changed = false
+        drop_work(mut t)
+        assert read_work("/d/a.pdf").is_none()
+    }
+}
+
+test "what was being typed in a form comes back after a crash, and nothing is said when there was nothing" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Pictures.Memory } {
+        let s = marking_up()
+        s.path = "/d/form.pdf"
+        let plain = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 }] }, paint.Faces.new(), pdfsave.Extras {})
+        let made = pdfsave.add(plain.view_of(), "", pdf_items([Stamp { page: 0, x: 50.0, y: 100.0, w: 200.0, h: 20.0, kind: .Field { kind: .Line, name: "a", choices: "", needed: false } }]).view_of(), paint.Faces.new(), 0)?
+        let f = pdfpage.File.open(move made, "")?
+        s.form = .Some(pdfsave.form(mut f))
+        let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
+        s.changed = true
+        keep_work(mut s)
+        assert read_work("/d/form.pdf").is_none()
+        type_text(mut s, "Ada")
+        keep_work(mut s)
+        let t = State { path: "/d/form.pdf", leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        assert put_work_back(mut t).is_some() && t.changed && t.pdf.fills == [Filled { field: 0, value: ["Ada"] }]
+    }
+}
+
+test "a signature that couldn't be kept the first time is kept the next" {
+    provide { std.tasks.PoolTasks, std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Pictures.Memory } {
+        let s = State { path: "/d/a.pdf", seen: "1", changed: true, leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        s.stamps = [Stamp { kind: .Signature, page: 0, x: 0.0, y: 0.0, w: 20.0, h: 10.0, picture: page.Picture { w: 1, h: 1, rgba: [1, 2, 3, 255] }, ink: 1 }]
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 1, space: 0 })
+        keep_work(mut s)
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        keep_work(mut s)
+        let t = State { path: "/d/a.pdf", seen: "1", leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        assert put_work_back(mut t).is_some() && t.stamps.len() == 1
+    }
+}

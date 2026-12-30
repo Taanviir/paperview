@@ -1,0 +1,129 @@
+/// How Markdown shows while it's edited: headings and strong words bold, links blue, and the signs that make them grey.
+namespace paperview
+
+/// Part of a line, from a byte to a byte, and how it's set.
+@derive(Copy, Eq, Show)
+struct NotePart { from: u64, to: u64, bold: bool = false, italic: bool = false, ink: NoteInk = .Plain }
+
+@derive(Copy, Eq, Show)
+enum NoteInk { Plain, Sign, Link, Name, Quote, Tag }
+
+/// `inside` is a block of code, and `next` the line after this one.
+fn note_parts(s: str, inside: bool, next: str) -> Vec<NotePart> {
+    let out: Vec<NotePart> = []
+    let n = s.len()
+    let i: u64 = 0
+    while i < n && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    if i == n { return out }
+    let run = run_of(s, i)
+    let c = s.byte(i)
+    if (c == '`' || c == '~') && run - i >= 3 {
+        out.push(NotePart { from: i, to: run, ink: .Sign })
+        if !inside { out.push(NotePart { from: run, to: n, ink: .Name }) }
+        return out
+    }
+    if inside || i >= 4 { return out }
+    if c == '#' && run - i <= 6 && (run == n || s.byte(run) == ' ') {
+        out.push(NotePart { from: i, to: run, bold: true, ink: .Sign })
+        note_words(s, run, n, true, false, 0, mut out)
+        return out
+    }
+    let title = next.trim_end()
+    if title != "" && (title.replace("=", "") == "" || title.replace("-", "") == "") && c != '>' && c != '|' { note_words(s, i, n, true, false, 0, mut out); return out }
+    if s.trim().replace("=", "") == "" { out.push(NotePart { from: i, to: n, bold: true, ink: .Sign }); return out }
+    while i < n && (s.byte(i) == '>' || s.byte(i) == ' ') { if s.byte(i) == '>' { out.push(NotePart { from: i, to: i + 1, ink: .Sign }) }; i += 1 }
+    let to = i
+    while to < n && s.byte(to) >= '0' && s.byte(to) <= '9' { to += 1 }
+    if to > i && to + 1 < n && (s.byte(to) == '.' || s.byte(to) == ')') && s.byte(to + 1) == ' ' { out.push(NotePart { from: i, to: to + 1, ink: .Sign }); i = to + 1 }
+    else if i + 1 < n && (s.byte(i) == '-' || s.byte(i) == '*' || s.byte(i) == '+') && s.byte(i + 1) == ' ' { out.push(NotePart { from: i, to: i + 1, ink: .Sign }); i += 1 }
+    note_words(s, i, n, false, false, 0, mut out)
+    out
+}
+
+priv fn run_of(s: str, i: u64) -> u64 { let k = i; while k < s.len() && s.byte(k) == s.byte(i) { k += 1 }; k }
+
+/// Where these signs come again before `end`.
+priv fn again(s: str, from: u64, end: u64, sign: str) -> Option<u64> {
+    let hit: Option<u64> = try s.find_from(sign, from)
+    if hit is .Some(k) && k + sign.len() <= end { .Some(k) } else { .None }
+}
+
+priv fn note_words(s: str, from: u64, end: u64, bold: bool, italic: bool, deep: u64, mut out: Vec<NotePart>) {
+    let at = from
+    let i = from
+    let tries: u64 = 0
+    while i < end {
+        let c = s.byte(i)
+        // Signs that nothing closes are looked for only so often.
+        if tries > 200 || !(c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == '<' || c == '&') { i += 1; continue }
+        tries += 1
+        let made: Vec<NotePart> = []
+        let past = i
+        if c == '\\' && i + 1 < end && s.byte(i + 1) < 0x80 { past = i + 2; made.push(NotePart { from: i, to: past, bold, italic, ink: .Quote }) }
+        else if c == '`' {
+            let k = run_of(s, i)
+            if again(s, k, end, s[i..k].clone()) is .Some(shut) {
+                past = shut + k - i
+                made = [NotePart { from: i, to: k, bold, italic, ink: .Sign }, NotePart { from: k, to: shut, bold, italic }, NotePart { from: shut, to: past, bold, italic, ink: .Sign }]
+            }
+        } else if c == '*' || c == '_' {
+            let k = std.num.min(run_of(s, i), i + 2)
+            let inner = c == '_' && i > 0 && wordy(s.byte(i - 1))
+            if k < end && s.byte(k) != ' ' && s.byte(k) != c && !inner && deep < 6 {
+                let shut = again(s, k, end, s[i..k].clone())
+                // A single one isn't half of a double, and of three the last two close a double.
+                while shut is .Some(x) {
+                    let to = run_of(s, x)
+                    if k - i == 1 && to - x == 2 { shut = again(s, to, end, s[i..k].clone()); continue }
+                    if k - i == 2 && to - x == 3 { shut = .Some(x + 1) }
+                    break
+                }
+                if shut is .Some(x) && x > k {
+                    past = x + k - i
+                    made.push(NotePart { from: i, to: k, bold, italic, ink: .Sign })
+                    note_words(s, k, x, bold || k - i == 2, italic || k - i == 1, deep + 1, mut made)
+                    made.push(NotePart { from: x, to: past, bold, italic, ink: .Sign })
+                }
+            } else if s.byte(i) == c { i = std.num.max(k, i + 1); continue }
+        } else if c == '[' {
+            if again(s, i, std.num.min(end, i + 1000), "]") is .Some(shut) {
+                let then: u8 = if shut + 1 < end { s.byte(shut + 1) } else { 0 }
+                let close = if then == '(' { again(s, shut, end, ")") } else if then == '[' { again(s, shut + 1, end, "]") } else { Option<u64>.None }
+                if close is .Some(k) { past = k + 1; made.push(NotePart { from: if i > at && s.byte(i - 1) == '!' { i - 1 } else { i }, to: past, bold, italic, ink: .Link }) }
+                else if then == ':' && i == from { past = shut + 1; made.push(NotePart { from: i, to: past, ink: .Name }) }
+            }
+        } else if c == '<' {
+            if again(s, i, std.num.min(end, i + 2000), ">") is .Some(shut) {
+                let k = i + (if i + 1 < end && s.byte(i + 1) == '/' { 2u64 } else { 1 })
+                let to = k
+                while to < shut && wordy(s.byte(to)) { to += 1 }
+                if to > k && s.byte(to) == ':' { past = shut + 1; made = [NotePart { from: i, to: i + 1, bold, italic, ink: .Sign }, NotePart { from: i + 1, to: shut, bold, italic, ink: .Link }, NotePart { from: shut, to: past, bold, italic, ink: .Sign }] }
+                else if to > k { past = to; made.push(NotePart { from: k, to, bold, italic, ink: .Tag }) }
+            }
+        } else if c == '&' {
+            let k = i + 1
+            while k < end && (wordy(s.byte(k)) && s.byte(k) < 0x80 || s.byte(k) == '#') { k += 1 }
+            if k < end && s.byte(k) == ';' && k > i + 1 { past = k + 1; made.push(NotePart { from: i, to: past, bold, italic, ink: .Quote }) }
+        }
+        if made.is_empty() { i += 1; continue }
+        if made[0].from > at { out.push(NotePart { from: at, to: made[0].from, bold, italic }) }
+        out.append_move(move made)
+        at = past
+        i = past
+    }
+    if end > at { out.push(NotePart { from: at, to: end, bold, italic }) }
+}
+
+/// The same as pieces of a paragraph.
+fn note_para(s: str, inside: bool, next: str, style: layout.Style, look: textpage.Look) -> layout.Para {
+    let p = layout.Para {}
+    let at: u64 = 0
+    for x in note_parts(s, inside, next) {
+        if x.from > at { p.text(s[at..x.from].clone(), style) }
+        let ink = match x.ink { .Plain => style.color, .Sign => look.code.comment, .Link => look.accent, .Name => look.code.value, .Quote => look.code.string, .Tag => look.code.tag }
+        p.text(s[x.from..x.to].clone(), layout.Style { bold: x.bold, italic: x.italic, color: ink, ..style.clone() })
+        at = x.to
+    }
+    if at < s.len() { p.text(s[at..s.len()].clone(), style) }
+    p
+}

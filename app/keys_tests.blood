@@ -1,0 +1,141 @@
+namespace paperview
+
+priv fn tap(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: key, mods: mods }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+}
+
+priv fn reading() -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/b.pdf" }
+    s.tree.root = "/d"
+    for (p, dir) in [("/d/sub", true), ("/d/a.pdf", false), ("/d/b.pdf", false), ("/d/c.pdf", false)] { s.tree.rows.push(Row { path: p.clone(), name: base_name(p), depth: 0, is_dir: dir }) }
+    for _ in 0..3u64 { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    s
+}
+
+priv fn with_ctrl() -> ui.Mods { ui.Mods { cmd: true } }
+
+test "in the find box, keys no longer go to the list that was clicked before" {
+    let s = reading()
+    s.keyboard = .List
+    tap(mut s, .Char { ch: 'f' }, with_ctrl())
+    assert s.find.is_some() && in_box(s)
+    for key in [ui.KeyIn.Home, ui.KeyIn.Delete, ui.KeyIn.Char { ch: 'c' }, ui.KeyIn.F { n: 2 }] { tap(mut s, key, ui.Mods {}) }
+    assert s.todo.is_empty() && s.side_next == "" && s.side_on == "" && !is_modal(s)
+}
+
+test "the page can be scrolled from the find box" {
+    let s = reading()
+    tap(mut s, .Char { ch: 'f' }, with_ctrl())
+    tap(mut s, .PageDown, ui.Mods {})
+    assert s.scroll > 100.0
+}
+
+test "undo in a box leaves what was done to the file" {
+    let s = reading()
+    into_box(mut s)
+    tap(mut s, .Char { ch: 'z' }, with_ctrl())
+    assert s.todo.is_empty()
+    from_box(mut s)
+    tap(mut s, .Char { ch: 'z' }, with_ctrl())
+    assert s.todo == [Todo.UndoMove]
+}
+
+test "nothing reaches the file behind the settings" {
+    let s = reading()
+    tap(mut s, .Char { ch: ',' }, with_ctrl())
+    for key in [ui.KeyIn.Right, ui.KeyIn.PageDown, ui.KeyIn.Delete, ui.KeyIn.Enter] { tap(mut s, key, ui.Mods {}) }
+    tap(mut s, .Char { ch: 'w' }, with_ctrl())
+    assert s.todo.is_empty() && s.scroll == 0.0 && s.sheet is .Settings { .. }
+    tap(mut s, .Escape, ui.Mods {})
+    assert s.sheet is .None
+}
+
+test "Esc closes the search in the file before the details beside it" {
+    let s = reading()
+    send(mut s, .Info)
+    send(mut s, .FindOpen)
+    send(mut s, .Escape)
+    assert s.find.is_none() && s.right == .Details
+    send(mut s, .Escape)
+    assert s.right == .None
+}
+
+test "every plus zooms in" {
+    let all: [(u32, bool); 4] = [('=', false), ('=', true), ('+', false), ('+', true)]
+    for (ch, shift) in all {
+        let s = reading()
+        let before = shown_zoom(s)
+        tap(mut s, .Char { ch: ch }, ui.Mods { cmd: true, shift: shift })
+        assert shown_zoom(s) > before
+    }
+}
+
+test "closing while a folder is browsed goes back to the file" {
+    let s = reading()
+    s.folder = .Some(Folder { dir: "/d" })
+    tap(mut s, .Char { ch: 'w' }, with_ctrl())
+    assert s.folder.is_none() && s.todo.is_empty()
+    tap(mut s, .Char { ch: 'w' }, with_ctrl())
+    assert s.todo == [Todo.CloseFile]
+}
+
+test "arrows turn pages, go through pictures, and only Alt leaves a document" {
+    let alt = ui.Mods { opt: true }
+    let s = reading()
+    tap(mut s, .Right, ui.Mods {})
+    assert middle_page(s) == 1 && s.todo.is_empty()
+    tap(mut s, .Left, ui.Mods {})
+    assert middle_page(s) == 0
+    tap(mut s, .Down, alt)
+    assert s.todo == [Todo.OpenPath { path: "/d/c.pdf", how: How { step: true } }]
+    s.todo.clear()
+    tap(mut s, .Up, alt)
+    assert s.todo == [Todo.OpenPath { path: "/d/a.pdf", how: How { step: true } }]
+    s.todo.clear()
+    s.what = .Picture
+    s.leaves = [Leaf { w: 80.0, h: 60.0 }]
+    tap(mut s, .Right, ui.Mods {})
+    assert s.todo.len() == 1
+    s.todo.clear()
+    s.folder = .Some(Folder { dir: "/d/sub" })
+    tap(mut s, .Up, alt)
+    assert s.todo == [Todo.Browse { dir: "/d" }]
+}
+
+test "edit, print and export each have a key of their own" {
+    let s = reading()
+    tap(mut s, .Char { ch: 'e' }, with_ctrl())
+    assert s.pdf.on
+    tap(mut s, .Char { ch: 'e' }, with_ctrl())
+    assert !s.pdf.on && s.todo.is_empty()
+    tap(mut s, .Char { ch: 'p' }, with_ctrl())
+    assert s.todo == [Todo.Print]
+    s.todo.clear()
+    tap(mut s, .Char { ch: 's' }, ui.Mods { cmd: true, shift: true })
+    assert s.todo == [Todo.Export]
+}
+
+test "Delete takes a highlight that was clicked, and not one that's typed in" {
+    let s = reading()
+    s.signable = true
+    send(mut s, .AddNote)
+    assert s.stamps.len() == 1 && in_box(s)
+    tap(mut s, .Delete, ui.Mods {})
+    assert s.stamps.len() == 1
+    from_box(mut s)
+    tap(mut s, .Delete, ui.Mods {})
+    assert s.stamps.is_empty()
+}
+
+test "typing over the cards searches, also in another script" {
+    for (ch, shift, want) in [(108u32, false, "l"), ('L', true, "L"), ('7', false, "7"), (0x643, false, "ك")] {
+        let s = State { win_w: 1100.0, win_h: 760.0 }
+        s.tree.root = "/d"
+        s.folder = .Some(Folder { dir: "/d", cards: [Card { path: "/d/a.txt", name: "a.txt", is_dir: false }] })
+        tap(mut s, .Char { ch: ch }, ui.Mods { shift: shift })
+        assert match s.quick { .Some(q) => q.query == want, .None => false }
+    }
+}

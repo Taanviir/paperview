@@ -1,0 +1,293 @@
+namespace paperview
+
+/// Has the window do what's left to do until an answer is there, as its loop would.
+priv fn till_answered(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, line: str) -> str needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+    s.agents.out.clear()
+    answer(mut s, mut desk, 5, line, 0)
+    for _ in 0..12 {
+        for t in move std.mem.take(mut s.todo) { match move t {
+            .OpenPath { path, how } => open_path(mut s, mut r, mut desk, path, "", how, .None)
+            .Tab { index } => { let _: Option<()> = try desk.show_tab(mut s, index) }
+            _ => {}
+        } }
+        let _ = desk.place_remarks(mut s)
+        follow_agents(mut s, true, 1)
+        if s.agents.out.len() > 0 && s.agents.go.is_none() { break }
+    }
+    if s.agents.out.len() == 1 && s.agents.out[0].0 == 5 { s.agents.out[0].1.clone() } else { "${s.agents.out.len()} answers" }
+}
+
+priv fn ask(tool: str, args: str, id: str = "1") -> str { "{\"id\":$id,\"tool\":\"$tool\",\"client\":{\"name\":\"claude-code\"},\"started\":false,\"args\":$args}" }
+
+test "an agent shows a file at a place, comments on it, and is told what it can't find" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        std.sys.Fs.write("/d/long.txt", std.bytes.of_str(std.text.repeat("a line here\n", 300)))?
+        std.sys.Fs.write("/d/two.csv", std.bytes.of_str("Item,Price\nDesk,120\nLamp,30\n"))?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        s.frame.active = false
+        let desk = Desk {}
+        assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/long.txt\",\"line\":200,\"end_line\":201}")) == "{\"id\":1,\"value\":{\"path\":\"/d/long.txt\",\"line\":200,\"endLine\":201,\"offered\":false,\"lost\":[]}}"
+        assert s.path == "/d/long.txt" && s.scroll > 1000.0 && s.agents.passing.is_some() && s.right != .Agents
+        // The marked lines are in view, and only as high as two lines.
+        let .Some(x) = std.mem.take(mut s.agents.passing) else { assert false; return }
+        let y = top_of(s, x.spots[0].0) + x.spots[0].1.y.to_f32() * shown_zoom(s) * 4.0 / 3.0
+        assert y > s.scroll && y < s.scroll + viewer_h(s) && x.spots[0].1.h > 20.0 && x.spots[0].1.h < 50.0
+
+        // A longer part is in the middle, all of it, and takes the place of the one before.
+        let _ = till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/long.txt\",\"line\":20,\"end_line\":35}"))
+        let .Some(z) = s.agents.passing else { assert false; return }
+        assert z.about.anchor.line == 20 && marks_on(s, z.spots[0].0).len() == 1 && marks_on(s, z.spots[0].0)[0].2 == Shape.Lines
+        let unit = shown_zoom(s) * 4.0 / 3.0
+        let last = z.spots[z.spots.len() - 1]
+        let over = top_of(s, z.spots[0].0) + z.spots[0].1.y.to_f32() * unit - s.scroll
+        let under = s.scroll + viewer_h(s) - top_of(s, last.0) - (last.1.y + last.1.h).to_f32() * unit
+        assert over >= 60.0 && under >= 0.0
+        let _ = till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/long.txt\",\"line\":3,\"comment\":\"Here.\"}"))
+        assert s.agents.passing.is_none() && s.agents.items.len() == 1
+        s.agents.all.clear()
+        renew(mut s)
+        s.right = .None
+
+        assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"comment\":\"Look here.\"}", "7")) == "{\"id\":7,\"value\":{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"offered\":false,\"lost\":[]}}"
+        assert s.path == "/d/a.md" && s.right == .Agents && s.agents.items.len() == 1 && s.agents.active == s.agents.items[0].about.id && s.agents.items[0].spots.len() == 1
+
+        assert till_answered(mut s, mut r, mut desk, ask("comment", "{\"comments\":[{\"path\":\"/d/a.md\",\"words\":\"the landlord\",\"text\":\"x\"},{\"path\":\"/d/a.md\",\"line\":1,\"text\":\"The title.\"},{\"path\":\"/d/two.csv\",\"cell\":\"B2:$$B$$3\",\"text\":\"Too much.\"}]}")) == "{\"id\":1,\"value\":{\"count\":2,\"lost\":[{\"words\":\"the landlord\"}]}}"
+        let _ = desk.place_remarks(mut s)
+        assert s.agents.all.len() == 3 && s.agents.items.len() == 2 && s.agents.items[0].about.text == "The title."
+
+        s.right = .None
+        assert till_answered(mut s, mut r, mut desk, ask("show_files", "{\"message\":\"Both are ready.\",\"files\":[\"/d/two.csv\",\"/d/a.md\",\"/d/two.csv\"]}")) == "{\"id\":1,\"value\":{\"count\":2,\"offered\":false,\"lost\":[]}}"
+        assert s.path == "/d/two.csv" && panel_shown(s) && s.agents.offers.len() == 1 && s.agents.offers[0].looked == ["/d/two.csv"] && marked_cells(s) == [((1u64, 1u64, 2u64, 1u64), false, false)]
+
+        // What was said stays for the next time, and one that's removed goes for good.
+        write_comments(mut s)
+        assert read_comments() == s.agents.all
+        let id = s.agents.items[0].about.id.clone()
+        on_agents(mut s, .Remove { id: id })
+        let _ = desk.place_remarks(mut s)
+        assert s.agents.items.len() == 0 && s.agents.unsaved
+        write_comments(mut s)
+        assert read_comments().len() == 2
+    }
+}
+
+test "what an agent asks for wrongly is answered with why" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        s.frame.active = false
+        let desk = Desk {}
+        for (tool, args, why) in [
+            ("show_file", "{\"path\":\"/d/none.txt\"}", "There is no file at /d/none.txt"), ("show_file", "{\"path\":\"/d\"}", "/d is a folder."), ("show_file", "{}", "There is no file at ")
+            ("show_file", "{\"path\":\"/d/a.csv\",\"cell\":\"4B\"}", "4B is not a cell. Write it like B4 or B4:D9."), ("comment", "{\"comments\":[]}", "There are no comments."), ("comment", "{\"comments\":[{\"path\":\"/d/a.md\",\"text\":\" \"}]}", "A comment has no text.")
+            ("show_file", "{\"path\":7}", "Paperview couldn't read that. Check the arguments."), ("delete_file", "{}", "Paperview does not know that. It may need an update.")
+            ("show_file", "{\"path\":\"\\\\\\\\server\\\\share\\\\a.txt\"}", "That file is on another computer. Ask the user to open its folder in Paperview first.")
+        ] { let got = till_answered(mut s, mut r, mut desk, ask(tool, args)); assert got == "{\"id\":1,\"error\":${std.json.encode(why)}}" }
+        assert s.agents.all.is_empty() && s.path == ""
+        // What isn't a question at all gets no answer.
+        for bad in ["", "{", "[1]", "{\"tool\":\"comment\"}"] { answer(mut s, mut desk, 5, bad, 0) }
+        assert s.agents.out.len() == 1
+        // One that can't be shown leaves what was open.
+        std.sys.Fs.write("/d/bad.pdf", std.bytes.of_str("no"))?
+        open_path(mut s, mut r, mut desk, "/d/a.txt", "", How {}, .None)
+        assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/bad.pdf\",\"page\":1,\"comment\":\"x\"}")).contains("could not open this file") && s.agents.all.is_empty()
+        assert s.todo.len() == 1 && s.todo[0] == Todo.OpenPath { path: "/d/a.txt", how: How { step: true } }
+    }
+}
+
+test "a file is offered while the user is here, and opens from the panel" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        s.frame.active = false
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/a.txt", "", How {}, .None)
+        s.frame.active = true
+        assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/a.md\",\"words\":\"Plan\",\"comment\":\"The plan.\"}")).contains("\"offered\":true")
+        assert s.path == "/d/a.txt" && s.toast == "Claude has a file to show you." && s.agents.fresh && has_said(s) && !panel_shown(s) && s.agents.call.is_none()
+        on_agents(mut s, .Panel)
+        assert panel_shown(s) && !s.agents.fresh
+        on_agents(mut s, .Open { id: s.agents.offers[0].id, file: 0 })
+        assert s.todo.len() == 1
+        s.todo.clear()
+        open_path(mut s, mut r, mut desk, "/d/a.md", "", How {}, .None)
+        let _ = desk.place_remarks(mut s)
+        assert s.agents.active == s.agents.items[0].about.id && s.agents.offers[0].looked == ["/d/a.md"]
+        // From elsewhere the taskbar calls, and what's being typed isn't left.
+        s.frame.active = false
+        s.changed = true
+        assert till_answered(mut s, mut r, mut desk, ask("show_files", "{\"message\":\"m\",\"files\":[\"/d/a.txt\",\"/d/a.py\"]}")).contains("\"offered\":true")
+        assert s.agents.call == .Some((0xd97757u32, "Claude is asking", true)) && s.path == "/d/a.md"
+        on_agents(mut s, .Open { id: s.agents.offers[0].id, file: 0 })
+        assert s.todo.is_empty() && s.toast == "Finish what you're doing first."
+        s.changed = false
+        for o in 0..2u64 { on_agents(mut s, .Close { id: o + 1 }) }
+        assert s.agents.offers.is_empty()
+    }
+}
+
+test "an agent hears what's open, in view and selected" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        s.frame.active = false
+        let desk = Desk {}
+        assert till_answered(mut s, mut r, mut desk, ask("whats_open", "{}")) == "{\"id\":1,\"value\":{}}" && s.toast == "Claude looked at what you have open."
+        open_path(mut s, mut r, mut desk, "/d/a.py", "", How {}, .None)
+        desk.words(mut s, 0)
+        s.selected = .Some(Range { from: Spot { page: 0, span: 0, at: 0 }, to: Spot { page: 1, span: 0, at: 0 } })
+        let said = till_answered(mut s, mut r, mut desk, ask("whats_open", "{}"))
+        assert said.contains("\"path\":\"/d/a.py\",\"from\":1,\"to\":3") && said.contains("\"cut\":false,\"line\":1,\"endLine\":2")
+        open_path(mut s, mut r, mut desk, "/d/a.csv", "", How {}, .None)
+        if std.mem.take(mut s.table) is .Some(t) { t.sel = .Some((0, 0, 1, 1)); s.table = .Some(move t) }
+        let cells = till_answered(mut s, mut r, mut desk, ask("whats_open", "{}"))
+        assert cells.contains("\"cell\":\"A1:B2\"") && cells.contains("Desk")
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
+        assert till_answered(mut s, mut r, mut desk, ask("whats_open", "{}")) == "{\"id\":1,\"value\":{\"path\":\"/d/a.pdf\",\"page\":1,\"pages\":2}}"
+    }
+}
+
+test "agents go by their names, and paths to the same file are the same" {
+    assert who_is("claude-code", "Claude Code") == By { key: "claude", name: "Claude" } && who_is("pi", "").name == "Pi" && who_is("pilot", "Pilot <b>") == By { key: "", name: "Pilot b" } && who_is("", "").name == "Agent"
+    assert agent_rgb(who_is("pilot", "")) == agent_rgb(who_is("pilot", ""))
+    assert same_file("C:\\A\\b.txt", "c:/a/B.txt") && !same_file("/d/A", "/d/a") && same_file("\\\\wsl$$\\Ubuntu\\a", "\\\\wsl.localhost\\ubuntu\\a") && !same_file("\\\\wsl$$\\Ubuntu\\A", "\\\\wsl.localhost\\ubuntu\\a")
+    assert cells_named("b4:D9") == .Some((3u64, 1u64, 8u64, 3u64)) && cells_named("D9:B4") == .Some((3u64, 1u64, 8u64, 3u64)) && cells_named("AA10") == .Some((9u64, 26u64, 9u64, 26u64))
+    for bad in ["", "4", "B", "B0", "ABCD1", "A1:B2:C3", "A1:", "A12345678", "A1x"] { assert cells_named(bad).is_none() }
+}
+
+/// An open PDF of one page with a few words on it, and what Claude says about them.
+priv fn with_remarks(said: Vec<Comment>) -> State {
+    let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false, path: "/d/a.pdf", zoom: 1.0, dark: false }
+    s.frame.active = false
+    s.doc.pages.push(page.Page { w: 600.0, h: 800.0, spans: [page.Span { x: 100.0, y: 100.0, w: 100.0, h: 10.0, text: "The rent " }, page.Span { x: 200.0, y: 100.0, w: 50.0, h: 10.0, text: "is due" }] })
+    s.leaves.push(Leaf { w: 800.0, h: 1066.6 })
+    for k in 0..said.len() { let c = said[k].clone(); c.id = "$k"; c.path = "/d/a.pdf"; c.by = who_is("claude", ""); s.agents.all.push(move c) }
+    s.agents.rev = 1
+    s
+}
+
+test "marks lie on the words, in the page's picture, and a click opens what's said" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        let s = with_remarks([Comment { text: "All of it.", anchor: Anchor { page: 1, area: .Some(Mark { x: 50.0, y: 50.0, w: 10.0, h: 10.0 }) } }, Comment { text: "Late?", anchor: Anchor { words: "rent is due" } }, Comment { text: "Gone.", anchor: Anchor { words: "landlord" } }, Comment { text: "Boxed.", anchor: Anchor { words: "rent", boxed: true } }])
+        let desk = Desk {}
+        assert !is_placed(s) && lit_on(s, 0) == 0
+        assert desk.place_remarks(mut s) && is_placed(s) && !desk.place_remarks(mut s)
+        // Down the page, what isn't there last.
+        assert std.text.join([r.about.id.clone() for r in s.agents.items], " ") == "3 1 0 2" && s.agents.items[3].lost && s.right != .Agents
+        assert s.agents.items[1].spots.len() == 1 && s.agents.items[2].spots[0].1 == Mark { x: 300.0, y: 400.0, w: 60.0, h: 80.0 }
+        let was = lit_on(s, 0)
+        let pixels = Vec.filled<u8>(600 * 800 * 4, 255)
+        light_up(s, 0, mut pixels, 600, 800)
+        let at = (105u64 * 600 + 220) * 4
+        assert was != 0 && pixels[at + 2] == 182 && pixels[(105u64 * 600 + 50) * 4 + 2] == 255
+        // Over "is due", which only one of them is about.
+        let unit = shown_zoom(s) * 4.0 / 3.0
+        let (x, y) = (page_left(s, 0) + 220.0 * unit, top_of(s, 0) - s.scroll + 105.0 * unit)
+        assert remark_at(s, x, y) == "1" && remark_at(s, 1.0, y) == ""
+        let sink = ui.Cmds<Msg>.new()
+        on(mut s, .Point { x: x, y: y, clicks: 1 }, mut sink)
+        on(mut s, .PointUp, mut sink)
+        assert s.agents.active == "1" && panel_shown(s) && lit_on(s, 0) != was
+        on(mut s, .Escape, mut sink)
+        assert !panel_shown(s) && s.agents.active == ""
+        // A new one brings the panel up, and nothing shows while the pages are presented.
+        s.agents.all.push(Comment { id: "9", path: "/d/a.pdf", text: "New.", anchor: Anchor { words: "The rent" } })
+        s.agents.rev += 1
+        let _ = desk.place_remarks(mut s)
+        assert panel_shown(s) && s.agents.items.len() == 5
+        on(mut s, .Info, mut sink)
+        assert !panel_shown(s) && info_shown(s)
+        s.screen = .Present { at: 0 }
+        assert marks_on(s, 0).is_empty() && !can_keep_said(s)
+    }
+}
+
+test "comments go into a copy of the PDF as its own notes" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        let s = with_remarks([Comment { text: "Late?", anchor: Anchor { words: "is due" } }, Comment { text: "Gone.", anchor: Anchor { words: "landlord" } }, Comment { text: "A page.", anchor: Anchor { page: 1 } }, Comment { text: "Here.", anchor: Anchor { page: 1, area: .Some(Mark { x: 0.0, y: 0.0, w: 50.0, h: 50.0 }) } }])
+        let desk = Desk {}
+        assert !can_keep_said(s)
+        let _ = desk.place_remarks(mut s)
+        assert can_keep_said(s) && more_menu(s).any({ e => e.label == "Save comments into a PDF…" })
+        let notes: Vec<str> = []
+        for x in pdf_items(said_stamps(s)) { match x { .Note { text, .. } | .Highlight { text, .. } => notes.push(text.clone()), .Shape { .. } => notes.push("box"), _ => {} } }
+        notes.sort()
+        assert notes == ["Claude: A page.", "Claude: Here.", "Claude: Late?", "box"]
+    }
+}
+
+test "cells with a comment are drawn so" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        let t = open_table(sheet.open(std.bytes.of_str("Item,Price\nDesk,120\n"), "csv")?, 0)?
+        let book = layout.Book.new(font.Library.new())
+        let bare_ops = provide { DiskFonts } { draw_table(t, 400.0, 300.0, 0.0, 0.0, false, mut book).ops.len() }
+        t.said = [((1u64, 1u64, 1u64, 1u64), false, false)]
+        let said_ops = provide { DiskFonts } { draw_table(t, 400.0, 300.0, 0.0, 0.0, false, mut book).ops.len() }
+        assert said_ops > bare_ops && said_code(t.said) != said_code([((1u64, 1u64, 1u64, 1u64), true, false)])
+    }
+}
+
+test "an explanation is gone through in the order it was told, from file to file" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        std.sys.Fs.write("/d/one.txt", std.bytes.of_str(std.text.repeat("a line here\n", 300)))?
+        std.sys.Fs.write("/d/two.txt", std.bytes.of_str(std.text.repeat("other lines\n", 300)))?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        s.frame.active = false
+        let desk = Desk {}
+        // None of it is about the open file, and it shows all the same.
+        open_path(mut s, mut r, mut desk, "/d/a.txt", "", How {}, .None)
+        let _ = till_answered(mut s, mut r, mut desk, ask("comment", "{\"comments\":[{\"path\":\"/d/two.txt\",\"line\":250,\"text\":\"Step 1. Here.\"},{\"path\":\"/d/one.txt\",\"line\":280,\"end_line\":284,\"text\":\"Then here.\",\"box\":true},{\"path\":\"/d/two.txt\",\"line\":3,\"text\":\"And back.\"}]}"))
+        let _ = desk.place_remarks(mut s)
+        assert s.path == "/d/a.txt" && panel_shown(s) && said_count(s) == 3 && walk_at(s) == .Some((0u64, Option<u64>.None))
+        for (forward, path, on) in [(true, "/d/two.txt", 0u64), (true, "/d/one.txt", 1), (true, "/d/two.txt", 2), (true, "/d/two.txt", 2), (false, "/d/one.txt", 1)] {
+            on_agents(mut s, .Step { forward: forward })
+            // The loop looks at the comments once more before it opens the file.
+            let _ = desk.place_remarks(mut s)
+            for t in move std.mem.take(mut s.todo) { if t is .OpenPath { path, how } { open_path(mut s, mut r, mut desk, path, "", how, .None) } }
+            for _ in 0..4 { let _ = desk.place_remarks(mut s) }
+            assert s.path == path && walk_at(s) == .Some((0u64, .Some(on))) && s.agents.go.is_none()
+            let id = s.agents.active.clone()
+            let seen = false
+            for x in s.agents.items { if x.about.id == id {
+                let (i, m) = x.spots[0]
+                let y = top_of(s, i) + m.y.to_f32() * shown_zoom(s) * 4.0 / 3.0
+                seen = y >= s.scroll && y < s.scroll + viewer_h(s) && !x.area
+            } }
+            assert seen
+        }
+        // All of it goes at once, and comes back.
+        on_agents(mut s, .Clear { id: s.agents.active.clone() })
+        assert s.agents.all.is_empty() && !panel_shown(s)
+        let sink = ui.Cmds<Msg>.new()
+        on(mut s, .Undo, mut sink)
+        let _ = desk.place_remarks(mut s)
+        assert said_count(s) == 3 && s.agents.dropped.is_empty()
+        // Files that are shown with comments open at the first of those.
+        s.agents.all.clear()
+        renew(mut s)
+        let _ = till_answered(mut s, mut r, mut desk, ask("show_files", "{\"message\":\"Look.\",\"files\":[\"/d/a.txt\",\"/d/one.txt\"],\"comments\":[{\"path\":\"/d/one.txt\",\"line\":200,\"text\":\"This.\"}]}"))
+        assert s.path == "/d/one.txt" && s.scroll > 1000.0 && s.agents.active == s.agents.all[0].id
+    }
+}
+
+test "marked lines that go on over a page's end leave no line between" {
+    let s = State { path: "/d/a.py", code: true, what: .Text, dark: false }
+    s.doc.pages.push(page.Page { w: 100.0, h: 50.2 })
+    s.leaves.push(Leaf { w: 133.0, h: 67.0 })
+    s.agents.passing = .Some(Remark { about: Comment {}, band: true, spots: [(0u64, Mark { x: 0.0, y: 20.0, w: 100.0, h: 30.2 })] })
+    let pixels = Vec.filled<u8>(100 * 52 * 4, 255)
+    light_up(s, 0, mut pixels, 100, 52)
+    assert pixels[(51u64 * 100 + 50) * 4 + 2] == 209 && pixels[(19u64 * 100 + 50) * 4 + 2] == 255
+}

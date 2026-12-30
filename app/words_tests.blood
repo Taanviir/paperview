@@ -1,0 +1,121 @@
+namespace paperview
+
+priv fn sample() -> page.Doc {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x, y, w) in [("Hello ", 10.0f64, 10.0f64, 60.0f64), ("wide ", 70.0f64, 10.0f64, 50.0f64), ("world", 10.0f64, 30.0f64, 50.0f64), ("سلام", 200.0f64, 50.0f64, 40.0f64)] {
+        p.spans.push(page.Span { text: text.clone(), x: x, y: y, w: w, h: 12.0 })
+    }
+    page.Doc { pages: [p] }
+}
+
+test "search ignores case and runs over the end of a line" {
+    let d = sample()
+    let f = Find { query: "WIDE WORLD" }
+    search_page(mut f, d.pages[0], 0)
+    assert f.hits.len() == 1
+    assert text_of(d, f.hits[0]) == "wide\nworld"
+    let m = marks(d.pages[0], 0, f.hits[0])
+    assert m.len() == 2
+    assert m[1] == Mark { x: 10.0, y: 30.0, w: 50.0, h: 12.0 }
+}
+
+test "a mark covers just the letters found" {
+    let d = sample()
+    let f = Find { query: "l" }
+    search_page(mut f, d.pages[0], 0)
+    assert f.hits.len() == 3
+    let m = marks(d.pages[0], 0, f.hits[0])[0]
+    // An l is narrow and the H before it is wide, and the space after the word isn't in its width.
+    assert (m.x - 41.56).abs() < 0.1 && (m.w - 7.1).abs() < 0.1 && m.y == 10.0
+}
+
+test "dragging from word to word selects what's between" {
+    let d = sample()
+    let .Some(a) = spot_at(d.pages[0], 0, 38.0, 15.0) else { assert false; return }
+    let .Some(b) = spot_at(d.pages[0], 0, 299.0, 35.0) else { assert false; return }
+    assert text_of(d, Range { from: a, to: b }) == "llo wide\nworld"
+}
+
+test "Arabic is marked from the right" {
+    let d = sample()
+    let f = Find { query: "س" }
+    search_page(mut f, d.pages[0], 0)
+    assert f.hits.len() == 1
+    assert marks(d.pages[0], 0, f.hits[0])[0] == Mark { x: 230.0, y: 50.0, w: 10.0, h: 12.0 }
+}
+
+test "words are found however people write them" {
+    for (query, text, hits) in [
+        ("محمد", "محمَّد", 1u64), ("مُحَمَّد", "محمد", 1), ("احمد", "أحمد", 1), ("علی", "علي", 1), ("مدرسه", "مدرسة", 1), ("25", "٢٥", 1), ("ABC123", "ＡＢＣ１２３", 1), ("ＡＢ", "ab", 1)
+        ("a.b[1]-*", "a.b[1]-*", 1), ("数据", "大数据报告", 1), ("a b", "a　b", 1), ("office", "İstanbul Office", 1), ("مـحمد", "محمد محـمد", 2), ("َّ", "محمَّد محمد", 1)
+        ("a.b", "axb", 0), ("25", "26", 0), ("محمد", "محمود", 0), ("", "x", 0)
+    ] { assert wanted(query).all(text).len() == hits }
+    // What's marked is the word as it's written, with its signs.
+    let text = "قال محمَّدٌ لهم"
+    for (a, b) in wanted("محمد").all(text) { assert text[a..b] == "محمَّدٌ" }
+    assert wanted("محمد").all(text, 9).len() == 0 && wanted("محمد").is("مُحمد") && !wanted("محمد").is("محمد ")
+}
+
+test "a match doesn't run from one cell into the next" {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x, para) in [("Net", 10.0f64, 1u32), ("work", 30.0f64, 1u32), ("shop", 90.0f64, 2u32)] { p.spans.push(page.Span { text: text.clone(), x: x, y: 10.0, w: 20.0, h: 12.0, para: .Some(para) }) }
+    for (query, hits) in [("network", 1u64), ("workshop", 0), ("work shop", 0)] {
+        let f = Find { query: query.clone() }
+        search_page(mut f, p, 0)
+        assert f.hits.len() == hits
+    }
+}
+
+test "a Chinese word that goes on in the next line is found" {
+    let p = page.Page { w: 600.0, h: 800.0, spans: [page.Span { text: "这是一份销售", x: 50.0, y: 50.0, w: 400.0, h: 12.0 }, page.Span { text: "报告的内容", x: 50.0, y: 70.0, w: 400.0, h: 12.0 }] }
+    let f = Find { query: "销售报告" }
+    search_page(mut f, p, 0)
+    assert f.hits.len() == 1
+}
+
+test "a word split by a hyphen at a line's end is found, and so is one with a hyphen of its own" {
+    let p = page.Page { w: 100.0, h: 100.0 }
+    for (i, t) in [(0u64, "its recog-"), (1, "nition of well-"), (2, "known COVID-"), (3, "19 and pre\u{ad}fix")] { p.spans.push(page.Span { text: t.clone(), x: 0.0, y: i.to_f64() * 12.0, w: 90.0, h: 10.0 }) }
+    for (query, from, to) in [("recognition", (0u64, 4u64), (1u64, 6u64)), ("recog-nition of", (0, 4), (1, 9)), ("well-known", (1, 10), (2, 5)), ("covid-19", (2, 6), (3, 2)), ("prefix", (3, 7), (3, 15)), ("nition", (1, 0), (1, 6))] {
+        let f = Find { query: query.clone() }
+        search_page(mut f, p, 0)
+        assert f.hits.len() == 1 && f.hits[0] == Range { from: Spot { page: 0, span: from.0, at: from.1 }, to: Spot { page: 0, span: to.0, at: to.1 } }
+    }
+    let n = Find { query: "n" }
+    search_page(mut n, p, 0)
+    assert n.hits.len() == 5
+    for i in 1..n.hits.len() { assert before(n.hits[i - 1].from, n.hits[i].from) }
+}
+
+test "a double-click takes the word and a triple-click its paragraph" {
+    for (text, at, word) in [("one two", 4u64, "two"), ("one two", 3, "one"), ("don't go", 2, "don't"), ("is 3.14.", 4, "3.14"), ("foo_bar(x)", 1, "foo_bar"), ("a, b", 1, "a"), ("مرحبا بالعالم", 12, "بالعالم"), ("", 0, "")] {
+        let (a, b) = word_around(text, at)
+        assert text[a..b] == word
+    }
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x, y, para) in [("Some wo", 10.0f64, 10.0f64, 1u32), ("rds here", 60.0f64, 10.0f64, 1), ("and more", 10.0f64, 30.0f64, 1), ("Next", 10.0f64, 50.0f64, 2)] { p.spans.push(page.Span { text: text.clone(), x: x, y: y, w: 50.0, h: 12.0, para: .Some(para) }) }
+    let d = page.Doc { pages: [p] }
+    let at = Spot { page: 0, span: 0, at: 6 }
+    assert text_of(d, grain_at(d.pages[0], at, .Word)) == "words"
+    // A paragraph copies as one line, however it broke here.
+    assert text_of(d, grain_at(d.pages[0], at, .Line)) == "Some words here and more"
+}
+
+test "what's selected on a line is one bar, without gaps between its words" {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x) in [("one", 10.0f64), ("two", 44.0f64), ("far", 200.0f64)] { p.spans.push(page.Span { text: text.clone(), x: x, y: 10.0, w: 30.0, h: 12.0 }) }
+    let m = marks(p, 0, Range { from: Spot { page: 0, span: 0, at: 0 }, to: Spot { page: 0, span: 2, at: 3 } })
+    assert m == [Mark { x: 10.0, y: 10.0, w: 64.0, h: 12.0 }, Mark { x: 200.0, y: 10.0, w: 30.0, h: 12.0 }]
+}
+
+test "of words that follow each other without spaces, a double-click leaves the one that's there" {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x) in [("我们在北", 10.0f64), ("京大学。", 60.0f64)] { p.spans.push(page.Span { text: text.clone(), x: x, y: 10.0, w: 50.0, h: 12.0, para: .Some(1u32) }) }
+    let d = page.Doc { pages: [p] }
+    let at = Spot { page: 0, span: 0, at: 9 }
+    let all = grain_at(d.pages[0], at, .Word)
+    let (text, here) = pieces_of(d.pages[0], all, at)
+    assert is_unspaced(text) && here == 9 && !is_unspaced("word") && !is_unspaced("كلمة")
+    assert text_of(d, word_part(d.pages[0], all, 9, 15)) == "北京"
+    assert word_part(d.pages[0], all, 0, text.len()) == all
+}

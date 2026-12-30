@@ -1,0 +1,371 @@
+/// Fonts as PowerPoint puts them in a deck: Embedded OpenType, mostly squeezed with MicroType Express.
+/// https://www.w3.org/submissions/MTX/ says how that works. What only sharpens letters on old screens
+/// is left out, as nothing here follows it.
+namespace font
+
+priv const MAX_UNPACKED: u64 = 64 * 1024 * 1024
+
+priv fn u32_le(d: [u8], at: u64) -> u32 { u8_at(d, at) | (u8_at(d, at + 1) << 8) | (u8_at(d, at + 2) << 16) | (u8_at(d, at + 3) << 24) }
+priv fn u24_at(d: [u8], at: u64) -> u64 { ((u8_at(d, at) << 16) | (u8_at(d, at + 1) << 8) | u8_at(d, at + 2)).to_u64() }
+
+/// The plain font inside an Embedded OpenType one. None if there's none to be had.
+pub fn open_eot(data: [u8]) -> Option<Vec<u8>> {
+    let size = u32_le(data, 4).to_u64()
+    if u8_at(data, 34) != 'L' || u8_at(data, 35) != 'P' || size == 0 || size > data.len() { return .None }
+    let flags = u32_le(data, 12)
+    let font = data[data.len() - size..].to_vec()
+    if flags & 0x1000_0000 != 0 { for b in mut font { b = b ^ 0x50 } }
+    if flags & 4 == 0 { return .Some(font) }
+    // The second and third part only hold what is left out.
+    let end = u24_at(font, 4)
+    if end <= 10 || end > font.len() { return .None }
+    let .Some(tables) = unsqueeze(font.view_of()[10..end], u8_at(font, 0)) else { return .None }
+    rebuild(tables)
+}
+
+/// How heavy a font says it is, from 1 to 1000, or 400 if it doesn't. One with many weights is as heavy
+/// as it gets.
+pub fn weight_of(font: [u8]) -> u32 {
+    if weights_of(font, 0) is .Some(a) { return std.f64.clamp(a.high, 1.0, 1000.0).to_u32() }
+    for i in 0..std.num.min(u16_at(font, 4), 64) {
+        let at = 12 + 16 * i.to_u64()
+        if u32_at(font, at) != 0x4f532f32 { continue }
+        let w = u16_at(font, u32_at(font, at + 8).to_u64() + 4)
+        if w > 0 { return w }
+    }
+    400
+}
+
+// ---------- LZCOMP ----------
+
+priv struct Bits { at: u64 = 0, over: bool = false }
+
+@inline
+fn Bits.next(mut b: Bits, d: [u8]) -> bool {
+    let i = b.at / 8
+    if i >= d.len() {
+        b.over = true
+        return false
+    }
+    let on = (d[i] >> (7 - b.at % 8).to_u8()) & 1 == 1
+    b.at += 1
+    on
+}
+
+/// A node of a code tree. Nodes lie in the order of their weight, heaviest first, and siblings side by
+/// side. `code` is less than 0 inside the tree.
+@derive(Copy)
+priv struct Twig { up: u64 = 0, left: u64 = 0, right: u64 = 0, code: i32 = -1, weight: u64 = 1 }
+
+/// A Huffman code that follows how often each symbol came.
+priv struct Tree { twigs: Vec<Twig>, places: Vec<u64> }
+
+priv fn tree_of(n: u64) -> Tree {
+    let t = Tree { twigs: Vec.filled<Twig>(2 * n, Twig {}), places: [] }
+    for i in 1..2 * n {
+        t.twigs[i].up = i / 2
+        if i < n {
+            t.twigs[i].left = 2 * i
+            t.twigs[i].right = 2 * i + 1
+        } else {
+            t.twigs[i].code = (i - n).to_i32()
+            t.places.push(i)
+        }
+    }
+    let i = n - 1
+    while i > 0 {
+        t.twigs[i].weight = t.twigs[2 * i].weight + t.twigs[2 * i + 1].weight
+        i -= 1
+    }
+    // The start the format has for each tree.
+    if n > 256 {
+        t.count_code(256)
+        t.count_code(257)
+        for _ in 0..12 { t.count_code(n - 3) }
+        for _ in 0..6 { t.count_code(n - 2) }
+    } else { for _ in 0..2 { for c in 0..n { t.count_code(c) } } }
+    t
+}
+
+fn Tree.count_code(mut t: Tree, code: u64) {
+    let at = t.places[code]
+    t.count(at)
+}
+
+fn Tree.count(mut t: Tree, from: u64) {
+    let a = from
+    while a > 1 {
+        let w = t.twigs[a].weight
+        let b = a
+        while b > 2 && t.twigs[b - 1].weight == w { b -= 1 }
+        if b != a {
+            t.swap(a, b)
+            a = b
+        }
+        t.twigs[a].weight = w + 1
+        a = t.twigs[a].up
+    }
+    t.twigs[1].weight += 1
+}
+
+fn Tree.swap(mut t: Tree, a: u64, b: u64) {
+    let (x, y) = (t.twigs[a], t.twigs[b])
+    t.twigs[a] = Twig { up: x.up, ..y }
+    t.twigs[b] = Twig { up: y.up, ..x }
+    for i in [a, b] {
+        let q = t.twigs[i]
+        if q.code >= 0 { t.places[q.code.to_u64()] = i } else {
+            t.twigs[q.left].up = i
+            t.twigs[q.right].up = i
+        }
+    }
+}
+
+fn Tree.read(mut t: Tree, d: [u8], mut b: Bits) -> u64 {
+    let a: u64 = 1
+    while t.twigs[a].code < 0 { a = if b.next(d) { t.twigs[a].right } else { t.twigs[a].left } }
+    let code = t.twigs[a].code.to_u64()
+    t.count(a)
+    code
+}
+
+/// Undoes the squeezing of one part.
+priv fn unsqueeze(d: [u8], version: u32) -> Option<Vec<u8>> {
+    let b = Bits {}
+    let runs = version != 1 && b.next(d)
+    let size: u64 = 0
+    for _ in 0..24 { size = size * 2 + (if b.next(d) { 1 } else { 0 }) }
+    // Copies reach as far back as so many digits of three bits can say.
+    let digits: u64 = 1
+    while (1u64 << (3 * digits)) < size { digits += 1 }
+    let near = 256 + 8 * digits
+    let far = tree_of(8)
+    let long = tree_of(8)
+    let main = tree_of(near + 3)
+    // What copies can begin with.
+    let out: Vec<u8> = []
+    for i in 0u8..32u8 { for j in 0u8..96u8 { out.push(i); out.push(j) } }
+    for i in 0u32..256u32 { for _ in 0..4 { out.push(i.to_u8()) } }
+    let start = out.len()
+    let end = start + size
+    while out.len() < end {
+        if b.over { return .None }
+        let c = main.read(d, mut b)
+        if c < 256 {
+            out.push(c.to_u8())
+            continue
+        }
+        if c >= near {
+            out.push(out[out.len() - 2 * (c - near + 1)])
+            continue
+        }
+        let part = (c - 256) % 8
+        let count: u64 = part & 3
+        while part & 4 != 0 {
+            if b.over || count > size { return .None }
+            part = long.read(d, mut b)
+            count = count * 4 + (part & 3)
+        }
+        count += 2
+        let back: u64 = 0
+        for _ in 0..(c - 256) / 8 + 1 { back = back * 8 + far.read(d, mut b) }
+        back += 1
+        if back >= 512 { count += 1 }
+        if back + count - 1 > out.len() || out.len() + count > end { return .None }
+        let from = out.len() + 1 - back - count
+        for i in from..from + count { out.push(out[i]) }
+    }
+    let plain: Vec<u8> = []
+    if !runs || size == 0 {
+        for i in start..end { plain.push(out[i]) }
+        return .Some(plain)
+    }
+    // The first byte says which one a run starts with.
+    let mark = out[start]
+    let i = start + 1
+    while i < end {
+        if out[i] != mark {
+            plain.push(out[i])
+            i += 1
+            continue
+        }
+        let n = if i + 1 < end { out[i + 1] } else { 0 }
+        if n == 0 { plain.push(mark) } else if i + 2 < end { for _ in 0..n { plain.push(out[i + 2]) } }
+        if plain.len() > MAX_UNPACKED { return .None }
+        i += if n == 0 { 2 } else { 3 }
+    }
+    .Some(plain)
+}
+
+// ---------- back to a font ----------
+
+/// A number of one to three bytes.
+priv fn short_at(d: [u8], mut at: u64) -> u64 {
+    let c = u8_at(d, at)
+    at += 1
+    if c < 253 { return c.to_u64() }
+    let v = u8_at(d, at)
+    at += 1
+    if c == 255 { return (v + 253).to_u64() }
+    if c == 254 { return (v + 506).to_u64() }
+    at += 1
+    ((v << 8) | u8_at(d, at - 1)).to_u64()
+}
+
+priv fn put_u16(mut out: Vec<u8>, v: i32) {
+    out.push(((v >> 8) & 255).to_u8())
+    out.push((v & 255).to_u8())
+}
+
+priv fn put_u32(mut out: Vec<u8>, v: u64) {
+    put_u16(mut out, (v >> 16).to_i32())
+    put_u16(mut out, (v & 0xffff).to_i32())
+}
+
+/// How far a point is from the one before. What its first byte says decides how the others are read.
+priv fn step_at(d: [u8], how: u32, mut at: u64) -> (i32, i32) {
+    let a = u8_at(d, at)
+    let b = u8_at(d, at + 1)
+    let f = how & 127
+    let (x, y): (u32, u32) = if f < 10 { (0, ((f & 14) << 7) + a) }
+        else if f < 20 { ((((f - 10) & 14) << 7) + a, 0) }
+        else if f < 84 { (1 + ((f - 20) & 0x30) + (a >> 4), 1 + (((f - 20) & 0x0c) << 2) + (a & 15)) }
+        else if f < 120 { (1 + (((f - 84) / 12) << 8) + a, 1 + ((((f - 84) % 12) >> 2) << 8) + b) }
+        else if f < 124 { ((a << 4) + (b >> 4), ((b & 15) << 8) + u8_at(d, at + 2)) }
+        else { ((a << 8) + b, (u8_at(d, at + 2) << 8) + u8_at(d, at + 3)) }
+    at += if f < 84 { 1 } else if f < 120 { 2 } else if f < 124 { 3 } else { 4 }
+    let right = f & 1 == 1
+    let up = if f < 10 { right } else { f & 2 == 2 }
+    (if right { x.to_i32() } else { 0 - x.to_i32() }, if up { y.to_i32() } else { 0 - y.to_i32() })
+}
+
+/// Writes the glyph at `at` the usual way.
+priv fn plain_glyph(d: [u8], mut at: u64, mut out: Vec<u8>) -> bool {
+    let contours = i16_at(d, at)
+    at += 2
+    if contours < 0 {
+        put_u16(mut out, contours)
+        for k in 0..8u64 { out.push(u8_at(d, at + k).to_u8()) }
+        at += 8
+        loop {
+            if at + 4 > d.len() { return false }
+            let flags = u16_at(d, at)
+            let n: u64 = 4 + (if flags & 1 != 0 { 4 } else { 2 }) + (if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 })
+            put_u16(mut out, (flags & 0xfeff).to_i32())
+            for k in 2..n { out.push(u8_at(d, at + k).to_u8()) }
+            at += n
+            if flags & 0x20 == 0 {
+                if flags & 0x100 != 0 {
+                    let _ = short_at(d, mut at)
+                    let _ = short_at(d, mut at)
+                }
+                return true
+            }
+        }
+    }
+    let box: Option<u64> = .None
+    if contours == 0x7fff {
+        contours = i16_at(d, at)
+        box = .Some(at + 2)
+        at += 10
+    }
+    if contours == 0 { return true }
+    if contours < 0 { return false }
+    let ends: Vec<u64> = []
+    let last: u64 = 0
+    for i in 0..contours {
+        last += short_at(d, mut at)
+        ends.push(last)
+    }
+    let n = last + 1
+    if n > 65_535 || at + n > d.len() { return false }
+    let hows = at
+    at += n
+    let (x, y): (i32, i32) = (0, 0)
+    let (x0, y0, x1, y1): (i32, i32, i32, i32) = (65_535, 65_535, -65_535, -65_535)
+    let across: Vec<u8> = []
+    let up: Vec<u8> = []
+    for i in 0..n {
+        let (dx, dy) = step_at(d, d[hows + i].to_u32(), mut at)
+        // Coordinates have 16 bits, and what goes past them isn't one.
+        x = std.num.clamp<i32>(x + dx, -65_535, 65_535)
+        y = std.num.clamp<i32>(y + dy, -65_535, 65_535)
+        put_u16(mut across, dx)
+        put_u16(mut up, dy)
+        x0 = std.num.min(x0, x)
+        y0 = std.num.min(y0, y)
+        x1 = std.num.max(x1, x)
+        y1 = std.num.max(y1, y)
+    }
+    let _ = short_at(d, mut at)
+    let _ = short_at(d, mut at)
+    put_u16(mut out, contours)
+    if box is .Some(from) { for k in 0..8u64 { out.push(u8_at(d, from + k).to_u8()) } } else { for v in [x0, y0, x1, y1] { put_u16(mut out, v) } }
+    for e in ends { put_u16(mut out, e.to_i32()) }
+    put_u16(mut out, 0)
+    // The top bit is set for points off the curve, where the font's own bit is set for those on it.
+    for i in 0..n { out.push(1 - (d[hows + i] >> 7)) }
+    out.append_move(move across)
+    out.append_move(move up)
+    true
+}
+
+/// The font whose tables these are, with its glyphs back in their usual form.
+priv fn rebuild(d: [u8]) -> Option<Vec<u8>> {
+    let count = std.num.min(u16_at(d, 4), 64)
+    let tables: Vec<(u32, Vec<u8>)> = []
+    let glyphs: Option<Table> = .None
+    let total: u64 = 0
+    for i in 0..count {
+        let at = 12 + 16 * i.to_u64()
+        let tag = u32_at(d, at)
+        let t = clamp_table(d, u32_at(d, at + 8).to_u64(), u32_at(d, at + 12).to_u64())
+        match tag {
+            0x676c7966 => { glyphs = .Some(t) }
+            0x6c6f6361 | 0x63767420 | 0x6670676d | 0x70726570 | 0x68646d78 | 0x56444d58 | 0x44534947 => {}
+            _ => {
+                total += t.len
+                if total > MAX_UNPACKED { return .None }
+                tables.push((tag, view_table(d, t).to_vec()))
+            }
+        }
+    }
+    if glyphs is .Some(g) {
+        let n: u32 = 0
+        for t in mut tables {
+            if t.0 == 0x6d617870 { n = u16_at(t.1, 4) }
+            // Places in the table below are four bytes long.
+            if t.0 == 0x68656164 && t.1.len() > 51 { t.1[51] = 1 }
+        }
+        let own = view_table(d, g)
+        let at: u64 = 0
+        let glyf: Vec<u8> = []
+        let loca: Vec<u8> = []
+        for i in 0..n {
+            put_u32(mut loca, glyf.len())
+            if at + 2 > own.len() { continue }
+            if !plain_glyph(own, mut at, mut glyf) || glyf.len() > MAX_UNPACKED { return .None }
+            while glyf.len() % 4 != 0 { glyf.push(0) }
+        }
+        put_u32(mut loca, glyf.len())
+        tables.push((0x676c7966, move glyf))
+        tables.push((0x6c6f6361, move loca))
+    }
+    tables.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<u8> = d[0..std.num.min<u64>(4, d.len())].to_vec()
+    put_u16(mut out, tables.len().to_i32())
+    for _ in 0..6 { out.push(0) }
+    let at = 12 + 16 * tables.len()
+    for t in tables {
+        put_u32(mut out, t.0.to_u64())
+        put_u32(mut out, 0)
+        put_u32(mut out, at)
+        put_u32(mut out, t.1.len())
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in move tables {
+        out.append_move(t.1)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    .Some(out)
+}

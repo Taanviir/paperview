@@ -1,0 +1,99 @@
+/// Numbers in words.
+namespace voice
+
+priv const ONES: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const TENS: [str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+priv const SCALES: [str; 7] = ["", " thousand", " million", " billion", " trillion", " quadrillion", " quintillion"]
+
+priv fn under_hundred(n: u64) -> str {
+    if n < 20 { return ONES[n].clone() }
+    if n % 10 == 0 { TENS[n / 10].clone() } else { "${TENS[n / 10]}-${ONES[n % 10]}" }
+}
+
+priv fn under_thousand(n: u64) -> str {
+    if n < 100 { return under_hundred(n) }
+    let tail = if n % 100 == 0 { "" } else { " and ${under_hundred(n % 100)}" }
+    "${ONES[n / 100]} hundred$tail"
+}
+
+/// The digits one by one. Anything else is passed over.
+fn digit_words(digits: str) -> str {
+    let out = ""
+    let b: [u8] = digits
+    for c in b {
+        if c < '0' || c > '9' { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(ONES[(c - '0').to_u64()])
+    }
+    out
+}
+
+/// A whole number of any length.
+fn cardinal(all: str) -> str {
+    let b: [u8] = all
+    let from: u64 = 0
+    while from + 1 < b.len() && b[from] == '0' && b[from + 1] >= '0' && b[from + 1] <= '9' { from += 1 }
+    let digits: view str = all[from..]
+    if digits == "0" { return "zero" }
+    if units(digits) > 21 { return digit_words(digits) }
+    let s = points(digits)
+    let groups: Vec<str> = []
+    let end = s.len()
+    let scale: u64 = 0
+    while end > 0 {
+        let start = if end > 3 { end - 3 } else { 0 }
+        // Digits of other alphabets are not numbers to JavaScript.
+        let n = std.num.parse_u64(text_of(s[start..end])) ?? 0
+        if n > 0 && scale < 7 { groups.push("${under_thousand(n)}${SCALES[scale]}") }
+        end = start
+        scale += 1
+    }
+    groups.reverse()
+    std.text.join(groups, ", ")
+}
+
+fn ordinal(digits: str) -> str {
+    let all = cardinal(digits)
+    let b: [u8] = all
+    let at = b.len()
+    while at > 0 && b[at - 1] >= 'a' && b[at - 1] <= 'z' { at -= 1 }
+    let last = all[at..]
+    let said = match last {
+        "" => "",
+        "one" => "first",
+        "two" => "second",
+        "three" => "third",
+        "five" => "fifth",
+        "eight" => "eighth",
+        "nine" => "ninth",
+        "twelve" => "twelfth",
+        _ => if last.ends_with("y") { "${last[..last.len() - 1]}ieth" } else { "${last}th" },
+    }
+    "${all[..at]}$said"
+}
+
+/// Four digits as a year.
+fn year(digits: str) -> str {
+    let high = std.num.parse_u64(digits[..2]) ?? 0
+    let low = std.num.parse_u64(digits[2..]) ?? 0
+    if high == 0 || (high % 10 == 0 && low < 10) { return cardinal(digits) }
+    let tail = if low == 0 { "hundred" } else if low < 10 { "oh-${ONES[low]}" } else { under_hundred(low) }
+    "${under_hundred(high)} $tail"
+}
+
+fn decimal(s: str) -> str {
+    let parts = s.split(".")
+    let frac = ""
+    if parts.len() > 1 { frac.push(parts[1]) }
+    while frac.ends_with("0") { frac = frac[..frac.len() - 1].clone() }
+    let whole = cardinal(if parts[0].is_empty() { "0" } else { parts[0] })
+    if frac.is_empty() { whole } else { "$whole point ${digit_words(frac)}" }
+}
+
+test "numbers in words" {
+    assert cardinal("007") == "seven" && cardinal("0") == "zero" && cardinal("1021") == "one thousand, twenty-one"
+    assert cardinal("1234567") == "one million, two hundred and thirty-four thousand, five hundred and sixty-seven"
+    assert ordinal("42") == "forty-second" && ordinal("20") == "twentieth" && ordinal("112") == "one hundred and twelfth"
+    assert year("1998") == "nineteen ninety-eight" && year("2005") == "two thousand, five" && year("1905") == "nineteen oh-five" && year("1900") == "nineteen hundred"
+    assert decimal("3.140") == "three point one four" && decimal(".5") == "zero point five" && decimal("2.0") == "two"
+}

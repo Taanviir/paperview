@@ -1,0 +1,112 @@
+/// Going from cell to cell with the keyboard, as in Excel.
+namespace paperview
+
+/// Where the keys start from and where they are, for picking several with Shift.
+@derive(Copy, Eq)
+pub struct Walk { pub from: (u64, u64), pub to: (u64, u64) }
+
+priv fn boxed(w: Walk) -> (u64, u64, u64, u64) { (std.num.min(w.from.0, w.to.0), std.num.min(w.from.1, w.to.1), std.num.max(w.from.0, w.to.0), std.num.max(w.from.1, w.to.1)) }
+
+/// The cells merged with this one: first row and column, last row and column.
+priv fn all_of(t: Table, at: (u64, u64)) -> (u64, u64, u64, u64) {
+    let .Some(i) = t.merge_at(at.0, at.1) else { return (at.0, at.1, at.0, at.1) }
+    let m = t.sheet.merges[i]
+    (m.row.to_u64(), m.col.to_u64(), (m.row + m.rows).to_u64() - 1, (m.col + m.cols).to_u64() - 1)
+}
+
+/// The next cell that way. Rows left out, and columns and rows of no size, are passed over.
+priv fn next_to(i: TableInfo, at: (u64, u64), down: i64, right: i64) -> Option<(u64, u64)> {
+    let r = at.0.to_i64()
+    let c = at.1.to_i64()
+    loop {
+        r += down
+        c += right
+        if r < i.first_row.to_i64() || c < i.first_col.to_i64() || r + 1 >= i.ys.len().to_i64() || c + 1 >= i.xs.len().to_i64() { return .None }
+        let (y, x) = (r.to_u64(), c.to_u64())
+        if i.ys[y + 1] > i.ys[y] && i.xs[x + 1] > i.xs[x] { return .Some((y, x)) }
+    }
+}
+
+priv fn has_words_at(t: Table, at: (u64, u64)) -> bool { text_in(t.sheet, at.0, at.1) != "" }
+
+/// The cell a key leads to. None for a key that isn't for this. `screen` is how many rows show.
+fn cell_from(t: Table, i: TableInfo, at: (u64, u64), key: ui.KeyIn, far: bool, back: bool, screen: u64) -> Option<(u64, u64)> {
+    let here = all_of(t, at)
+    let (last_r, last_c) = (i.ys.len() - 2, i.xs.len() - 2)
+    let (down, right, start) = match key {
+        .Up => (-1i64, 0i64, (here.0, at.1))
+        .Down => (1i64, 0i64, (here.2, at.1))
+        .Left => (0i64, -1i64, (at.0, here.1))
+        .Right => (0i64, 1i64, (at.0, here.3))
+        .Tab => (0i64, if back { -1i64 } else { 1i64 }, (at.0, if back { here.1 } else { here.3 }))
+        .Enter => (if back { -1i64 } else { 1i64 }, 0i64, (if back { here.0 } else { here.2 }, at.1))
+        .Home => return .Some((if far { i.first_row } else { at.0 }, i.first_col))
+        .End => {
+            let c = last_c
+            while !far && c > i.first_col && !has_words_at(t, (at.0, c)) { c -= 1 }
+            return .Some((if far { last_r } else { at.0 }, c))
+        }
+        .PageUp | .PageDown => {
+            let to = at
+            for _ in 0..screen { if next_to(i, to, if key == .PageDown { 1i64 } else { -1i64 }, 0i64) is .Some(n) { to = n } else { break } }
+            return .Some(to)
+        }
+        _ => return .None
+    }
+    let .Some(to) = next_to(i, start, down, right) else { return .Some(at) }
+    if far && key != .Tab && key != .Enter {
+        // Along the filled cells to the last of them, or over empty ones to the next that isn't.
+        let along = has_words_at(t, (here.0, here.1)) && has_words_at(t, to)
+        loop {
+            if !along && has_words_at(t, to) { break }
+            let .Some(n) = next_to(i, to, down, right) else { break }
+            if along && !has_words_at(t, n) { break }
+            to = n
+        }
+    }
+    .Some(to)
+}
+
+/// Goes to another cell for a key, and keeps it in view. The first press picks the first cell in view.
+pub fn Desk.walk(d: Desk, mut s: State, key: ui.KeyIn, far: bool, back: bool) {
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let (w, h) = (viewer_w(s).to_f64() / unit, table_h(s).to_f64() / unit)
+    let .Some(t) = d.table else { return }
+    let .Some(i) = std.mem.take(mut s.table) else { return }
+    let p = i.parts()
+    let walk: Option<Walk> = match (i.walk, i.sel) { (.Some(k), .Some(b)) if boxed(k) == b => .Some(k), (_, .Some(b)) => .Some(Walk { from: (b.0, b.1), to: (b.2, b.3) }), _ => .None }
+    let to = match walk {
+        .Some(k) => {
+            let tall = i.ys[k.to.0 + 1] - i.ys[k.to.0]
+            let screen = std.f64.max((h - p.pin_end) / std.f64.max(tall, 1.0) - 1.0, 1.0).to_u64()
+            cell_from(t, i, k.to, key, far, back, screen) ?? k.to
+        }
+        .None => if i.x > 0.0 || i.y > 0.0 { cell_under(i, p.fixed_x + 1.0, p.pin_end + 1.0) } else { (i.first_row, i.first_col) }
+    }
+    let kept = all_of(t, to)
+    let now = match walk { .Some(k) if back && key != .Tab && key != .Enter => Walk { from: k.from, to: to }, _ => Walk { from: (kept.0, kept.1), to: (kept.0, kept.1) } }
+    i.sel = .Some(boxed(now))
+    i.walk = .Some(now)
+    if now.to.0 == i.first_row { i.y = 0.0 }
+    if now.to.1 == i.first_col { i.x = 0.0 }
+    bring(mut i, now.to.0, now.to.1, w, h, true)
+    s.table = .Some(move i)
+    slide(mut s, 0.0, 0.0)
+}
+
+priv fn cell_step(k: ui.KeyIn, far: bool, back: bool) -> Msg { .Cells { ask: .Step { key: k, far: far, back: back } } }
+
+/// The keys that go through the cells of a sheet.
+pub fn cell_keys(t: TableInfo, mut v: ui.View<Msg>) {
+    let shift = ui.Mods { shift: true }
+    if t.sel.is_none() { for (k, end) in [(ui.KeyIn.Home, false), (ui.KeyIn.End, true)] { v.key(k, ui.Mods { cmd: true }, .Edge { end: end }) } }
+    for k in [ui.KeyIn.Up, ui.KeyIn.Down, ui.KeyIn.Left, ui.KeyIn.Right] {
+        v.key(k, ui.Mods { cmd: true }, cell_step(k, true, false))
+        v.key(k, ui.Mods { cmd: true, shift: true }, cell_step(k, true, true))
+        v.key(k, shift, cell_step(k, false, true))
+        if !(t.row.is_some() && (k == .Up || k == .Down)) { v.key(k, ui.Mods {}, cell_step(k, false, false)) }
+    }
+    if t.sel.is_none() { return }
+    for k in [ui.KeyIn.Home, ui.KeyIn.End] { v.key(k, ui.Mods { cmd: true }, cell_step(k, true, false)); v.key(k, ui.Mods { cmd: true, shift: true }, cell_step(k, true, true)) }
+    for k in [ui.KeyIn.Home, ui.KeyIn.End, ui.KeyIn.PageUp, ui.KeyIn.PageDown, ui.KeyIn.Tab, ui.KeyIn.Enter] { v.key(k, ui.Mods {}, cell_step(k, false, false)); v.key(k, shift, cell_step(k, false, true)) }
+}

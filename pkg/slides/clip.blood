@@ -1,0 +1,33 @@
+/// Videos and sounds on slides: the picture that stands for one gets a play sign and a link to its part.
+namespace slides
+
+/// What a link to a video or sound of the deck starts with. The name of its part follows.
+pub const CLIP: str = "#media="
+
+/// Where the video or sound of a picture is: a link as `CLIP` says, a web address, or "" for none.
+priv fn clip_of(mut d: Deck, a: At) -> str {
+    let own = kid(d, props_of(d, a), "nvPr")
+    let spots: Vec<(At, str)> = []
+    for x in kids(d, kid(d, own, "extLst"), "ext") { for name in ["embed", "link"] { spots.push((kid(d, x, "media"), name.clone())) } }
+    for name in ["videoFile", "audioFile", "quickTimeFile"] { spots.push((kid(d, own, name), "link")) }
+    spots.push((kid(d, own, "wavAudioFile"), "embed"))
+    for (k, name) in spots {
+        if !there(k) { continue }
+        let (path, outside) = target_of(mut d, k.part, attr(d, k, name))
+        if outside && (path.starts_with("https://") || path.starts_with("http://")) { return path }
+        if !outside && path.len() > 0 { return "$CLIP$path" }
+    }
+    ""
+}
+
+/// The sign in the middle of a picture `w` by `h` large.
+priv fn put_play(w: f64, h: f64, mut out: page.Page) {
+    let r = std.f64.min(std.f64.min(w, h) * 0.3, 26.0)
+    if !(r > 1.0) { return }
+    let (x, y) = (w / 2.0, h / 2.0)
+    let circle = svg.path_buf_new(8)
+    svg.build_ellipse_path(mut circle, x, y, r, r)
+    out.ops.push(.Fill { cmds: circle.cmds.clone(), rule: .NonZero, paint: .Solid { color: svg.rgba(0, 0, 0, 150) } })
+    out.ops.push(.Stroke { cmds: move circle.cmds, style: svg.StrokeStyle { width: r * 0.08, cap: .Butt, join: .Round, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: .Solid { color: svg.rgba(255, 255, 255, 220) } })
+    out.ops.push(.Fill { cmds: poly([(x - r * 0.3, y - r * 0.45), (x + r * 0.5, y), (x - r * 0.3, y + r * 0.45)], true), rule: .NonZero, paint: .Solid { color: svg.rgba(255, 255, 255, 255) } })
+}

@@ -1,0 +1,120 @@
+namespace paperview
+
+test "names from an email or a zip are made safe" {
+    for (given, want) in [("report.pdf", "report.pdf"), ("../../a/b.txt", "b.txt"), ("C:\\x\\y.docx", "y.docx"), ("a<b>:c?.txt", "a_b__c_.txt"), ("con.txt", "_con.txt"), ("LPT1", "_LPT1"), ("end. . ", "end"), ("Comp.xlsx", "Comp.xlsx"), ("com3.x", "_com3.x"), ("", "_"), ("...", "_"), (".pdf", "_.pdf")] { assert safe_name(given) == want }
+    let long = ""
+    for _ in 0..300 { long.push("é") }
+    assert safe_name("$long.pdf") == "${long[0..200]}.pdf" && safe_name("${"a".repeat(300)}.pdf") == "${"a".repeat(120)}.pdf"
+    let wide = safe_name("${"中".repeat(90)}.pdf")
+    assert wide.ends_with("中.pdf") && wide.len() <= 204
+}
+
+test "an email becomes a page that can't run or reach anything" {
+    let m = inside.Mail { subject: "Plans <b>", from: "Ada <a@x.example>", to: "b@x.example", html: "<BODY bgcolor=red><img src=\"cid:p@1\"></TEMPLATE></div><script>alert(1)</script></BODY>", parts: [inside.Part { name: "dot", kind: "image/png", id: "p@1", data: [1u8] }, inside.Part { name: "my file.pdf", kind: "application/pdf", data: [1u8, 2] }] }
+    let l = letter_of(m)
+    assert l.names == ["dot.png", "my file.pdf"]
+    assert l.page.contains("default-src 'none'") && l.page.contains("<h1>Plans &lt;b&gt;</h1>") && l.page.contains("src=\"file-0/dot.png\"")
+    // Only the page's own tree may end.
+    assert l.page.split("</template").len() == 2 && l.page.contains("</x-template></div>")
+    assert l.page.contains("href=\"file-1/my%20file.pdf\"") && !l.page.contains("href=\"file-0")
+    // Also after a letter that has another size when it's small.
+    assert letter_of(inside.Mail { html: "İ</TEMPLATE><h1>x" }).page.split("</template").len() == 2
+    let two = letter_of(inside.Mail { html: "<img src=\"cid:img1\"><img src=\"cid:img10\">", parts: [inside.Part { name: "a.png", kind: "image/png", id: "img1", data: [1u8] }, inside.Part { name: "b.png", kind: "image/png", id: "img10", data: [1u8] }] })
+    assert two.page.contains("\"file-0/a.png\"") && two.page.contains("\"file-1/b.png\"") && !two.page.contains("<li>")
+    let plain = letter_of(inside.Mail { text: "1 < 2\n<script>" })
+    assert plain.page.contains("1 &lt; 2\n&lt;script&gt;") && plain.page.contains("No subject")
+}
+
+test "a file attached to an email is only written when it's opened" {
+    provide { std.sys.MemFs, winshell.Programs.None } {
+        std.sys.Fs.make_dir_all("/m")?
+        std.sys.Fs.write_atomic("/m/a.eml", std.bytes.of_str("Subject: x\nContent-Type: application/pdf; name=a.pdf\n\nPDF").view_of())?
+        let s = State { path: "/m/a.eml", copies: "/tmp/copies" }
+        s.letter = .Some(read_letter(s.path, std.sys.Fs.read(s.path)?)?)
+        if std.mem.take(mut s.letter) is .Some(l) { l.dir = "/tmp/copies/1"; s.letter = .Some(move l) }
+        let to = "/tmp/copies/1/file-0/a.pdf"
+        let had: Option<Vec<u8>> = try std.sys.Fs.read(to)
+        assert had is .None
+        take_part(mut s, to)
+        assert std.sys.Fs.read(to)? == [80u8, 68, 70]
+        assert s.todo == [Todo.OpenPath { path: to.clone() }] && came_from(s, to) == .Some("/m/a.eml") && is_copy(s, to)
+        // Going up from it leads back to the email.
+        s.path = to.clone()
+        s.todo.clear()
+        let c = ui.Cmds<Msg>.new()
+        on(mut s, .BrowseUp, mut c)
+        assert s.todo == [Todo.OpenPath { path: "/m/a.eml" }]
+    }
+}
+
+test "copies aren't remembered, and don't get the internet" {
+    let s = State { path: "/tmp/copies/3/a.html", copies: "/tmp/copies" }
+    assert !may_go_online(s) && !can_edit(s)
+    note_opened(mut s, "/m/z.zip", s.path.clone(), false)
+    assert s.recent.is_empty() && s.past == ["/m/z.zip"]
+    s.path = "/m/a.html"
+    assert may_go_online(s)
+}
+
+test "the list of a zip skips the names of folders" {
+    let s = State { win_w: 700.0, win_h: 300.0, sidebar: false }
+    s.pack = .Some(Pack { rows: [.Folder { name: "a" }, .File { i: 0 }, .Folder { name: "b" }, .File { i: 1 }] })
+    let on: fn(State) -> Option<u64> = { s => match s.pack { .Some(p) => p.on, .None => .None } }
+    // Nothing is picked before the keys are used.
+    assert on(s) == .None
+    pack_step(mut s, 1)
+    assert on(s) == .Some(1)
+    pack_step(mut s, 1)
+    assert on(s) == .Some(3)
+    pack_step(mut s, 1)
+    assert on(s) == .Some(3)
+    pack_step(mut s, -1)
+    assert on(s) == .Some(1)
+}
+
+test "a link's address becomes the file's name" {
+    assert from_url("my%20file.md") == "my file.md" && from_url("%D8%B9.md") == "ع.md"
+    assert from_url("100%.md") == "100%.md" && from_url("a%zz") == "a%zz" && from_url("a%2") == "a%2"
+}
+
+test "an email inside an email is named, and says it can't be opened" {
+    let page = letter_of(inside.Mail { parts: [inside.Part { name: "Older", in_pieces: true }] }).page
+    assert page.contains("Older</b><small>Can't be opened here</small></span>") && !page.contains("file-0")
+}
+
+test "a short email shows whole, and a long one as wide as there's room" {
+    provide { webview.Host.Memory } {
+        let s = State { path: "/a.eml", win_w: 1200.0, win_h: 700.0, letter: .Some(Letter { page: "" }) }
+        s.web = .Some(Web { handle: webview.Host.open(0, "/a.html")?, now: webview.State {} })
+        assert !web_place(s).visible
+        for (tall, whole) in [(1000.0f32, true), (3000.0, false), (1.0, false)] {
+            if std.mem.take(mut s.web) is .Some(w) { w.now.tall = tall; s.web = .Some(move w) }
+            assert web_place(s).visible
+            assert if whole { shown_zoom(s) < 0.7 && tall * shown_zoom(s) <= viewer_h(s) } else { shown_zoom(s) == 1.0 }
+        }
+        send(mut s, .FitToggle)
+        assert shown_zoom(s) == 1.0
+    }
+}
+
+test "an email's pictures show whatever they're said to be, and those on the internet leave no gap" {
+    let png = inside.Part { name: "logo", kind: "application/octet-stream", id: "logo@x", data: std.slice.to_vec(b"\x89PNG\r\n\x1a\n") }
+    let l = letter_of(inside.Mail { html: "<img src=\"CID:logo@x\"><img src=\"https://a.example/b.png\">", parts: [png] })
+    assert l.page.contains("src=\"file-0/logo.png\"") && !l.page.contains("<li>") && l.page.contains("img[src^='http' i]")
+}
+
+test "a date that doesn't say where in the world it's from shows as it is" {
+    provide { std.sys.Clock.Fixed } {
+        assert sent_text(std.time.Timestamp { ns: 1766682720000000000 }, true) == "Thursday, 25 December 2025 at 17:12"
+    }
+}
+
+test "a file in an email can be clicked, though it isn't taken out before that" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State { path: "/m/a.eml", copies: "/tmp/copies", dark: true }
+        s.letter = .Some(letter_of(inside.Mail { parts: [inside.Part { name: "a.pdf", kind: "application/pdf", data: [80u8, 68, 70] }] }))
+        let .Some(page) = lay_letter(mut s) else { assert false; return }
+        assert std.sys.Fs.read(join(dir_name(page), "file-0/a.pdf"))?.is_empty()
+        assert (std.sys.Fs.read_text(page)?).contains("<html class=\"dark\">")
+    }
+}

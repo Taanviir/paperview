@@ -1,0 +1,75 @@
+/// What takes a while to make of a file, kept in memory while the file stays the same: cards' pictures and the
+/// words of PDFs. Nothing of it is written to the disk.
+namespace paperview
+
+/// The most it holds, in bytes. Past that, what was used longest ago goes.
+pub const MOST_MADE: u64 = 50000000
+/// What wasn't used for this long goes too, in nanoseconds.
+const MADE_LASTS: u64 = 600000000000
+
+struct Thing { stamp: str, picture: Option<image.Image> = .None, words: str = "", used: u64 = 0 }
+
+pub struct Made {
+    things: Map<str, Thing> = Map.new<str, Thing>()
+    pub held: u64 = 0
+    /// The PDF whose words are being read for the find bar. Reading stops when this changes.
+    pub reading: str = ""
+    /// The comparison whose words are being read, or 0.
+    pub comparing: u64 = 0
+    /// The window has closed, so what's under way can stop.
+    pub closing: bool = false
+}
+
+fn Thing.size(t: Thing) -> u64 { 200 + t.words.len() + match t.picture { .Some(p) => p.pixels.len(), .None => 0 } }
+
+fn Made.drop(mut m: Made, key: str) { if m.things.remove(key) is .Some(t) { m.held -= t.size() } }
+
+fn Made.get(mut m: Made, key: str, stamp: str, now: u64) -> Option<Thing> {
+    let .Some(t) = m.things.remove(key) else { return .None }
+    if stamp == "" || t.stamp != stamp { m.held -= t.size(); return .None }
+    t.used = now
+    let out = t.clone()
+    m.things.insert(key.clone(), move t)
+    .Some(move out)
+}
+
+fn Made.put(mut m: Made, key: str, move t: Thing, now: u64) {
+    m.drop(key)
+    // One that would push out most of the rest isn't worth it.
+    if t.stamp == "" || t.size() > MOST_MADE / 4 { return }
+    t.used = now
+    m.held += t.size()
+    m.things.insert(key.clone(), move t)
+    if m.held <= MOST_MADE { return }
+    let old: Vec<(u64, str)> = []
+    m.things.for_each { k, v => old.push((v.used, k.clone())) }
+    old.sort_by({ a, b => a.0.cmp(b.0) })
+    // Some room at once, or each new one would sort them all again.
+    for x in old { if m.held <= MOST_MADE / 10 * 9 { break }; m.drop(x.1) }
+}
+
+/// Lets go of what wasn't used for a while. Whether there was any.
+pub fn Made.fade(mut m: Made, now: u64) -> bool {
+    let old: Vec<str> = []
+    m.things.for_each { k, v => if now - std.num.min(v.used, now) > MADE_LASTS { old.push(k.clone()) } }
+    for key in old { m.drop(key) }
+    !old.is_empty()
+}
+
+/// A card's picture, made once.
+pub fn card_picture(made: std.sync.Mutex<Made>, mut d: Desk, path: str, dark: bool) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let stamp = stamp_of(path)
+    let key = if (kind_of(path) == .Text || kind_of(path) == .Sheet) && dark { "dark $path" } else { "card $path" }
+    if made.with({ mut m => m.get(key, stamp, std.perf.now_ns()) }) is .Some(t) { return t.picture.clone() }
+    let got = d.preview(path, dark)
+    if got is .Some(p) { let t = Thing { stamp: stamp, picture: .Some(p.clone()) }; made.with({ mut m => m.put(key, t.clone(), std.perf.now_ns()) }) }
+    got
+}
+
+/// The words of a PDF, each line with its page before it, if they were read before.
+pub fn words_made(made: std.sync.Mutex<Made>, path: str, stamp: str) -> Option<str> {
+    let .Some(t) = made.with({ mut m => m.get("words $path", stamp, std.perf.now_ns()) }) else { return .None }
+    .Some(t.words.clone())
+}
+
+pub fn keep_words(made: std.sync.Mutex<Made>, path: str, stamp: str, words: str) { made.with({ mut m => m.put("words $path", Thing { stamp: stamp.clone(), words: words.clone() }, std.perf.now_ns()) }) }

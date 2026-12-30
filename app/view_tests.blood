@@ -1,0 +1,425 @@
+namespace paperview
+
+priv fn three_pages() -> State {
+    let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false }
+    for _ in 0..3u64 { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }) }
+    s
+}
+
+priv fn pages_id() -> ui.Id { content_id().child("viewer").child("area").child("pages") }
+
+test "pages move up as they scroll, and stay centred" {
+    let s = three_pages()
+    let w = ui.Scene.open<Msg>(256, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    for (scroll, page) in [(0.0f32, 0u64), (500.0f32, 0u64), (900.0f32, 1u64), (2000.0f32, 1u64)] {
+        s.scroll = scroll
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let .Some(at) = w.rect_of(pages_id().index(page).child("s").child("p")) else { assert false; return }
+        assert at.y == 43.0 + top_of(s, page) - scroll
+        assert at.x == 86.0 && at.h == 1056.0
+    }
+}
+
+test "the wheel scrolls the pages" {
+    let s = three_pages()
+    let w = ui.Scene.open<Msg>(256, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Wheel { x: 500.0, y: 400.0, dy: 24.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    while glide_on(mut s, 16.0) {}
+    assert (s.scroll - 96.0).abs() < 0.01
+}
+
+test "clicking half way along the bar jumps half way" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/a.mp4", media.Clip { duration: 60.0 })
+        let h = media.Player.open("/a.mp4")?
+        let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, path: "/a.mp4" }
+        s.playing = .Some(Playing { handle: h, now: media.Player.state(h)? })
+        let w = ui.Scene.open<Msg>(256, 1000.0, 843.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let .Some(bar) = w.rect_of(ui.key("win").child("dock").child("box").child("in").child("seek")) else { assert false; return }
+        assert bar.w > 250.0
+        w.input_with(mut s, .Down { x: bar.x + bar.w / 2.0, y: bar.y + 12.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        assert s.todo.len() == 1
+        let .Player { ask: .To { seconds } } = s.todo[0] else { assert false; return }
+        assert seconds > 29.99 && seconds < 30.01
+        // Held, it follows the mouse, also past its end.
+        for x in [bar.x + bar.w * 0.75, bar.x + bar.w + 40.0] { w.input_with(mut s, .Move { x: x, y: bar.y + 40.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) }
+        assert s.todo.len() == 3
+        let .Player { ask: .To { seconds: last } } = s.todo[2] else { assert false; return }
+        assert last == 60.0
+    }
+}
+
+test "a double click fills the screen and leaves the video playing as it was" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/a.mp4", media.Clip { duration: 60.0 })
+        let s = State { path: "/a.mp4" }
+        let h = media.Player.open("/a.mp4")?
+        s.playing = .Some(Playing { handle: h, now: media.State { has_video: true, playing: true, duration: 60.0 } })
+        let c = ui.Cmds<Msg>.new()
+        on(mut s, .Film { clicks: 1 }, mut c)
+        on(mut s, .Film { clicks: 2 }, mut c)
+        assert s.todo.len() == 2 && in_cinema(s)
+    }
+}
+
+test "a video's controls go once the mouse rests, but not under it or over a menu" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/a.mp4", media.Clip { duration: 60.0 })
+        let p = Playing { handle: media.Player.open("/a.mp4")?, now: media.State { has_video: true, playing: true, duration: 60.0 } }
+        let s = State { path: "/a.mp4" }
+        let c = ui.Cmds<Msg>.new()
+        for _ in 0..2u64 { on(mut s, .Rest, mut c) }
+        assert bar_shown(s, p)
+        on(mut s, .Stir { on_bar: false }, mut c)
+        for _ in 0..3u64 { on(mut s, .Rest, mut c) }
+        assert !bar_shown(s, p)
+        on(mut s, .Stir { on_bar: true }, mut c)
+        for _ in 0..9u64 { on(mut s, .Rest, mut c) }
+        assert bar_shown(s, p)
+        on(mut s, .Stir { on_bar: false }, mut c)
+        s.over = .Menu(Menu { entries: [], x: 0.0, y: 0.0 })
+        for _ in 0..9u64 { on(mut s, .Rest, mut c) }
+        assert bar_shown(s, p)
+        // C does nothing to the next video's subtitles when this one has none.
+        s.playing = .Some(p)
+        on(mut s, .Cues, mut c)
+        assert !s.no_cues && s.toast != ""
+    }
+}
+
+/// One page, 300 by 100 points, shown at 100% with its top left at (300, 20) in the viewer.
+priv fn one_page() -> State {
+    let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false }
+    s.doc = sample()
+    s.leaves.push(Leaf { w: 400.0, h: 133.33 })
+    s
+}
+
+test "dragging over a page selects its words" {
+    let s = one_page()
+    let w = ui.Scene.open<Msg>(1024, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(p) = w.rect_of(pages_id().index(0).child("s").child("p")) else { assert false; return }
+    // From inside "Hello" to the end of "wide".
+    let y = p.y + 15.0 * 4.0 / 3.0
+    let x0 = p.x + 38.0 * 4.0 / 3.0
+    let x1 = p.x + 118.0 * 4.0 / 3.0
+    w.input_with(mut s, .Down { x: x0, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Move { x: x1, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Up { x: x1, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    let .Some(r) = s.selected else { assert false; return }
+    assert text_of(s.doc, r) == "llo wide"
+    assert s.grip is .None
+    w.input_with(mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.todo.len() == 1 && s.todo[0] == .Copy
+}
+
+test "typing in the find bar keeps spaces and arrows for the text" {
+    let s = one_page()
+    let w = ui.Scene.open<Msg>(1024, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: find_field() }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    for part in ["wide", " ", "w"] {
+        w.input_with(mut s, .Commit { text: part.clone() }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let .Some(f) = s.find else { assert false; return }
+    assert f.query == "wide w"
+    w.input_with(mut s, .Key { key: .Left }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Commit { text: "&" }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    let .Some(e) = s.find else { assert false; return }
+    assert e.query == "wide &w"
+    w.input_with(mut s, .Key { key: .Backspace }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    provide { std.tasks.PoolTasks, std.sys.MemFs, winshell.Host.Memory } {
+        let d = Desk {}
+        assert !d.search(mut s)
+    }
+    let .Some(g) = s.find else { assert false; return }
+    assert g.hits.len() == 1
+}
+
+test "a web link asks first, and a page link goes there" {
+    let s = three_pages()
+    for _ in 0..3u64 { s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    s.doc.pages[0].links.push(page.Link { x: 100.0, y: 100.0, w: 50.0, h: 12.0, url: "https://example.com/a" })
+    s.doc.pages[0].links.push(page.Link { x: 100.0, y: 200.0, w: 50.0, h: 12.0, url: "#page=3" })
+    let w = ui.Scene.open<Msg>(1024, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    for y in [106.0f32, 206.0f32] {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let .Some(p) = w.rect_of(pages_id().index(0).child("s").child("p")) else { assert false; return }
+        let x = p.x + 110.0 * 4.0 / 3.0
+        w.input_with(mut s, .Down { x: x, y: p.y + y * 4.0 / 3.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        w.input_with(mut s, .Up { x: x, y: p.y + y * 4.0 / 3.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        if y < 200.0 {
+            assert s.over is .Link(url) && url == "https://example.com/a" && s.todo.is_empty()
+            s.over = .None
+        }
+    }
+    assert s.scroll == top_of(s, 2) - MARGIN
+}
+
+test "links to programs and shares do nothing" {
+    let s = three_pages()
+    for url in ["file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "\\\\server\\share\\x", "ms-settings:"] {
+        follow_link(mut s, url)
+        assert s.over is .None && s.todo.is_empty()
+    }
+}
+
+test "dragging the scrollbar to its end shows the last page's end" {
+    let s = three_pages()
+    let (thumb, room) = scroll_thumb(s)
+    assert thumb >= 36.0 && room > 0.0
+    send(mut s, .BarGrab)
+    send(mut s, .BarMove { dy: room })
+    assert (s.scroll - (content_h(s) - viewer_h(s))).abs() < 0.5
+}
+
+test "a page is put beside the sidebar and below the bars, and stays there under the search" {
+    provide { webview.Host.Memory } {
+        let h = webview.Host.open(0, "/d/a.html")?
+        let s = State { win_w: 1000.0, win_h: 800.0, scale: 1.25, path: "/d/a.html" }
+        s.tree.root = "/d"
+        s.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
+        let p = web_place(s)
+        assert p.x == 314 && p.y == 104 && p.x.to_i64() + p.w.to_i64() == 1250 && p.y.to_i64() + p.h.to_i64() == 1000 && p.visible
+        s.find = .Some(Find {})
+        assert web_place(s) == p && find_box(s).2 > 0.0
+        s.find = .None
+        ask_link(mut s, "https://example.com")
+        assert !web_place(s).visible
+        s.over = .None
+        s.quick = .Some(start_quick("/d", Rules {}))
+        assert web_place(s) == p
+        s.quick = .None
+        webview.MemoryPages.load(h)?
+        webview.MemoryPages.click(h, "https://example.com/x", true)?
+        webview.MemoryPages.press(h, webview.Key { code: 66, name: "b", ctrl: true })?
+        press_all(mut s)
+        // The key hid the sidebar, so the page moves over. The question about its link hides it.
+        assert follow_web(mut s, [])
+        assert s.over is .Link(url) && url == "https://example.com/x"
+        assert follow_web(mut s, []) && !webview.MemoryPages.is_visible(h)?
+        s.over = .None
+        // Then nothing's left to do.
+        assert follow_web(mut s, [])
+        assert !follow_web(mut s, [])
+        assert !s.sidebar
+        assert webview.MemoryPages.is_visible(h)?
+    }
+}
+
+priv fn press_all(mut s: State) needs { webview.Host } {
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for (key, mods) in web_keys(s) { w.input_with(mut s, .Key { key: key, mods: mods }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) }
+}
+
+test "every shortcut works from inside a web page or an email" {
+    provide { webview.Host.Memory } {
+        let h = webview.Host.open(0, "/d/a.html")?
+        let s = State { win_w: 1000.0, win_h: 843.0, path: "/d/a.html" }
+        s.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
+        webview.MemoryPages.load(h)?
+        webview.MemoryPages.press(h, webview.Key { code: 188, name: ",", ctrl: true })?
+        press_all(mut s)
+        assert s.sheet is .Settings { .. }
+        webview.MemoryPages.press(h, webview.Key { code: 27, name: "escape" })?
+        press_all(mut s)
+        assert s.sheet is .None
+        webview.MemoryPages.press(h, webview.Key { code: 187, name: "+", ctrl: true })?
+        press_all(mut s)
+        assert shown_zoom(s) == 1.1
+        assert !wants_typing(s)
+        webview.MemoryPages.press(h, webview.Key { code: 70, name: "f", ctrl: true })?
+        press_all(mut s)
+        assert s.find.is_some() && wants_typing(s)
+        s.find = .None
+        webview.MemoryPages.press(h, webview.Key { code: 87, name: "w", ctrl: true })?
+        press_all(mut s)
+        assert s.todo.contains(Todo.CloseFile)
+    }
+}
+
+test "pages fit by the widest, and the others are in its middle" {
+    let s = three_pages()
+    s.fit = true
+    s.leaves[2] = Leaf { w: 1056.0, h: 816.0 }
+    assert !too_wide(s)
+    for i in 0..3u64 { assert (page_left(s, i) * 2.0 + s.leaves[i].w * shown_zoom(s) + LANE - viewer_w(s)).abs() < 0.5 }
+}
+
+test "shortcuts don't reach behind a dialog or a menu" {
+    let opens: [Msg; 3] = [.RenameAsk { path: "/a.pdf" }, .MoveAsk { paths: ["/a.pdf"] }, .MenuMore]
+    for m in opens {
+        let s = State { win_w: 1000.0, win_h: 843.0, path: "/a.pdf" }
+        send(mut s, m.clone())
+        assert is_modal(s)
+        let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        assert s.todo.is_empty() && is_modal(s)
+        w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        assert !is_modal(s)
+    }
+}
+
+test "a screen reader hears what buttons do, and what the page says" {
+    let s = one_page()
+    s.path = "/a.pdf"
+    for reader in [false, true] {
+        s.reader = reader
+        let w = ui.Scene.open<Msg>(512, 1000.0, 843.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let said = ""
+        let nameless: u64 = 0
+        for n in w.a11y.update.nodes { let x = w.a11y.speak(n.id); if x == "button" { nameless += 1 }; said.push("[$x]") }
+        assert nameless == 0 && said.contains("[Show or hide the sidebar, button]") && said.contains("[Zoom in, button]") && said.contains("[More, button]") && said.contains("[Search, a.pdf, button]")
+        assert said.contains(s.doc.pages[0].spans[0].text.trim()) == reader
+    }
+}
+
+test "an edited page shows beside its text, and the file stays as it was" {
+    let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, path: "/a.html" }
+    provide { webview.Host.Memory } {
+        let h = webview.Host.open(0, "/a.html")?
+        s.web = .Some(Web { handle: h, now: webview.State {} })
+        let alone = web_place(s)
+        s.edit = .Some(Edit { e: open_editor("<h1>Hi</h1>", Format {}), base: "" })
+        let beside = web_place(s)
+        assert web_beside(s) && beside.x > alone.x && beside.w < alone.w && beside.visible
+        s.win_w = 700.0
+        assert !web_beside(s) && !web_place(s).visible
+        webview.Host.close(h)?
+    }
+}
+
+test "tools float: the page is where it was, and only one set shows at a time" {
+    let s = one_page()
+    s.path = "/a.pdf"
+    s.signable = true
+    let room = viewer_h(s)
+    send(mut s, .FindOpen)
+    send(mut s, .MarkUp)
+    assert viewer_h(s) == room && marking(s) && find_box(s).1 > bar_h(s)
+    let (_, y, w, h) = dock_box(s)
+    assert w > 200.0 && y + h < s.win_h
+    send(mut s, .AddText { date: false })
+    assert s.picked.is_some() && is_typing(s)
+    // Escape goes back one step at a time.
+    send(mut s, .Escape)
+    assert s.picked.is_none() && marking(s)
+    send(mut s, .Escape)
+    assert !marking(s) && s.find.is_some()
+    send(mut s, .Escape)
+    assert s.find.is_none()
+}
+
+test "with the pen, what's selected is highlighted at once" {
+    let s = one_page()
+    s.path = "/a.pdf"
+    s.signable = true
+    send(mut s, .MarkUp)
+    send(mut s, .Pen)
+    s.selected = .Some(Range { from: Spot { page: 0, span: 0, at: 0 }, to: Spot { page: 0, span: 0, at: 3 } })
+    send(mut s, .PointUp)
+    assert s.stamps.len() == 1 && s.stamps[0].kind is .Highlight { .. } && s.selected.is_none()
+}
+
+test "the page number is typed where it shows" {
+    let s = three_pages()
+    send(mut s, .GoPageAsk)
+    send(mut s, .GoPageText { text: "3" })
+    send(mut s, .Enter)
+    assert s.paging.is_none() && middle_page(s) == 2
+    send(mut s, .GoPageAsk)
+    send(mut s, .GoPageText { text: "99" })
+    send(mut s, .Enter)
+    assert middle_page(s) == 2
+}
+
+test "a narrow window shows the list over the page" {
+    let s = State { win_w: 600.0, win_h: 700.0, path: "/d/a.pdf" }
+    s.tree.root = "/d"
+    assert !side_shown(s) && viewer_w(s) == 600.0
+    send(mut s, .Sidebar)
+    assert side_shown(s) && viewer_w(s) == 600.0
+    send(mut s, .Escape)
+    assert !side_shown(s)
+    s.win_w = 1200.0
+    assert side_shown(s) && viewer_w(s) < 1200.0
+    // And it stays while a folder is browsed.
+    s.folder = .Some(Folder { dir: "/d" })
+    assert side_shown(s)
+}
+
+test "a name in Arabic keeps its type at the right" {
+    assert from_left("report.pdf") == "report.pdf"
+    assert from_left("تقرير.pdf") == "\u{200E}تقرير.pdf"
+    assert shorten("تقرير.pdf", 20) == "\u{200E}تقرير.pdf"
+    assert cut("تقرير طويل", 20) == "تقرير طويل"
+}
+
+test "the list of shortcuts leaves out what doesn't work now" {
+    let s = State { path: "/d/a.mp4", win_w: 1000.0, win_h: 700.0 }
+    let few = keys_shown(s).len()
+    s.path = ""
+    assert keys_shown(s).len() < few
+    send(mut s, .AllKeys)
+    assert keys_shown(s).len() > 60
+    send(mut s, .Keys)
+    assert !s.all_keys
+}
+
+test "a pinned folder's letter is the first one its name has" {
+    assert first_letter("_éclair") == "É" && first_letter("(2026) taxes") == "2" && first_letter("--") == ""
+}
+
+test "words that overlap in time both show, and a picture that can't be decoded is said" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/a.mp4", media.Clip { duration: 9.0 })
+        let p = Playing { handle: media.Player.open("/a.mp4")?, now: media.State { position: 2.0 }, cues: media.subtitles("1\n00:00:01,000 --> 00:00:04,000\none\n\n2\n00:00:02,000 --> 00:00:03,000\ntwo\n") }
+        assert cue_at(p) == .Some("two\none")
+        p.now.position = 3.5
+        assert cue_at(p) == .Some("one")
+    }
+    assert is_film("/a.MP4") && !is_film("/a.m4a") && !is_film("/a.mp3")
+}
+
+test "before a file that's on its way there's nothing, not the page that asks for one" {
+    let sh = ui.FakeShell {}
+    for starting in [false, true] {
+        let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false, starting: starting }
+        let w = ui.Scene.open<Msg>(256, 1000.0, 700.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.rect_of(content_id().child("viewer").child("empty")).is_none() == starting
+    }
+}
+
+test "a file with its name over it hears clicks and the wheel at its top" {
+    let s = State { sidebar: false, win_w: 1000.0, win_h: 800.0, path: "/d/a.pdf", head: "a.pdf" }
+    for _ in 0..3u64 { s.leaves.push(Leaf { w: 800.0, h: 1000.0 }); s.doc.pages.push(page.Page { w: 600.0, h: 750.0, spans: [page.Span { text: "words here", x: 100.0, y: 300.0, w: 200.0, h: 20.0 }] }) }
+    let w = ui.Scene.open<Msg>(4096, s.win_w, s.win_h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: 500.0, y: 500.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.grip.is_some()
+    w.input_with(mut s, .Up { x: 500.0, y: 500.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Wheel { x: 500.0, y: 500.0, dy: 7.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.grip.is_none() && s.scroll > 0.0
+}

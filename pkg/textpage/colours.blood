@@ -1,0 +1,505 @@
+/// The colours of code, whatever it's written in. Web pages, style sheets, settings, Markdown and
+/// makefiles are read here, other languages in langs.blood, colours_more.blood or by the `syntax` package.
+namespace textpage
+
+/// Reads code line by line. A copy of it is where it was.
+@derive(Copy, Eq)
+pub enum Coder {
+    Known { l: syntax.Lexer }
+    Words { w: WordState }
+    Php { w: WordState, m: MarkState }
+    Marks { m: MarkState }
+    Styles { c: StyleState }
+    Settings
+    Notes { inside: u8, ticks: u8 }
+    Make { goes_on: bool }
+    Tex { math: u8 }
+    Lisp { t: LispState }
+    Erlang { inside: u8 }
+    Pug { p: PugState }
+}
+
+/// How HTML or XML stands at the start of a line.
+@derive(Copy, Eq)
+pub struct MarkState {
+    place: MarkPlace = .Text
+    /// The tag that's open starts a script or a style sheet, which comes after it.
+    next: Inner = .None
+    inner: Inner = .None
+    /// Pages have scripts and styles in them. XML has not.
+    page: bool = false
+    /// Between `?>` and `<?php`.
+    shows: bool = false
+    js: Option<syntax.Lexer> = .None
+    css: StyleState = StyleState {}
+}
+
+@derive(Copy, Eq)
+priv enum MarkPlace { Text, Comment, Tag, Double, Single, Data, Meta }
+@derive(Copy, Eq)
+priv enum Inner { None, Script, Style }
+
+@derive(Copy, Eq)
+pub struct StyleState {
+    deep: u16 = 0
+    place: StylePlace = .Rule
+    comment: bool = false
+    /// `//` starts a comment, as in SCSS and Less.
+    slashes: bool = false
+    /// Blocks go by how far in they are, as in Sass.
+    bare: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum StylePlace { Rule, Value, At }
+
+/// What a file is written in, by its name.
+pub fn coder_of(file: str) -> Option<Coder> {
+    let from = file.len()
+    while from > 0 && file.byte(from - 1) != '/' && file.byte(from - 1) != '\\' { from -= 1 }
+    let name = std.text.ascii_lower_str(file[from..].clone())
+    if name.starts_with("dockerfile.") { return coder_for("dockerfile") }
+    match name {
+        "makefile" | "gnumakefile" | "dockerfile" | "containerfile" => coder_for(name)
+        "gemfile" | "rakefile" | "vagrantfile" | "podfile" => coder_for("rb")
+        "cmakelists.txt" => coder_for("cmake")
+        "jenkinsfile" => coder_for("groovy")
+        _ => coder_for(extension(name))
+    }
+}
+
+/// The same for the name of a language, or an extension.
+pub fn coder_for(name: str) -> Option<Coder> {
+    let low = std.text.ascii_lower_str(name.trim())
+    if low == "" || low.contains(" ") { return .None }
+    let known = match low {
+        "html" | "htm" | "xhtml" | "vue" | "svelte" | "svg" => { return .Some(.Marks { m: MarkState { page: true, css: StyleState { slashes: low == "vue" || low == "svelte" } } }) }
+        "xml" | "xsd" | "xsl" | "xslt" | "plist" | "rss" | "atom" | "xaml" | "csproj" | "vbproj" | "vcxproj" | "props" | "targets" | "resx" | "wsdl" | "kml" | "gpx" | "xjb" | "axml" => { return .Some(.Marks { m: MarkState {} }) }
+        "css" => { return .Some(.Styles { c: StyleState {} }) }
+        "scss" | "less" => { return .Some(.Styles { c: StyleState { slashes: true } }) }
+        "sass" => { return .Some(.Styles { c: StyleState { slashes: true, bare: true } }) }
+        "ini" | "properties" | "inf" | "cfg" | "conf" | "editorconfig" | "gitconfig" | "desktop" | "reg" => { return .Some(.Settings) }
+        "md" | "markdown" | "mkd" | "mdown" | "mdx" => { return .Some(.Notes { inside: 0, ticks: 0 }) }
+        "mk" | "mak" | "make" | "makefile" | "gnumakefile" => { return .Some(.Make { goes_on: false }) }
+        "tex" | "latex" | "ltx" | "sty" | "cls" => { return .Some(.Tex { math: 0 }) }
+        "clj" | "cljs" | "cljc" | "edn" | "clojure" | "clojurescript" => { return .Some(.Lisp { t: LispState {} }) }
+        "erl" | "hrl" | "erlang" => { return .Some(.Erlang { inside: 0 }) }
+        "pug" | "jade" => { return .Some(.Pug { p: PugState {} }) }
+        "jsonl" | "geojson" | "webmanifest" => "json"
+        "bashrc" | "profile" | "env" => "sh"
+        "pyw" | "pyi" => "py"
+        _ => low.clone()
+    }
+    for i in 0..LANG_COUNT {
+        if lang_of(i).names.contains(" $known ") {
+            let w = WordState { lang: i }
+            return .Some(if lang_of(i).names.contains(" php ") { Coder.Php { w, m: MarkState { page: true } } } else { Coder.Words { w } })
+        }
+    }
+    let l = syntax.start(known)
+    if l.language == .Plain { .None } else { .Some(.Known { l }) }
+}
+
+/// Reads one line, and leaves `coder` where the next one starts.
+pub fn code_line(mut coder: Option<Coder>, line: str, mut out: Vec<syntax.Span>) {
+    out.clear()
+    let .Some(c) = coder else { return }
+    let next: Coder = match c {
+        .Known { l } => { let x = l; syntax.lex_line(mut x, line, mut out); if l.language == .Shell { shell_names(line, mut out) }; Coder.Known { l: x } }
+        .Words { w } => { let x = w; let _ = words_line(mut x, lang_of(w.lang), line, 0, mut out); Coder.Words { w: x } }
+        .Php { w, m } => {
+            let (x, y) = (w, m)
+            let lang = lang_of(w.lang)
+            // A page with bits of PHP in it can start as a page.
+            if x == (WordState { lang: w.lang }) && m == (MarkState { page: true }) && line.starts_with("<") && !line.starts_with("<?") { y.shows = true }
+            let i: u64 = 0
+            while i < line.len() {
+                if y.shows { i = marks_line(mut y, line, i, true, mut out); if i < line.len() { y.shows = false } }
+                else { i = words_line(mut x, lang, line, i, mut out); if i >= 2 && has_at(line, i - 2, "?>") && x.inside == 0 && x.ends_at == 0 { y.shows = true } }
+            }
+            Coder.Php { w: x, m: y }
+        }
+        .Marks { m } => { let x = m; let _ = marks_line(mut x, line, 0, false, mut out); Coder.Marks { m: x } }
+        .Styles { c } => { let x = c; styles_line(mut x, line, 0, line.len(), mut out); Coder.Styles { c: x } }
+        .Settings => { settings_line(line, mut out); Coder.Settings }
+        .Notes { inside, ticks } => notes_line(inside, ticks, line, mut out)
+        .Make { goes_on } => { make_line(goes_on, line, mut out); Coder.Make { goes_on: line.trim_end().ends_with("\\") } }
+        .Tex { math } => Coder.Tex { math: tex_line(math, line, mut out) }
+        .Lisp { t } => { let x = t; lisp_line(mut x, line, mut out); Coder.Lisp { t: x } }
+        .Erlang { inside } => Coder.Erlang { inside: erlang_line(inside, line, mut out) }
+        .Pug { p } => { let x = p; pug_line(mut x, line, mut out); Coder.Pug { p: x } }
+    }
+    coder = .Some(next)
+}
+
+/// In a shell script, `-f` and `$name` stand out, in "..." too.
+priv fn shell_names(s: str, mut out: Vec<syntax.Span>) {
+    let was = std.mem.replace(mut out, [])
+    let past: u64 = 0
+    for x in was {
+        if x.start < past { continue }
+        let quiet = !(x.tone is .StringLit || x.tone is .Comment)
+        if quiet && s.byte(x.start) == '-' && (x.start == 0 || s.byte(x.start - 1) == ' ') {
+            past = word_end(s, x.start + 1, s.len(), "-")
+            mark(mut out, x.start, std.num.max(past, x.end), .Property)
+            continue
+        }
+        if quiet && s.byte(x.start) == '$' { mark(mut out, x.start, x.end, .Property); continue }
+        if !(x.tone is .StringLit) || has_at(s, x.start, "'") { out.push(x); continue }
+        let from = x.start
+        let i = from
+        while i + 1 < x.end {
+            if s.byte(i) == '\\' { i += 2; continue }
+            if s.byte(i) != '$' { i += 1; continue }
+            let to = if s.byte(i + 1) == '{' { std.num.min(std.bytes.find_byte(s, i, x.end, '}') + 1, x.end) } else { word_end(s, i + 1, x.end, "") }
+            if to > i + 1 { mark(mut out, from, i, .StringLit); mark(mut out, i, to, .Property); from = to }
+            i = std.num.max(to, i + 1)
+        }
+        mark(mut out, from, x.end, .StringLit)
+    }
+}
+
+priv fn blank(s: str, i: u64, end: u64) -> u64 { let k = i; while k < end && (s.byte(k) == ' ' || s.byte(k) == '\t') { k += 1 }; k }
+
+priv fn ends_word(c: u8) -> bool { holds(" \t<>/=\"'", c) }
+
+/// Colours HTML or XML from `from` on. Stops at `<?` when `php` is on, and says where.
+priv fn marks_line(mut m: MarkState, s: str, from: u64, php: bool, mut out: Vec<syntax.Span>) -> u64 {
+    let n = s.len()
+    let i = from
+    while i < n {
+        if php && (has_at(s, i, "<?php") || has_at(s, i, "<?=")) { return i }
+        if m.inner != .None && m.place == .Text {
+            let close = if m.inner == .Script { "</script" } else { "</style" }
+            let end = seek_word(s, i, n, close)
+            let stop = end ?? n
+            if php { if seek(s, i, stop, "<?") is .Some(k) { stop = k } }
+            if m.inner == .Script {
+                let l = m.js ?? syntax.start("ts")
+                let inner: Vec<syntax.Span> = []
+                syntax.lex_line(mut l, s[i..stop], mut inner)
+                for x in inner { mark(mut out, i + x.start, i + x.end, x.tone) }
+                m.js = .Some(l)
+            } else { let c = m.css; styles_line(mut c, s, i, stop, mut out); m.css = c }
+            if end == .Some(stop) { m.inner = .None; m.js = .None; m.css = StyleState { slashes: m.css.slashes } }
+            else if stop == i { i += 1 }
+            i = std.num.max(i, stop)
+            continue
+        }
+        let c = s.byte(i)
+        match m.place {
+            .Comment | .Data | .Meta => {
+                if m.place == .Meta && c == '"' {
+                    let to = std.num.min(quote_end(s, i + 1, n, '"', 0) ?? n, n)
+                    mark(mut out, i, to, .StringLit)
+                    i = to
+                    continue
+                }
+                let close = match m.place { .Comment => "-->", .Data => "]]>", _ => ">" }
+                let at = seek(s, i, n, close)
+                let to = if at is .Some(k) { k + close.len() } else { n }
+                if m.place == .Meta {
+                    let quote = std.bytes.find_byte(s, i, to, '"')
+                    if quote < to { mark(mut out, i, quote, .Property); i = quote; continue }
+                }
+                mark(mut out, i, to, match m.place { .Comment => .Comment, .Data => .Plain, _ => .Property })
+                if at.is_some() { m.place = .Text }
+                i = to
+            }
+            .Text => {
+                if has_at(s, i, "<!--") { m.place = .Comment; continue }
+                if has_at(s, i, "<![CDATA[") { m.place = .Data; continue }
+                if has_at(s, i, "<!") || has_at(s, i, "<?") { m.place = .Meta; continue }
+                if c == '<' {
+                    let k = if has_at(s, i, "</") { i + 2 } else { i + 1 }
+                    if k < n && letter(s.byte(k)) {
+                        let to = k
+                        while to < n && !ends_word(s.byte(to)) { to += 1 }
+                        mark(mut out, k, to, .Parameter)
+                        let name = std.text.ascii_lower_str(s[k..to].clone())
+                        m.next = if !m.page || k == i + 2 { .None } else if name == "script" { .Script } else if name == "style" { .Style } else { .None }
+                        m.place = .Tag
+                        i = to
+                        continue
+                    }
+                }
+                if c == '&' {
+                    let to = word_end(s, if has_at(s, i, "&#") { i + 2 } else { i + 1 }, n, "")
+                    if has_at(s, to, ";") { mark(mut out, i, to + 1, .Property); i = to + 1; continue }
+                }
+                i += 1
+            }
+            .Tag => {
+                if c == '>' {
+                    m.place = .Text
+                    m.inner = if i > 0 && s.byte(i - 1) == '/' { .None } else { m.next }
+                    m.next = .None
+                    i += 1
+                } else if c == '"' { m.place = .Double; mark(mut out, i, i + 1, .StringLit); i += 1 }
+                else if c == '\'' { m.place = .Single; mark(mut out, i, i + 1, .StringLit); i += 1 }
+                else if ends_word(c) { i += 1 }
+                else {
+                    let to = i
+                    while to < n && !ends_word(s.byte(to)) { to += 1 }
+                    let back = i
+                    while back > from && s.byte(back - 1) == ' ' { back -= 1 }
+                    mark(mut out, i, to, if back > from && s.byte(back - 1) == '=' { .StringLit } else { .Property })
+                    i = to
+                }
+            }
+            .Double | .Single => {
+                let quote: u8 = if m.place == .Double { '"' } else { '\'' }
+                let at = std.bytes.find_byte(s, i, n, quote)
+                if php { if seek(s, i, at, "<?") is .Some(k) { if k > i { mark(mut out, i, k, .StringLit); i = k; continue } } }
+                mark(mut out, i, std.num.min(at + 1, n), .StringLit)
+                if at < n { m.place = .Tag }
+                i = std.num.min(at + 1, n)
+            }
+        }
+    }
+    n
+}
+
+/// `seek` in either case.
+priv fn seek_word(s: str, i: u64, end: u64, what: str) -> Option<u64> {
+    let k = i
+    while k + what.len() <= end {
+        k = std.bytes.find_byte(s, k, end, what.byte(0))
+        if k + what.len() <= end { if std.text.ascii_lower_str(s[k..s.floor_char_boundary(k + what.len())].clone()) == what { return .Some(k) } }
+        k += 1
+    }
+    .None
+}
+
+priv fn styled(c: u8) -> bool { letter(c) || digit(c) || c == '-' }
+
+/// Whether what starts at `i` is a selector, not a setting: which of `{` and `;` comes first says so.
+priv fn selects(s: str, i: u64, end: u64, inside: bool) -> bool {
+    let k = i
+    let colon = false
+    while k < end {
+        let c = s.byte(k)
+        if c == '#' && has_at(s, k, "#{") { k = std.bytes.find_byte(s, k, end, '}') + 1; continue }
+        if c == '{' { return true }
+        if c == ';' || c == '}' { return !colon }
+        if c == ':' && !has_at(s, k, "::") && (k == 0 || s.byte(k - 1) != ':') { colon = true }
+        k += 1
+    }
+    !inside || !colon
+}
+
+priv fn styles_line(mut c: StyleState, s: str, from: u64, end: u64, mut out: Vec<syntax.Span>) {
+    let i = from
+    if c.bare && c.place != .At { c.place = .Rule; c.deep = if blank(s, i, end) > i { 1 } else { 0 } }
+    while i < end {
+        if c.comment {
+            let at = seek(s, i, end, "*/")
+            let to = if at is .Some(k) { k + 2 } else { end }
+            mark(mut out, i, to, .Comment)
+            c.comment = at is .None
+            i = to
+            continue
+        }
+        let b = s.byte(i)
+        if b == ' ' || b == '\t' { i += 1; continue }
+        if has_at(s, i, "/*") { c.comment = true; mark(mut out, i, i + 2, .Comment); i += 2; continue }
+        if c.slashes && has_at(s, i, "//") { mark(mut out, i, end, .Comment); break }
+        if b == '"' || b == '\'' {
+            let to = std.num.min(quote_end(s, i + 1, end, b, '\\') ?? end, end)
+            mark(mut out, i, to, .StringLit)
+            i = to
+            continue
+        }
+        if b == '{' { c.deep = std.num.min(c.deep, 60000) + 1; c.place = .Rule; i += 1; continue }
+        if b == '}' { if c.deep > 0 { c.deep -= 1 }; c.place = .Rule; i += 1; continue }
+        if b == ';' { c.place = .Rule; i += 1; continue }
+        if c.place == .Rule {
+            if b == '@' || b == '$' {
+                let to = i + 1
+                while to < end && styled(s.byte(to)) { to += 1 }
+                let set = has_at(s, blank(s, to, end), ":")
+                mark(mut out, i, to, if b == '@' && !set { .Keyword } else { .Property })
+                c.place = if set { .Value } else { .At }
+                i = to
+                continue
+            }
+            if !selects(s, i, end, c.deep > 0) {
+                let to = i
+                while to < end && s.byte(to) != ':' { to += 1 }
+                mark(mut out, i, to, .Property)
+                c.place = .Value
+                i = std.num.min(to + 1, end)
+                continue
+            }
+            i = selector(s, i, end, mut out)
+            continue
+        }
+        if has_at(s, i, "url(") {
+            let to = std.bytes.find_byte(s, i, end, ')')
+            if !has_at(s, i + 4, "\"") && !has_at(s, i + 4, "'") { mark(mut out, i + 4, to, .StringLit); i = to; continue }
+        }
+        if b == '#' && i + 1 < end && styled(s.byte(i + 1)) || digit(b) || b == '.' && i + 1 < end && digit(s.byte(i + 1)) {
+            let to = i + 1
+            while to < end && (styled(s.byte(to)) && s.byte(to) != '-' || s.byte(to) == '.' || s.byte(to) == '%') { to += 1 }
+            mark(mut out, i, to, .Number)
+            i = to
+            continue
+        }
+        if b == '!' || b == '$' || b == '@' || styled(b) {
+            let to = i + 1
+            while to < end && styled(s.byte(to)) { to += 1 }
+            let word: view str = s[i..to]
+            let set = c.place == .At && has_at(s, blank(s, to, end), ":")
+            let tone: syntax.Tone = if b == '$' || b == '@' || word.starts_with("--") || set { .Property }
+                else if b == '!' || c.place == .At && (word == "and" || word == "or" || word == "not" || word == "only" || word == "from" || word == "through" || word == "in") { .Keyword } else { .Plain }
+            mark(mut out, i, to, tone)
+            i = to
+            continue
+        }
+        i += 1
+    }
+    if c.bare && c.place == .At { c.place = .Rule }
+}
+
+/// Colours a selector up to its `{`, or the end of the line. Where that is.
+priv fn selector(s: str, from: u64, end: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let i = from
+    while i < end {
+        let b = s.byte(i)
+        if b == '{' && !(i > 0 && s.byte(i - 1) == '#') || b == '}' || b == ';' || has_at(s, i, "/*") { return i }
+        if b == '"' || b == '\'' {
+            let to = std.num.min(quote_end(s, i + 1, end, b, '\\') ?? end, end)
+            mark(mut out, i, to, .StringLit)
+            i = to
+            continue
+        }
+        let sign = holds(".#:[", b)
+        let start = i
+        if sign { i += 1; if has_at(s, i, ":") { i += 1 } }
+        let to = i
+        while to < end && (styled(s.byte(to)) || s.byte(to) == '\\') { to += 1 }
+        if to > i {
+            mark(mut out, start, to, if sign && b != ':' || digit(b) { .Property } else { .Parameter })
+            i = to
+        } else if !sign { i += 1 }
+    }
+    end
+}
+
+priv fn settings_line(s: str, mut out: Vec<syntax.Span>) {
+    let n = s.len()
+    let i = blank(s, 0, n)
+    if i >= n { return }
+    let c = s.byte(i)
+    if c == '#' || c == ';' || c == '!' { mark(mut out, i, n, .Comment); return }
+    if c == '[' { mark(mut out, i, std.num.min(std.bytes.find_byte(s, i, n, ']') + 1, n), .Property); return }
+    let eq = i
+    while eq < n && s.byte(eq) != '=' && s.byte(eq) != ':' { eq += 1 }
+    if eq >= n { return }
+    mark(mut out, i, i + s[i..eq].trim_end().len(), .Property)
+    let at = blank(s, eq + 1, n)
+    if at >= n { return }
+    let value = s[at..n].trim_end()
+    let low = std.text.ascii_lower_str(value)
+    if s.byte(at) == '"' || s.byte(at) == '\'' { mark(mut out, at, std.num.min(quote_end(s, at + 1, n, s.byte(at), '\\') ?? n, n), .StringLit); return }
+    let number = value.len() > 0
+    for k in 0..value.len() { if !digit(value.byte(k)) && !holds(".-+", value.byte(k)) { number = false } }
+    if number || low == "true" || low == "false" || low == "on" || low == "off" || low == "yes" || low == "no" { mark(mut out, at, at + value.len(), .Constant) }
+}
+
+/// Markdown as it's written. `inside` is a fence's letter, or 1 in a comment.
+priv fn notes_line(inside: u8, ticks: u8, s: str, mut out: Vec<syntax.Span>) -> Coder {
+    let n = s.len()
+    let i = blank(s, 0, n)
+    let run = i
+    while run < n && run - i < 200 && s.byte(run) == s.byte(i) { run += 1 }
+    let fence = i < n && (s.byte(i) == '`' || s.byte(i) == '~') && run - i >= 3
+    if inside > 1 {
+        mark(mut out, 0, n, .Comment)
+        let shut = fence && s.byte(i) == inside && (run - i).to_u8() >= ticks && blank(s, run, n) == n
+        return Coder.Notes { inside: if shut { 0 } else { inside }, ticks }
+    }
+    let at: u64 = 0
+    let within = inside
+    if within == 0 && i < n {
+        let c = s.byte(i)
+        if fence && std.bytes.find_byte(s, run, n, '`') == n { mark(mut out, 0, n, .Comment); return Coder.Notes { inside: c, ticks: (run - i).to_u8() } }
+        if c == '#' && run - i <= 6 && (run == n || s.byte(run) == ' ') { mark(mut out, i, n, .Property); return Coder.Notes { inside: 0, ticks: 0 } }
+        if c == '>' { mark(mut out, i, n, .Parameter); return Coder.Notes { inside: 0, ticks: 0 } }
+        let to = i
+        while to < n && digit(s.byte(to)) { to += 1 }
+        if holds("-*+", c) && i + 1 < n && s.byte(i + 1) == ' ' { mark(mut out, i, i + 1, .Property); at = i + 1 }
+        else if to > i && to + 1 < n && holds(".)", s.byte(to)) && s.byte(to + 1) == ' ' { mark(mut out, i, to + 1, .Property); at = to + 1 }
+    }
+    // Ticks that nothing closes are looked for once.
+    let lone: u64 = 0
+    while at < n {
+        if within == 1 {
+            let end = seek(s, at, n, "-->")
+            let to = if end is .Some(k) { k + 3 } else { n }
+            mark(mut out, at, to, .Comment)
+            if end.is_some() { within = 0 }
+            at = to
+            continue
+        }
+        let c = s.byte(at)
+        if c == '\\' { at += 2; continue }
+        if has_at(s, at, "<!--") { within = 1; continue }
+        if c == '`' && lone < 20 {
+            let to = at
+            while to < n && s.byte(to) == '`' { to += 1 }
+            let end = seek(s, to, n, s[at..to])
+            if end is .Some(k) { mark(mut out, at, k + to - at, .Comment); at = k + to - at; continue }
+            lone += 1
+            at = to
+            continue
+        }
+        if c == '[' {
+            // Labels aren't this long, and looking further each time could take for ever.
+            let limit = std.num.min(at + 1000, n)
+            let shut = std.bytes.find_byte(s, at, limit, ']')
+            if shut < limit && (has_at(s, shut + 1, "(") || has_at(s, shut + 1, "[") || has_at(s, shut + 1, ":")) { mark(mut out, at + 1, shut, .StringLit); at = shut + 1; continue }
+        }
+        at += 1
+    }
+    Coder.Notes { inside: within, ticks: 0 }
+}
+
+priv fn make_line(goes_on: bool, s: str, mut out: Vec<syntax.Span>) {
+    let n = s.len()
+    let recipe = s.starts_with("\t")
+    let i: u64 = 0
+    if !goes_on && !recipe {
+        let from = blank(s, 0, n)
+        let to = word_end(s, from, n, "-")
+        if from < to && " define endef undefine ifdef ifndef ifeq ifneq else endif include -include sinclude override export unexport private vpath ".contains(" ${s[from..to]} ") { mark(mut out, from, to, .Keyword); i = to }
+        else {
+            // A name before `=` is set. One before `:` is what gets made.
+            let k = from
+            while k < n && !holds(":=#", s.byte(k)) { k = if has_at(s, k, "$(") { std.num.min(std.bytes.find_byte(s, k, n, ')') + 1, n) } else { k + 1 } }
+            if k < n && s.byte(k) != '#' {
+                let set = s.byte(k) == '=' || has_at(s, k, ":=") || has_at(s, k, "::=")
+                let end = k
+                while end > from && (s.byte(end - 1) == ' ' || holds("?+!", s.byte(end - 1)) && set) { end -= 1 }
+                if !set { mark(mut out, from, end, if s.byte(from) == '.' { .Keyword } else { .Property }) }
+                i = end
+            }
+        }
+    }
+    while i < n {
+        let c = s.byte(i)
+        if c == '#' && (i == 0 || s.byte(i - 1) != '\\') { mark(mut out, i, n, .Comment); return }
+        if c == '$' && i + 1 < n {
+            let next = s.byte(i + 1)
+            let to = if next == '(' || next == '{' { std.num.min(std.bytes.find_byte(s, i, n, if next == '(' { ')' } else { '}' }) + 1, n) } else { s.floor_char_boundary(i + 2) }
+            to = std.num.max(to, i + 1)
+            mark(mut out, i, to, .Property)
+            i = to
+            continue
+        }
+        if (c == '"' || c == '\'') && recipe {
+            if quote_end(s, i + 1, n, c, '\\') is .Some(k) { mark(mut out, i, std.num.min(k, n), .StringLit); i = std.num.min(k, n); continue }
+        }
+        i += 1
+    }
+}

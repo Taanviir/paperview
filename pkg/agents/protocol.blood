@@ -1,0 +1,95 @@
+/// The Model Context Protocol, as a server an agent starts and talks to over stdin and stdout, a
+/// JSON message on each line. Each request says which version it's in and who asks; there is no
+/// handshake, and clients that only know the versions with one are told so.
+/// https://modelcontextprotocol.io/specification
+namespace agents
+
+pub const VERSION: str = "2026-07-28"
+priv const KEY: str = "io.modelcontextprotocol/"
+
+/// What a message asks for. Ids, arguments and the client are JSON as it was written.
+@derive(Eq)
+pub enum Asked {
+    Nothing
+    /// It's answered with this line.
+    Reply { line: str }
+    /// The request with this id no longer needs an answer.
+    Cancel { id: str }
+    Call { id: str, tool: str, args: str, client: str }
+}
+
+fn js(s: str) -> str { std.json.encode(s) }
+
+/// The JSON as it was, but on one line and without spaces.
+fn raw(n: Option<std.json.DocNode>, none: str) -> str { match n { .Some(x) => x.encode(), .None => none.clone() } }
+
+fn text_at(n: Option<std.json.DocNode>, key: str) -> str {
+    let .Some(x) = n else { return "" }
+    let .Some(v) = x.get(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn refusal(id: str, code: i64, message: str, data: str = "") -> Asked {
+    .Reply { line: "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${js(message)}${if data == "" { "" } else { ",\"data\":$data" }}}}" }
+}
+
+/// A finished answer. `app` is Paperview's own version, and `body` what's in it, as members.
+priv fn complete(id: str, app: str, body: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"resultType\":\"complete\",$body,\"_meta\":{\"${KEY}serverInfo\":{\"name\":\"paperview\",\"title\":\"Paperview\",\"version\":${js(app)}}}}}"
+}
+
+/// What a tool said, or what went wrong with it.
+pub fn answered(id: str, app: str, text: str, wrong: bool) -> str {
+    complete(id, app, "\"content\":[{\"type\":\"text\",\"text\":${js(text)}}],\"isError\":$wrong")
+}
+
+/// Takes one line of input.
+pub fn asked(line: str, app: str) -> Asked {
+    if line.trim() == "" { return .Nothing }
+    let got: Option<std.json.Doc> = try std.json.Doc.parse(line)
+    let .Some(doc) = got else { return refusal("null", -32700, "Parse error") }
+    let m = doc.root()
+    let method = text_at(.Some(m), "method")
+    if method == "notifications/cancelled" {
+        let params = m.get("params")
+        return if params is .Some(p) { .Cancel { id: raw(p.get("requestId"), "") } } else { .Nothing }
+    }
+    // The other notifications ask for nothing.
+    let .Some(id_node) = m.get("id") else { return .Nothing }
+    if id_node.is_null() || method == "" { return .Nothing }
+    let id = id_node.encode()
+    let params = m.get("params")
+    let meta: Option<std.json.DocNode> = match params { .Some(p) => p.get("_meta"), .None => .None }
+    let version = text_at(meta, "${KEY}protocolVersion")
+    if version != VERSION {
+        if version == "" { version = text_at(params, "protocolVersion") }
+        if version == "" { version = "none" }
+        return refusal(id, -32022, "Unsupported protocol version: Paperview speaks MCP $VERSION, and got $version", "{\"supported\":[\"$VERSION\"],\"requested\":${js(version)}}")
+    }
+    let lasts = "\"ttlMs\":3600000,\"cacheScope\":\"public\""
+    match method {
+        "server/discover" => .Reply { line: complete(id, app, "\"supportedVersions\":[\"$VERSION\"],\"capabilities\":{\"tools\":{}},\"instructions\":${js(INSTRUCTIONS)},$lasts") }
+        "tools/list" => .Reply { line: complete(id, app, "\"tools\":${tools()},$lasts") }
+        "tools/call" => {
+            let tool = text_at(params, "name")
+            if !is_tool(tool) { return refusal(id, -32602, "Unknown tool: $tool") }
+            let args: Option<std.json.DocNode> = match params { .Some(p) => p.get("arguments"), .None => .None }
+            let client: Option<std.json.DocNode> = match meta { .Some(x) => x.get("${KEY}clientInfo"), .None => .None }
+            .Call { id: id, tool: tool, args: raw(args, "{}"), client: raw(client, "") }
+        }
+        _ => refusal(id, -32601, "Method not found: $method")
+    }
+}
+
+priv fn is_tool(name: str) -> bool {
+    let doc: Option<std.json.Doc> = try std.json.Doc.parse(TOOLS)
+    let .Some(d) = doc else { return false }
+    let it = d.root().elems()
+    while it.next(d.root()) is .Some(t) { if text_at(.Some(t), "name") == name { return true } }
+    false
+}
+
+priv fn tools() -> str {
+    let doc: Option<std.json.Doc> = try std.json.Doc.parse(TOOLS)
+    match doc { .Some(d) => d.encode(), .None => "[]" }
+}

@@ -1,0 +1,177 @@
+/// Browsing a folder: what's in it as cards, with previews of the files.
+namespace paperview
+
+pub struct Card {
+    pub path: str
+    pub name: str
+    pub is_dir: bool
+    pub hidden: bool = false
+    pub image: ui.ImageId = ui.ImageId.none()
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// The preview has been tried, whether or not there is one.
+    pub tried: bool = false
+}
+
+pub struct Folder {
+    pub dir: str
+    pub cards: Vec<Card> = []
+    pub on: u64 = 0
+    pub scroll: f32 = 0.0
+    /// The cards selected to be moved together, and where the last run began.
+    pub picked: Vec<str> = []
+    pub anchor: u64 = 0
+    /// The look its previews of text are in.
+    pub dark: bool = false
+}
+
+/// Around the cards, and around a PDF's pages in rows.
+pub const SHELF: f32 = 16.0
+pub const CARD_W: f32 = 190.0
+pub const CARD_H: f32 = 158.0
+/// A folder's card, which has no preview.
+pub const DIR_H: f32 = 42.0
+pub const CARD_GAP: f32 = 14.0
+/// The picture's part of a card, and a document on it: a sheet of paper with its top in view.
+pub const THUMB_W: f32 = 188.0
+pub const THUMB_H: f32 = 126.0
+pub const LEAF_W: f32 = 164.0
+pub const LEAF_TOP: f32 = 12.0
+
+pub fn open_folder(dir: str, rules: Rules) -> Folder needs { std.sys.Fs } fails { std.sys.IoError } {
+    let cards: Vec<Card> = []
+    for r in read_dir(dir, 0, rules, true)? { cards.push(Card { path: r.path.clone(), name: r.name.clone(), is_dir: r.is_dir, hidden: r.hidden }) }
+    Folder { dir: dir.clone(), cards: cards }
+}
+
+/// The folder a folder is in, or nothing at the top of a drive.
+pub fn parent_of(dir: str) -> Option<str> {
+    let bare = dir.clone()
+    while bare.len() > 1 && (bare.ends_with("\\") || bare.ends_with("/")) && !bare.ends_with(":\\") { bare = bare[0..(bare.len() - 1)].clone() }
+    let up = dir_name(bare)
+    if up == bare || up == "" || up == "\\\\" || up == "\\" { .None } else { .Some(up) }
+}
+
+/// The room for the cards. Known without the folder, which is out of the state while it's worked on.
+pub fn cards_w(s: State) -> f32 { s.win_w - side_room(s) - aside_w(s) }
+pub fn cards_h(s: State) -> f32 { s.win_h - bar_h(s) - snap(s, 40.0) }
+
+/// Goes back to what's behind the cards, and lets go of their pictures.
+pub fn leave_folder(mut s: State) {
+    let .Some(f) = std.mem.take(mut s.folder) else { return }
+    for c in f.cards { if !c.image.is_none() { s.loose.push(c.image) } }
+}
+
+pub fn across(s: State) -> u64 {
+    let n = (cards_w(s) - 2.0 * SHELF - LANE + CARD_GAP) / (CARD_W + CARD_GAP)
+    if n < 1.0 { 1 } else { n.to_u64() }
+}
+
+pub fn cards_left(s: State) -> f32 { SHELF + 2.0 }
+
+/// Ctrl takes one in or out. Shift takes everything from the last one.
+pub fn pick_card(mut s: State, i: u64, run: bool) {
+    if std.mem.take(mut s.folder) is .Some(f) {
+        if i < f.cards.len() {
+            let path = f.cards[i].path.clone()
+            if run {
+                f.picked.clear()
+                for k in std.num.min(f.anchor, i)..=std.num.max(f.anchor, i) { if k < f.cards.len() { f.picked.push(f.cards[k].path.clone()) } }
+            } else {
+                if f.picked.contains(path) { f.picked.retain({ p => p != path }) } else { f.picked.push(path) }
+                f.anchor = i
+            }
+            f.on = i
+        }
+        s.folder = .Some(move f)
+    }
+}
+
+/// How the cards stand: folders first, in low rows of their own, then the files.
+pub struct Shelf { pub across: u64, pub dirs: u64, pub all: u64 }
+
+pub fn shelf_of(s: State, f: Folder) -> Shelf {
+    let dirs = 0u64
+    while dirs < f.cards.len() && f.cards[dirs].is_dir { dirs += 1 }
+    Shelf { across: across(s), dirs: dirs, all: f.cards.len() }
+}
+
+pub fn Shelf.dir_rows(k: Shelf) -> u64 { (k.dirs + k.across - 1) / k.across }
+
+pub fn Shelf.rows(k: Shelf) -> u64 { k.dir_rows() + (k.all - k.dirs + k.across - 1) / k.across }
+
+/// The cards in a row, first and one past the last.
+pub fn Shelf.cards(k: Shelf, row: u64) -> (u64, u64) {
+    let d = k.dir_rows()
+    if row < d { (row * k.across, std.num.min((row + 1) * k.across, k.dirs)) }
+    else { (std.num.min(k.dirs + (row - d) * k.across, k.all), std.num.min(k.dirs + (row - d + 1) * k.across, k.all)) }
+}
+
+/// The row and the column a card is in.
+pub fn Shelf.spot(k: Shelf, i: u64) -> (u64, u64) {
+    if i < k.dirs { (i / k.across, i % k.across) } else { (k.dir_rows() + (i - k.dirs) / k.across, (i - k.dirs) % k.across) }
+}
+
+pub fn Shelf.high(k: Shelf, row: u64) -> f32 { if row < k.dir_rows() { DIR_H } else { CARD_H } }
+
+/// How far down the cards a row starts.
+pub fn Shelf.top(k: Shelf, row: u64) -> f32 {
+    let low = std.num.min(row, k.dir_rows())
+    SHELF + low.to_f32() * (DIR_H + CARD_GAP) + (row - low).to_f32() * (CARD_H + CARD_GAP)
+}
+
+/// The row at a height, or the one after the last.
+pub fn Shelf.row_at(k: Shelf, y: f32) -> u64 {
+    let files = k.top(k.dir_rows())
+    let r = if y < files { std.f32.max((y - SHELF) / (DIR_H + CARD_GAP), 0.0).to_u64() } else { k.dir_rows() + ((y - files) / (CARD_H + CARD_GAP)).to_u64() }
+    std.num.min(r, k.rows())
+}
+
+pub fn folder_h(s: State, f: Folder) -> f32 { let k = shelf_of(s, f); k.top(k.rows()) + SHELF }
+
+/// The rows of cards in view, first and one past the last.
+pub fn card_rows(s: State, f: Folder) -> (u64, u64) {
+    let k = shelf_of(s, f)
+    (k.row_at(f.scroll), std.num.min(k.row_at(f.scroll + cards_h(s)) + 1, k.rows()))
+}
+
+pub fn settle_folder(s: State, mut f: Folder) {
+    let most = folder_h(s, f) - cards_h(s)
+    if f.scroll > most { f.scroll = most }
+    if !(f.scroll > 0.0) { f.scroll = 0.0 }
+}
+
+/// Moves to another card and brings it into view.
+pub fn move_card(s: State, mut f: Folder, by: i64) {
+    if f.cards.is_empty() { return }
+    let to = std.num.max(f.on.to_i64() + by, 0).to_u64()
+    show_card(s, mut f, std.num.min(to, f.cards.len() - 1))
+}
+
+/// Moves to the card above or below, or the last of a row that's shorter.
+pub fn move_card_row(s: State, mut f: Folder, down: bool) {
+    let k = shelf_of(s, f)
+    let (row, col) = k.spot(f.on)
+    if k.all == 0 || (if down { row + 1 >= k.rows() } else { row == 0 }) { return }
+    let (a, b) = k.cards(if down { row + 1 } else { row - 1 })
+    show_card(s, mut f, std.num.min(a + col, b - 1))
+}
+
+priv fn show_card(s: State, mut f: Folder, i: u64) {
+    let k = shelf_of(s, f)
+    f.on = i
+    let row = k.spot(i).0
+    let y = k.top(row)
+    if row == 0 { f.scroll = 0.0 } else if y < f.scroll + 8.0 { f.scroll = y - 8.0 }
+    if y + k.high(row) + 8.0 > f.scroll + cards_h(s) { f.scroll = y + k.high(row) + 8.0 - cards_h(s) }
+    settle_folder(s, mut f)
+}
+
+/// Whether a file's preview is a page of it.
+pub fn is_paper(path: str) -> bool { match kind_of(path) { .Pdf | .Word | .Slides | .Text | .Sheet => true, _ => false } }
+
+/// The size of a preview that fits the card, never blown up.
+pub fn thumb_size(w: f64, h: f64) -> (u32, u32) {
+    let z = std.f64.min(std.f64.min(THUMB_W.to_f64() * 2.0 / w, THUMB_H.to_f64() * 2.0 / h), 1.0)
+    (std.f64.max((w * z).round(), 1.0).to_u32(), std.f64.max((h * z).round(), 1.0).to_u32())
+}

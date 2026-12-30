@@ -1,0 +1,296 @@
+/// Sequence diagrams: who says what to whom, from the top down.
+namespace textpage
+
+priv enum Step { Say { from: u64, to: u64, text: str, dashed: bool, head: Head, tail: Head }, Note { from: u64, to: u64, side: i64, text: str }, Open { word: str, text: str }, Tint { color: svg.Rgba8 }, Else { text: str }, Shut, Count { from: Option<u64>, by: u64 } }
+
+/// Someone in a sequence, and which steps they come and go at.
+priv struct Person { name: str, label: str, shape: Shape = .Round, box: Option<u64> = .None, born: Option<u64> = .None, gone: Option<u64> = .None }
+
+priv fn who(mut names: Vec<Person>, name: str) -> u64 {
+    let n = name.trim().clone()
+    for i in 0..names.len() { if names[i].name == n { return i } }
+    names.push(Person { name: n.clone(), label: clean_label(n) })
+    names.len() - 1
+}
+
+/// `box Aqua Our team`: a colour if there is one, and the rest.
+priv fn colour_first(s: str) -> (Option<svg.Rgba8>, str) {
+    let end = if s.starts_with("rgb") || s.starts_with("hsl") { std.num.min(std.bytes.find_byte(s, 0, s.len(), ')') + 1, s.len()) } else { std.bytes.find_byte(s, 0, s.len(), ' ') }
+    if s.starts_with("transparent") { return (.None, s[end..].trim().clone()) }
+    match colour_of(s[0..end].clone()) { .Some(c) => (.Some(c), s[end..].trim().clone()), .None => (.None, s.clone()) }
+}
+
+priv fn colour_of(s: str) -> Option<svg.Rgba8> { svg.parse_color(s, svg.Span { start: 0, end: s.len() }) }
+
+/// What a `participant` line says: `X@{ "type": "database" } as Y`.
+priv fn person_at(mut names: Vec<Person>, rest: str, actor: bool) -> u64 {
+    let (whole, alias) = cut_at(rest, " as ") ?? (rest.clone(), "")
+    let (name, about) = cut_at(whole, "@{") ?? (whole, "")
+    let k = who(mut names, name)
+    let other = setting(about, "\"alias\"") ?? ""
+    if alias != "" { names[k].label = clean_label(alias) } else if other != "" { names[k].label = clean_label(other) }
+    let kind = setting(about, "type") ?? ""
+    names[k].shape = if actor || kind == "actor" { .Start } else if kind == "database" { .Store } else if kind == "queue" { .Tube } else if kind == "collections" { .Stack } else if kind == "boundary" || kind == "control" || kind == "entity" { .Pill } else { .Round }
+    k
+}
+
+priv fn sequence(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let lines = source.lines.clone()
+    let title = source.title.clone()
+    let names: Vec<Person> = []
+    let boxes: Vec<(str, Option<svg.Rgba8>)> = []
+    let within: Option<u64> = .None
+    // Someone who comes with the next thing said, or goes with it.
+    let coming: Option<u64> = .None
+    let going: Option<u64> = .None
+    let steps: Vec<Step> = []
+    let open: Vec<bool> = []
+    for i in 1..lines.len() {
+        source.at = i
+        let s = lines[i]
+        let made = after(s, "create")
+        let said = made ?? s.clone()
+        if after(said, "participant").is_some() || after(said, "actor").is_some() {
+            let k = person_at(mut names, after(said, "participant") ?? after(said, "actor") ?? "", said.starts_with("actor"))
+            if names[k].name == "" { return .None }
+            if names[k].box.is_none() { names[k].box = within }
+            if made.is_some() { coming = .Some(k) }
+            continue
+        }
+        if after(s, "destroy") is .Some(x) { going = .Some(who(mut names, x)); continue }
+        if after(s, "autonumber") is .Some(x) {
+            let w = words_of(x)
+            if x == "off" { steps.push(.Count { from: .None, by: 1 }); continue }
+            let from: u64 = if w.len() > 0 { let .Some(n) = whole(w[0]) else { return .None }; n } else { 1 }
+            let by: u64 = if w.len() > 1 { let .Some(n) = whole(w[1]) else { return .None }; n } else { 1 }
+            steps.push(.Count { from: .Some(from), by })
+            continue
+        }
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if s.starts_with("title:") { title = clean_label(s[6..].clone()); continue }
+        if s.starts_with("accTitle") || s.starts_with("accDescr") { continue }
+        let quiet = false
+        for w in ["activate", "deactivate", "link", "links", "properties", "details"] { if after(s, w).is_some() { quiet = true } }
+        if quiet { continue }
+        if after(s, "box") is .Some(x) {
+            if within.is_some() { return .None }
+            let (color, words) = colour_first(x)
+            boxes.push((clean_label(words), color))
+            within = .Some(boxes.len() - 1)
+            continue
+        }
+        if s == "end" && within.is_some() { within = .None; continue }
+        if s == "end" { if open.try_pop().is_none() { return .None }; steps.push(.Shut); continue }
+        if after(s, "rect") is .Some(x) {
+            open.push(false)
+            steps.push(.Tint { color: colour_first(x).0 ?? svg.rgba(0, 0, 0, 0) })
+            continue
+        }
+        let word = ""
+        for w in ["loop", "alt", "opt", "par", "par_over", "critical", "break", "~try", "~section"] { if s == w || s.starts_with("$w ") { word = w.clone() } }
+        if word != "" { open.push(true); steps.push(.Open { word: if word == "par_over" { "par" } else { word.replace("~", "") }, text: clean_label(s[word.len()..s.len()].clone()) }); continue }
+        let part = ""
+        for w in ["else", "and", "option"] { if s == w || s.starts_with("$w ") { part = w.clone() } }
+        if part != "" { steps.push(.Else { text: clean_label(s[part.len()..s.len()].clone()) }); continue }
+        let colon: Option<u64> = try s.find(":")
+        let at = colon ?? s.len()
+        let text = if at < s.len() { clean_label(s[at + 1..s.len()].clone()) } else { "" }
+        let left = s[0..at].clone()
+        let low = left.lower()
+        if low.starts_with("note ") {
+            let rest = left[5..left.len()].trim().clone()
+            let where = rest.lower()
+            let side: i64 = if where.starts_with("right of ") { 1 } else if where.starts_with("left of ") { -1 } else { 0 }
+            let words = if side == 1 { rest[9..rest.len()].clone() } else if side == -1 { rest[8..rest.len()].clone() } else if where.starts_with("over ") { rest[5..rest.len()].clone() } else { return .None }
+            let ends: Vec<u64> = []
+            for w in words.split(",") { ends.push(who(mut names, w)) }
+            steps.push(.Note { from: ends[0], to: ends[ends.len() - 1], side: side, text: text })
+            continue
+        }
+        let found = false
+        for (mark, dashed, head) in [("<<-->>", true, Head.Arrow), ("<<->>", false, Head.Arrow), ("-->>", true, Head.Arrow), ("->>", false, Head.Arrow), ("--x", true, Head.Cross), ("-x", false, Head.Cross), ("--)", true, Head.Arrow), ("-)", false, Head.Arrow), ("-->", true, Head.None), ("->", false, Head.None)] {
+            let k: Option<u64> = try left.find(mark)
+            let .Some(m) = k else { continue }
+            if m == 0 { return .None }
+            let to = left[m + mark.len()..left.len()].trim().clone()
+            if to.starts_with("+") || to.starts_with("-") { to = to[1..to.len()].clone() }
+            if to == "" { return .None }
+            let a = who(mut names, left[0..m].clone())
+            let z = who(mut names, to)
+            if coming is .Some(k) { if k == z || k == a { names[k].born = .Some(steps.len()); coming = .None } }
+            if going is .Some(k) { if k == z || k == a { names[k].gone = .Some(steps.len()); going = .None } }
+            steps.push(.Say { from: a, to: z, text: text, dashed: dashed, head: head, tail: if mark.starts_with("<") { .Arrow } else { .None } })
+            found = true
+            break
+        }
+        if !found { return .None }
+    }
+    if within.is_some() || !open.is_empty() { return .None }
+    source.at = source.lines.len()
+    if names.is_empty() || names.len() > 30 || steps.is_empty() { return .None }
+    // Those in a box stand together, where the first of them is.
+    let order: Vec<Person> = []
+    let place_of: Vec<u64> = [0 for _ in names]
+    for i in 0..names.len() {
+        for k in i..names.len() {
+            if k != i && (names[i].box.is_none() || names[k].box != names[i].box) || place_of[k] > 0 { continue }
+            order.push(names[k].clone())
+            place_of[k] = order.len()
+        }
+    }
+    names = move order
+    steps = [match s { .Say { from, to, text, dashed, head, tail } => Step.Say { from: place_of[from] - 1, to: place_of[to] - 1, text: text.clone(), dashed, head, tail }, .Note { from, to, side, text } => Step.Note { from: place_of[from] - 1, to: place_of[to] - 1, side, text: text.clone() }, _ => s.clone() } for s in steps]
+
+    // Far enough apart for what's said between each two.
+    let tags: Vec<(layout.Lines, f64, f64)> = []
+    let tall = 0.0f64
+    for n in names { let l = label_lines(n.label, look.text, true, 120.0, mut book); tall = std.f64.max(tall, l.2 + (match n.shape { .Start => 34.0, .Store => 26.0, .Stack => 22.0, _ => 14.0 })); tags.push(move l) }
+    let gaps = Vec.filled<f64>(names.len(), 0.0)
+    for k in 1..names.len() { gaps[k] = std.f64.max((tags[k - 1].1 + tags[k].1) / 2.0 + 40.0, 95.0) }
+    let said: Vec<Option<(layout.Lines, f64, f64)>> = []
+    let count: Option<u64> = .None
+    let by: u64 = 1
+    for st in steps {
+        match st {
+            .Say { from, to, text, .. } => {
+                let words = text.clone()
+                if count is .Some(n) { words = "$n. $text"; count = .Some(n + by) }
+                if words == "" { said.push(.None); continue }
+                let l = label_lines(words, look.text, false, 190.0, mut book)
+                let a = std.num.min(from, to)
+                let z = std.num.max(from, to)
+                if z > a { let have = 0.0f64; for k in a + 1..=z { have += gaps[k] }; if have < l.1 + 24.0 { for k in a + 1..=z { gaps[k] += (l.1 + 24.0 - have) / (z - a).to_f64() } } }
+                else if a + 1 < names.len() { gaps[a + 1] = std.f64.max(gaps[a + 1], l.1 + 50.0) }
+                said.push(.Some(move l))
+            }
+            .Note { text, .. } => said.push(.Some(label_lines(text, look.text, false, 150.0, mut book)))
+            .Open { text, .. } | .Else { text } => said.push(if text == "" { .None } else { .Some(label_lines("[$text]", look.muted, false, 260.0, mut book)) })
+            .Count { from, by: step } => { count = from; by = step; said.push(.None) }
+            .Shut | .Tint { .. } => said.push(.None)
+        }
+    }
+    let xs: Vec<f64> = []
+    let x = tags[0].1 / 2.0 + 24.0
+    for st in 0..steps.len() { if steps[st] is .Note { from, side, .. } { if side < 0 && from == 0 { if said[st] is .Some(l) { x = std.f64.max(x, l.1 + 46.0) } } } }
+    for k in 0..names.len() { x += gaps[k]; xs.push(x) }
+    let right = x + tags[names.len() - 1].1 / 2.0 + 24.0
+    for st in 0..steps.len() {
+        if said[st] is .Some(l) {
+            if steps[st] is .Note { to, side, .. } { if side > 0 { right = std.f64.max(right, xs[to] + l.1 + 40.0) } }
+            if steps[st] is .Say { from, to, .. } { if from == to { right = std.f64.max(right, xs[to] + l.1 + 50.0) } }
+        }
+    }
+    let p = page.Page { w: right, h: 0.0 }
+    let head_at = put_title(title, look, mut p, mut book)
+    // What's behind the rest is drawn once its height is known.
+    let boxes_at = p.ops.len()
+    for _ in 0..boxes.len() + names.len() { p.ops.push(fill_rect(0.0, 0.0, 0.0, 0.0, 0.0, look.paper)) }
+    let lines_at = boxes_at + boxes.len()
+    let box_top = head_at
+    if boxes.len() > 0 { head_at += 22.0 }
+    let y = head_at + tall + 10.0
+    // Each frame's top, whether it has a line around it, and where a coloured one goes behind.
+    let frames: Vec<(f64, Option<(u64, svg.Rgba8)>)> = []
+    let coloured = false
+    let starts = [head_at for _ in names]
+    let ends: Vec<Option<f64>> = [.None for _ in names]
+    for st in 0..steps.len() {
+        let l = said[st]
+        let h = match l { .Some(q) => q.2, .None => 0.0 }
+        match steps[st] {
+            .Say { from, to, dashed, head: kind, tail, .. } => {
+                y += h + 6.0
+                // Room for the box of someone who comes with this, and where its side is.
+                let edge = 0.0f64
+                for k in 0..names.len() { if names[k].born == .Some(st) { y += tall / 2.0; starts[k] = y - tall / 2.0; if k == to { edge = std.f64.max(tags[k].1 + 22.0, 50.0) / 2.0 } } }
+                if from == to {
+                    if l is .Some(q) { put_label(q, xs[from] + 34.0 + q.1 / 2.0, y - h / 2.0 + 6.0, mut p) }
+                    p.ops.push(stroke_of([.Move { x: xs[from], y: y }, .Line { x: xs[from] + 26.0, y: y }, .Line { x: xs[from] + 26.0, y: y + 14.0 }, .Line { x: xs[from] + 5.0, y: y + 14.0 }], 1.1, look.muted, dashed))
+                    head(mut p, look, xs[from], y + 14.0, -1.0, 0.0, kind)
+                    y += 26.0
+                } else {
+                    let way = if to > from { 1.0f64 } else { -1.0f64 }
+                    if l is .Some(q) { let mid = (xs[from] + xs[to] - way * edge) / 2.0; if boxes.is_empty() && !coloured { p.ops.push(fill_rect(mid - q.1 / 2.0 - 2.0, y - h - 2.0, q.1 + 4.0, h, 0.0, look.paper)) }; put_label(q, mid, y - h / 2.0 - 2.0, mut p) }
+                    p.ops.push(stroke_of([.Move { x: xs[from] + way * (if tail == .None { 0.0 } else { 5.0 }), y: y }, .Line { x: xs[to] - way * (edge + (if kind == .None { 0.0 } else { 5.0 })), y: y }], 1.1, look.muted, dashed))
+                    head(mut p, look, xs[to] - way * edge, y, way, 0.0, kind)
+                    head(mut p, look, xs[from], y, -way, 0.0, tail)
+                    y += 14.0
+                }
+                for k in 0..names.len() {
+                    if names[k].born == .Some(st) { y += tall / 2.0 }
+                    if names[k].gone == .Some(st) { ends[k] = .Some(y - 14.0); y += 6.0 }
+                }
+            }
+            .Count { .. } => {}
+            .Tint { color } => {
+                coloured = true
+                frames.push((y, .Some((p.ops.len(), color))))
+                p.ops.push(fill_rect(0.0, 0.0, 0.0, 0.0, 0.0, look.paper))
+                y += 8.0
+            }
+            .Note { from, to, side, .. } => {
+                let .Some(q) = l else { continue }
+                let w = std.f64.max(q.1 + 18.0, if from != to { std.f64.abs(xs[to] - xs[from]) + 50.0 } else { 0.0 })
+                let mid = if side > 0 { xs[to] + 10.0 + w / 2.0 } else if side < 0 { xs[from] - 10.0 - w / 2.0 } else { (xs[from] + xs[to]) / 2.0 }
+                p.ops.push(fill_rect(mid - w / 2.0, y, w, h + 10.0, 3.0, mixed(svg.rgba(0xf5, 0xc5, 0x42, 255), look.paper, 0.25)))
+                p.ops.push(stroke_of(rect_path(mid - w / 2.0, y, w, h + 10.0, 3.0), 0.75, mixed(svg.rgba(0xf5, 0xc5, 0x42, 255), look.paper, 0.8), false))
+                put_label(q, mid, y + 5.0 + h / 2.0, mut p)
+                y += h + 22.0
+            }
+            .Open { word, .. } => {
+                let tag = label_lines(word, look.text, true, 100.0, mut book)
+                p.ops.push(fill_rect(6.0 + frames.len().to_f64() * 5.0, y, tag.1 + 14.0, tag.2 + 4.0, 2.0, look.subtle))
+                put_label(tag, 13.0 + frames.len().to_f64() * 5.0 + tag.1 / 2.0, y + 2.0 + tag.2 / 2.0, mut p)
+                if l is .Some(q) { put_label(q, 30.0 + frames.len().to_f64() * 5.0 + tag.1 + q.1 / 2.0, y + 2.0 + tag.2 / 2.0, mut p) }
+                frames.push((y, .None))
+                y += std.f64.max(tag.2, h) + 12.0
+            }
+            .Else { .. } => {
+                let inset = 6.0 + (std.num.max(frames.len(), 1) - 1).to_f64() * 5.0
+                p.ops.push(stroke_of([.Move { x: inset, y: y }, .Line { x: right - inset, y: y }], 0.75, look.muted, true))
+                if l is .Some(q) { put_label(q, inset + 12.0 + q.1 / 2.0, y + 4.0 + h / 2.0, mut p) }
+                y += h + 12.0
+            }
+            .Shut => {
+                if frames.try_pop() is .Some(f) {
+                    let inset = 6.0 + frames.len().to_f64() * 5.0
+                    if f.1 is .Some((at, color)) { p.ops[at] = fill_rect(inset, f.0, right - 2.0 * inset, y - f.0, 0.0, toned(color, look)); y += 8.0; continue }
+                    p.ops.push(stroke_of(rect_path(inset, f.0, right - 2.0 * inset, y - f.0 + 2.0, 3.0), 0.75, look.muted, false))
+                    y += 12.0
+                }
+            }
+        }
+    }
+    y += 4.0
+    let ink = mixed(look.accent, look.paper, 0.62)
+    let body = mixed(look.accent, look.paper, 0.1)
+    for k in 0..names.len() {
+        p.ops[lines_at + k] = stroke_of([.Move { x: xs[k], y: starts[k] + tall }, .Line { x: xs[k], y: ends[k] ?? y }], 0.75, look.line, false)
+        let w = std.f64.max(tags[k].1 + 22.0, 50.0)
+        if ends[k] is .Some(low) { head(mut p, look, xs[k] + 4.0, low, 1.0, 0.0, .Cross) }
+        for top in [starts[k], y] {
+            if top == y && ends[k].is_some() { continue }
+            if names[k].shape == .Start { put_person(mut p, xs[k], top, ink) } else { put_shape(mut p, names[k].shape, xs[k] - w / 2.0, top, w, tall, body, Outline { color: ink }) }
+            put_label(tags[k], xs[k], if names[k].shape == .Start { top + tall - tags[k].2 / 2.0 - 2.0 } else { top + tall / 2.0 + middle_of(names[k].shape, w, tall).1 }, mut p)
+        }
+    }
+    for b in 0..boxes.len() {
+        let (left, far) = (1.0e9f64, 0.0f64)
+        for k in 0..names.len() { if names[k].box == .Some(b) { let half = std.f64.max(tags[k].1 + 22.0, 50.0) / 2.0 + 7.0; left = std.f64.min(left, xs[k] - half); far = std.f64.max(far, xs[k] + half) } }
+        if far == 0.0 { continue }
+        p.ops[boxes_at + b] = fill_rect(left, box_top - 4.0, far - left, y + tall + 4.0 - box_top + 4.0, 3.0, match boxes[b].1 { .Some(c) => toned(c, look), .None => look.subtle })
+        put_label(label_lines(boxes[b].0, look.text, true, far - left, mut book), (left + far) / 2.0, box_top + 7.0, mut p)
+    }
+    p.h = y + tall + 8.0
+    .Some(p)
+}
+
+/// A colour someone chose for behind words, faint enough to read them on.
+priv fn toned(c: svg.Rgba8, look: Look) -> svg.Rgba8 { mixed(c, look.paper, 0.35 * c.a.to_f64() / 255.0) }
+
+priv fn whole(s: str) -> Option<u64> { let .Some(n) = amount(s) else { return .None }; if n >= 0.0 && n < 1.0e9 { .Some(n.to_u64()) } else { .None } }
+
+priv fn put_person(mut p: page.Page, x: f64, y: f64, ink: svg.Rgba8) {
+    p.ops.push(stroke_of(shape_path(.Circle, x - 4.0, y, 8.0, 8.0), 1.1, ink, false))
+    p.ops.push(stroke_of([.Move { x: x, y: y + 8.0 }, .Line { x: x, y: y + 17.0 }, .Move { x: x - 8.0, y: y + 11.5 }, .Line { x: x + 8.0, y: y + 11.5 }, .Move { x: x - 6.5, y: y + 24.0 }, .Line { x: x, y: y + 17.0 }, .Line { x: x + 6.5, y: y + 24.0 }], 1.1, ink, false))
+}

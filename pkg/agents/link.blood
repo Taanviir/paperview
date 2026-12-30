@@ -1,0 +1,50 @@
+/// The lines between the process an agent starts and the Paperview that's open: first the key, then a
+/// question and an answer at a time, each JSON.
+namespace agents
+
+/// Where the open Paperview listens. Only the user's own programs can read the file it's in.
+@derive(std.Json, Eq)
+pub struct Link { pub pipe: str, pub key: str, pub pid: u64 }
+
+pub fn hello(key: str) -> str { "{\"key\":${js(key)}}" }
+
+/// A question for the open Paperview. `started`: it was closed until now, so nobody is reading in it.
+pub fn question(n: u64, tool: str, client: str, started: bool, args: str, side: Side) -> str fails { Wrong } {
+    let got: Option<std.json.Doc> = try std.json.Doc.parse(args)
+    let .Some(doc) = got else { fail Wrong { why: "The arguments can't be read." } }
+    let out = std.bytes.Bytes.new()
+    push_mapped(mut out, doc.root(), side, true)?
+    let mapped = out.to_str() ?? "{}"
+    "{\"id\":$n,\"tool\":${js(tool)},${if client == "" { "" } else { "\"client\":$client," }}\"started\":$started,\"args\":$mapped}"
+}
+
+/// An answer that arrived: which question it's for, and its value as JSON or what went wrong.
+pub fn reply_of(line: str) -> Option<(u64, Result<str, Wrong>)> {
+    let got: Option<std.json.Doc> = try std.json.Doc.parse(line)
+    let .Some(doc) = got else { return .None }
+    let m = doc.root()
+    let .Some(id_node) = m.get("id") else { return .None }
+    let .Some(id) = id_node.as_u64() else { return .None }
+    if m.get("error") is .Some(e) { return .Some((id, .Err(Wrong { why: e.as_str() ?? "Paperview could not do that." }))) }
+    .Some((id, .Ok(match m.get("value") { .Some(v) => v.encode(), .None => "{}" })))
+}
+
+/// A question that came to the open Paperview. The arguments and the client are JSON as they were
+/// written, or "" when there are none. Nothing in them has been checked.
+pub struct Question { pub id: u64, pub tool: str, pub client: str, pub started: bool, pub args: str }
+
+/// None for a line that isn't a question.
+pub fn question_of(line: str) -> Option<Question> {
+    let got: Option<std.json.Doc> = try std.json.Doc.parse(line)
+    let .Some(doc) = got else { return .None }
+    let m = doc.root()
+    let .Some(id_node) = m.get("id") else { return .None }
+    let .Some(id) = id_node.as_u64() else { return .None }
+    let started = if m.get("started") is .Some(s) { s.as_bool() ?? false } else { false }
+    .Some(Question { id: id, tool: text_at(.Some(m), "tool"), client: raw(m.get("client"), ""), started: started, args: raw(m.get("args"), "") })
+}
+
+/// The line that answers a question. `value` is JSON.
+pub fn answer(id: u64, value: str) -> str { "{\"id\":$id,\"value\":$value}" }
+
+pub fn refuse(id: u64, why: str) -> str { "{\"id\":$id,\"error\":${js(why)}}" }

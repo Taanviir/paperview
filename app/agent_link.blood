@@ -1,0 +1,102 @@
+/// Whether agents may use Paperview, where they're connected, and the way in for them. What they ask and what the
+/// user sees of it is elsewhere.
+namespace paperview
+
+/// `settings.json` only says whether agents are on, for the processes they start. The rest is in `connected.json`,
+/// which only `switch_agents` writes, so that the two never write over each other.
+@derive(std.Json, Eq)
+priv struct AgentsOn { on: bool = false }
+
+/// Where agents are connected, and the Paperview they were given then.
+@derive(std.Json, Eq)
+pub struct Connected { pub places: Vec<agents.Place> = [], pub exe: str = "", pub version: str = "", pub setup: str = "" }
+
+@derive(Eq)
+pub struct AgentSettings { pub on: bool = false, pub connected: Connected = Connected {} }
+
+/// What connecting needs to know, from where the window is.
+pub struct AgentSetup { pub exe: str, pub dir: str, pub usual: Vec<agents.Place>, pub distros: Vec<str> }
+
+pub fn agents_dir() -> str needs { std.sys.Env } { join(home(), "agents") }
+
+priv fn agents_on(dir: str) -> bool needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(join(dir, "settings.json"))
+    let got: Option<AgentsOn> = try std.json.decode<AgentsOn>(text ?? "")
+    match got { .Some(x) => x.on, .None => false }
+}
+
+priv fn connected_in(dir: str) -> Connected needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(join(dir, "connected.json"))
+    let got: Option<Connected> = try std.json.decode<Connected>(text ?? "")
+    match got { .Some(x) => x.clone(), .None => Connected {} }
+}
+
+priv fn write_in(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write_atomic(join(dir, name), std.bytes.of_str(text).view_of())?
+}
+
+pub fn agent_settings() -> AgentSettings needs { std.sys.Env, std.sys.Fs } { AgentSettings { on: agents_on(agents_dir()), connected: connected_in(agents_dir()) } }
+
+/// Notes what the user wants. `switch_agents` then does it.
+pub fn want_agents(on: bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { write_in(agents_dir(), "settings.json", std.json.encode(AgentsOn { on: on }))? }
+
+/// Agents were on in the older Paperview, at these places.
+pub fn take_agents(places: Vec<agents.Place>) needs { std.sys.Env, std.sys.Fs } {
+    let _: Option<()> = try want_agents(true)
+    let _: Option<()> = try write_in(agents_dir(), "connected.json", std.json.encode(Connected { places: places.clone() }))
+}
+
+pub fn agent_setup() -> AgentSetup needs { std.sys.Env, winshell.Host } {
+    let exe: Option<str> = try winshell.Host.program()
+    let shares: Option<Vec<str>> = try winshell.Host.wsl_distros()
+    let distros: Vec<str> = []
+    for s in shares ?? [] { if winshell.in_wsl(s) is .Some((name, _)) { distros.push(name) } }
+    AgentSetup { exe: exe ?? "", dir: agents_dir(), usual: agents.usual_places(), distros: distros }
+}
+
+/// Whether agents have to be connected again: Paperview is another version or was moved, as a portable copy can
+/// be, or connecting wasn't finished.
+pub fn must_connect(kept: AgentSettings, setup: AgentSetup) -> bool {
+    kept.on && (kept.connected.exe != setup.exe || kept.connected.version != VERSION || kept.connected.setup != agents.setup())
+}
+
+/// Connects the agents on this PC, or disconnects them, and says where they're connected now. That can take a while, so
+/// it's for the crew. Any that couldn't be disconnected are still listed. One switch waits for another, and does
+/// nothing once the user has changed their mind.
+pub fn switch_agents(setup: AgentSetup, on: bool) -> Vec<agents.Place> needs { std.sys.Fs, winshell.Programs } {
+    let _: Option<()> = try std.sys.Fs.make_dir_all(setup.dir)
+    let lock: Option<std.sys.Fs.Lock> = try std.sys.Fs.lock_path(join(setup.dir, "switch.lock"))
+    let was = connected_in(setup.dir).places
+    let now = was.clone()
+    if agents_on(setup.dir) == on && setup.exe != "" {
+        if on {
+            now = agents.connect(agents.App { exe: setup.exe.clone(), version: VERSION }, setup.usual, setup.distros, was)
+            let _: Option<()> = try write_in(setup.dir, "connected.json", std.json.encode(Connected { places: now.clone(), exe: setup.exe.clone(), version: VERSION, setup: agents.setup() }))
+        } else {
+            now = agents.disconnect(was)
+            let _: Option<()> = try write_in(setup.dir, "connected.json", std.json.encode(Connected { places: now.clone() }))
+        }
+    }
+    if move lock is .Some(l) { std.sys.Fs.Lock.release(move l) }
+    now
+}
+
+/// Lets agents in, by a name and a key that are new each time. False when that didn't work.
+pub fn start_agents() -> bool needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    let random: Option<Vec<u8>> = try winshell.Host.random(44)
+    let .Some(bytes) = random else { return false }
+    // The seed for the names of temporary files starts with this process's number.
+    let link = agents.Link { pipe: "\\\\.\\pipe\\paperview-${std.enc.hex_str(bytes.view_of()[0..12])}", key: std.enc.hex_str(bytes.view_of()[12..44]), pid: std.sys.Fs.temp_seed("").0.to_u64() }
+    let listens: Option<()> = try winshell.Host.agents_listen(link.pipe, link.key)
+    if listens.is_none() { return false }
+    let told: Option<()> = try write_in(agents_dir(), "link.json", std.json.encode(link))
+    if told.is_none() { stop_agents() }
+    told.is_some()
+}
+
+/// Also on closing.
+pub fn stop_agents() needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    winshell.Host.agents_stop()
+    let _: Option<()> = try std.sys.Fs.remove(join(agents_dir(), "link.json"))
+}

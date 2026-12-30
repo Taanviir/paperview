@@ -1,0 +1,119 @@
+/// Reading the XML parts of a zipped workbook.
+namespace sheet
+
+priv struct Reader { sc: xml.Scanner }
+
+priv fn reader(bytes: [u8]) -> Reader {
+    let sc = xml.Scanner.with_options(xml.Options { max_token_bytes: 67_108_864, reject_duplicate_attrs: false })
+    let from: u64 = if std.bytes.starts_with(bytes, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    sc.push(bytes[from..])
+    sc.finish()
+    Reader { sc }
+}
+
+priv fn opens(t: xml.Token) -> bool { t.kind is .StartTag | .EmptyTag }
+
+priv fn attr_text(r: Reader, t: xml.Token, name: str) -> Option<str> {
+    match t.attr(r.sc.buffer(), name) { .Some(a) => .Some(a.value(r.sc.buffer())), .None => .None }
+}
+
+priv fn attr_f64(r: Reader, t: xml.Token, name: str) -> Option<f64> {
+    let .Some(a) = t.attr(r.sc.buffer(), name) else { return .None }
+    let .Some(v) = (try std.num.parse_f64_bytes(a.raw_value(r.sc.buffer()))).ok() else { return .None }
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+priv fn attr_u64(r: Reader, t: xml.Token, name: str) -> Option<u64> {
+    match t.attr(r.sc.buffer(), name) { .Some(a) => digits_of(a.raw_value(r.sc.buffer())), .None => .None }
+}
+
+priv fn attr_is(r: Reader, t: xml.Token, name: str, want: str) -> bool {
+    let .Some(a) = t.attr(r.sc.buffer(), name) else { return false }
+    std.bytes.eq(a.raw_value(r.sc.buffer()), want)
+}
+
+/// An on/off attribute, or `absent` without it.
+priv fn attr_on(r: Reader, t: xml.Token, name: str, absent: bool) -> bool {
+    let .Some(a) = t.attr(r.sc.buffer(), name) else { return absent }
+    let v = a.raw_value(r.sc.buffer())
+    !(std.bytes.eq(v, "0") || std.bytes.eq(v, "false") || std.bytes.eq(v, "none") || std.bytes.eq(v, "off"))
+}
+
+/// A whole number of at most nine digits.
+priv fn digits_of(s: [u8]) -> Option<u64> {
+    if s.len() == 0 || s.len() > 9 { return .None }
+    let n: u64 = 0
+    for c in s {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// Row and column, from 0, of a reference such as `$AB$12`.
+priv fn cell_ref(s: [u8]) -> Option<(u32, u32)> {
+    let at: u64 = 0
+    let col: u32 = 0
+    let row: u32 = 0
+    if at < s.len() && s[at] == '$' { at += 1 }
+    while at < s.len() && at < 5 && s[at] >= 'A' && s[at] <= 'Z' {
+        col = col * 26 + (s[at] - 'A').to_u32() + 1
+        at += 1
+    }
+    if at < s.len() && s[at] == '$' { at += 1 }
+    if s.len() - at > 7 { return .None }
+    while at < s.len() {
+        if s[at] < '0' || s[at] > '9' { return .None }
+        row = row * 10 + (s[at] - '0').to_u32()
+        at += 1
+    }
+    if col == 0 || row == 0 { return .None }
+    .Some((row - 1, col - 1))
+}
+
+/// First and last cell of `A1:B2` or `A1`.
+priv fn range_ref(s: [u8]) -> Option<(u32, u32, u32, u32)> {
+    let colon: u64 = 0
+    while colon < s.len() && s[colon] != ':' { colon += 1 }
+    let .Some(a) = cell_ref(s[..colon]) else { return .None }
+    if colon >= s.len() { return .Some((a.0, a.1, a.0, a.1)) }
+    let .Some(z) = cell_ref(s[colon + 1..]) else { return .None }
+    if z.0 < a.0 || z.1 < a.1 { return .None }
+    .Some((a.0, a.1, z.0, z.1))
+}
+
+priv fn part(files: zip.Archive, name: str) -> Vec<u8> fails { Error } {
+    let .Some(i) = parts.find(files, name) else { fail .Malformed }
+    let raw = files.bytes_at(i, zip.Options { max_entry_bytes: 536_870_912, max_inflated_bytes: 2_147_483_648, max_inflate_bytes: 536_870_912 }) catch { e => fail zip_error(e) }
+    parts.utf8(move raw)
+}
+
+/// A part the workbook can do without.
+priv fn part_or_none(files: zip.Archive, name: str) -> Vec<u8> {
+    if name.len() == 0 { return [] }
+    (try part(files, name)).ok() ?? []
+}
+
+priv fn rels_of(files: zip.Archive, name: str) -> Vec<parts.Rel> { parts.rels(name, part_or_none(files, parts.rels_path(name))) }
+
+/// Excel writes characters XML cannot hold as `_x000D_`.
+priv fn unescaped(move s: str) -> str {
+    if !s.contains("_x") { return s }
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let at: u64 = 0
+    while at < b.len() {
+        if b[at] == '_' && at + 6 < b.len() && b[at + 1] == 'x' && b[at + 6] == '_' {
+            let stop = at + 2
+            let code = std.bytes.parse_u64(b[..at + 6], 16, mut stop) ?? 0x110000
+            if stop == at + 6 && code < 0xD800 {
+                if code == 9 || code == 10 || code >= 32 { let _ = out.push_scalar(code.to_u32()) }
+                at += 7
+                continue
+            }
+        }
+        out.push_byte(b[at])
+        at += 1
+    }
+    out.into_str_lossy()
+}

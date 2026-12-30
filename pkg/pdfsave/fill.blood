@@ -1,0 +1,441 @@
+/// Filling in a form: the values go into its fields, which stay fields, and each box gets a drawing of what it
+/// holds, so that every program shows it.
+namespace pdfsave
+
+/// What a field is to hold: `field` is its place in `Form.fields`, and `value` is as `Field.value`.
+pub struct Fill { pub field: u64, pub value: Vec<str> }
+
+/// A box being drawn. Lengths are in the file's own points, the box upright.
+priv struct Drawn {
+    note: u32
+    w: f64
+    h: f64
+    turn: i64
+    rect: (f64, f64)
+    paper: Paper
+    /// The chosen lines of a list, which are marked. Counted from the top, as the text is.
+    marks: Vec<Area> = []
+    pieces: Vec<(Piece, f64, f64)> = []
+    font: (Vec<u8>, Val)
+}
+
+/// An empty box: what's behind it, and its frame.
+@derive(Copy)
+struct Paper { fill: Option<svg.Rgba8> = .None, line: Option<svg.Rgba8> = .None, thick: f64 = 0.0 }
+
+priv const CHOSEN: svg.Rgba8 = svg.Rgba8 { r: 153, g: 193, b: 218, a: 255 }
+
+fn Paper.commands(p: Paper, w: f64, h: f64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if p.fill is .Some(c) {
+        out.push_str("q ")
+        put_color(mut out, c)
+        out.push_str("rg 0 0 ")
+        put_nums(mut out, [w, h])
+        out.push_str("re f Q\n")
+    }
+    if p.line is .Some(c) && p.thick > 0.0 {
+        out.push_str("q ")
+        put_color(mut out, c)
+        out.push_str("RG ")
+        put_nums(mut out, [p.thick])
+        out.push_str("w ")
+        put_nums(mut out, [p.thick / 2.0, p.thick / 2.0, std.f64.max(w - p.thick, 0.0), std.f64.max(h - p.thick, 0.0)])
+        out.push_str("re S Q\n")
+    }
+    out
+}
+
+/// The same, to show on a page.
+fn Paper.ops(p: Paper, w: f64, h: f64) -> Vec<page.Op> {
+    let out: Vec<page.Op> = []
+    draw_shape(.Shape { page: 0, shape: .Box(Area { x: 0.0, y: 0.0, w, h }), line: if p.thick > 0.0 { p.line } else { .None }, thick: p.thick, fill: p.fill }, mut out)
+    out
+}
+
+/// From one line to the next, in sizes of the letters.
+priv const LEAD: f64 = 1.35
+
+fn Source.fill(mut s: Source, fields: [Field], fills: [Fill], faces: paint.Faces) needs { std.tasks.Tasks } {
+    let drawn: Vec<Drawn> = []
+    let told: Vec<(str, Vec<str>)> = []
+    let blank = false
+    for x in fills {
+        if x.field >= fields.len() || fields[x.field].read_only { continue }
+        let fd = fields[x.field]
+        let value = fits_in(fd, x.value)
+        s.keep_value(fd, value)
+        told.push((fd.name.clone(), value.clone()))
+        for box in fd.boxes {
+            if fd.kind == .Tick || fd.kind == .Radio { s.tick(box, value.len() > 0 && value[0] == box.on, fd.kind == .Radio); continue }
+            let .Some(d) = s.draw_box(fd, box, value, faces) else { continue }
+            for p in d.pieces { if p.0 is .Set(_) && !all_shown(shown_text(fd, value), faces) { blank = true } }
+            drawn.push(move d)
+        }
+    }
+    s.write_drawn(drawn, faces)
+    // The last resort for letters no font here has: other programs draw the fields themselves.
+    if blank { let form = s.own_form(); s.set(form, "NeedAppearances", .Bool(true)) }
+    s.tell_xfa(told)
+}
+
+/// The value as the field can hold it.
+priv fn fits_in(fd: Field, value: Vec<str>) -> Vec<str> {
+    if fd.kind == .Text {
+        let text = std.text.join(value, "\n").replace("\r\n", "\n").replace("\r", "\n")
+        if !fd.multi_line { text = text.replace("\n", " ") }
+        if fd.most > 0 {
+            let (n, end) = (0u64, 0u64)
+            while n < fd.most && end < text.len() { end += std.text.decode_char(text, end).len; n += 1 }
+            text = text[..end].clone()
+        }
+        return if text.len() > 0 { [text] } else { [] }
+    }
+    let out = [v.clone() for v in value if v.len() > 0]
+    if !fd.several { out.truncate(1) }
+    if fd.kind == .List || (fd.kind == .Pick && !fd.open) {
+        let known = [c.value.clone() for c in fd.choices]
+        out.retain { v => known.contains(v) }
+    }
+    out
+}
+
+/// What people see of a value: a list keeps short names for some.
+priv fn shown_of_choice(fd: Field, v: str) -> str {
+    for c in fd.choices { if c.value == v { return c.shown.clone() } }
+    v.clone()
+}
+
+priv fn shown_text(fd: Field, value: Vec<str>) -> str {
+    if fd.kind == .List { return std.text.join([c.shown.clone() for c in fd.choices], "\n") }
+    if value.is_empty() { return "" }
+    if fd.secret { let n: u64 = 0; for _ in value[0].chars() { n += 1 }; return "*".repeat(n) }
+    if fd.kind == .Pick { return shown_of_choice(fd, value[0]) }
+    value[0].clone()
+}
+
+priv fn Source.keep_value(mut s: Source, fd: Field, value: Vec<str>) {
+    let v: Val = if fd.kind == .Tick || fd.kind == .Radio { of_name(if value.len() > 0 { value[0] } else { "Off" }) }
+        else if value.len() > 1 { .List([.Str(text_bytes(t)) for t in value]) }
+        else if value.len() == 1 { .Str(text_bytes(value[0])) }
+        else { .Null }
+    for n in fd.nums {
+        s.set(n, "V", v.clone())
+        s.set(n, "RV", .Null)
+        s.set(n, "I", .Null)
+        if fd.kind == .List || fd.kind == .Pick {
+            let at: Vec<Val> = []
+            for i in 0..fd.choices.len() { if value.contains(fd.choices[i].value) { at.push(.Int(i.to_i64())) } }
+            if at.len() > 0 && fd.kind == .List { s.set(n, "I", .List(move at)) }
+        }
+    }
+    // One of its boxes can hold a value too, which would win over that.
+    for b in fd.boxes { if !fd.nums.contains(b.note) && !(s.now(b.note).find("V") is .Null) { s.set(b.note, "V", .Null) } }
+}
+
+/// The two looks of a tick box are in the file, else they're made.
+priv fn Source.tick(mut s: Source, box: FieldBox, on: bool, round: bool) {
+    let note = s.now(box.note)
+    let looks = s.look(s.look(note.find("AP")).find("N"))
+    if !(looks is .Dict(_)) || looks.find(box.on) is .Null {
+        let now = s.now(box.note)
+        let (w, h, _) = s.box_size(now)
+        let back = s.paper(now).commands(w, h)
+        let yes = s.b.take()
+        let no = s.b.take()
+        let dict = form_dict(w, h, box.turn, (w, h))
+        let ticked = back.clone()
+        ticked.push_bytes(tick_art(w, h, round))
+        s.b.stream(no, dict, back)
+        s.b.stream(yes, dict, ticked)
+        s.set(box.note, "AP", .Dict([Pair { key: std.bytes.of_str("N"), val: .Dict([Pair { key: std.bytes.of_str(box.on), val: .Ref(yes) }, Pair { key: std.bytes.of_str("Off"), val: .Ref(no) }]) }]))
+    }
+    s.set(box.note, "AS", of_name(if on { box.on } else { "Off" }))
+}
+
+/// A tick, or a dot in a round button, as large as the box: its lines and their thickness.
+fn tick_lines(w: f64, h: f64, round: bool) -> (Vec<(f64, f64)>, f64) {
+    let side = std.f64.min(w, h)
+    let (x, y) = ((w - side) / 2.0, (h - side) / 2.0)
+    if round { return ([(w / 2.0, h / 2.0), (w / 2.0, h / 2.0)], side * 0.5) }
+    ([(x + side * p.0, y + side * p.1) for p in TICK], side * 0.11)
+}
+
+priv const TICK: [(f64, f64); 3] = [(0.24, 0.5), (0.43, 0.71), (0.77, 0.26)]
+
+fn tick_art(w: f64, h: f64, round: bool) -> Vec<u8> {
+    let out: Vec<u8> = std.bytes.of_str("q 1 J 1 j ")
+    let (points, thick) = tick_lines(w, h, round)
+    put_num(mut out, thick, 3)
+    out.push_str(" w\n")
+    for i in 0..points.len() {
+        put_nums(mut out, [points[i].0, h - points[i].1])
+        out.push_str(if i == 0 { "m " } else { "l " })
+    }
+    out.push_str("S Q\n")
+    out
+}
+
+priv fn Source.floats(mut s: Source, v: Val) -> Vec<f64> {
+    let .List(all) = s.look(v) else { return [] }
+    [match s.look(x) { .Int(n) => n.to_f64(), .Real(r) => r, _ => 0.0 } for x in all]
+}
+
+/// How wide and high a box is once it's turned upright, and as it is on the page.
+priv fn Source.box_size(mut s: Source, note: Val) -> (f64, f64, (f64, f64)) {
+    let r = s.floats(note.find("Rect"))
+    if r.len() < 4 { return (0.0, 0.0, (0.0, 0.0)) }
+    let (w, h) = ((r[2] - r[0]).abs(), (r[3] - r[1]).abs())
+    let mk = s.look(note.find("MK"))
+    let turned = (s.look(mk.find("R")).int() ?? 0) % 180 != 0
+    if turned { (h, w, (w, h)) } else { (w, h, (w, h)) }
+}
+
+priv fn Source.frame_width(mut s: Source, note: Val) -> f64 {
+    let mk = s.look(note.find("MK"))
+    let style = s.look(note.find("BS"))
+    let w = s.floats(.List([style.find("W")]))
+    if w.len() > 0 && !(style.find("W") is .Null) { return std.f64.clamp(w[0], 0.0, 100.0) }
+    let old = s.floats(note.find("Border"))
+    if old.len() >= 3 { return std.f64.clamp(old[2], 0.0, 100.0) }
+    if s.floats(mk.find("BC")).is_empty() { 0.0 } else { 1.0 }
+}
+
+priv fn Source.paper(mut s: Source, note: Val) -> Paper {
+    let mk = s.look(note.find("MK"))
+    Paper { fill: ink_of(s.floats(mk.find("BG"))), line: ink_of(s.floats(mk.find("BC"))), thick: s.frame_width(note) }
+}
+
+/// Where the font a field names is: the form's own, the one of its last drawing, or the page's.
+priv fn Source.field_font(mut s: Source, note: u32, page: u64, name: [u8]) -> (Val, Option<u32>) {
+    let form = form_of(mut s.f)
+    let looks = s.f.key(s.f.key(.Ref(note), b"AP"), b"N")
+    let places: [pdfpage.Obj; 3] = [s.f.key(form, b"DR"), s.f.key(looks, b"Resources"), s.f.pages[page].res]
+    for p in places {
+        let raw = s.f.a.find(s.f.key(p, b"Font"), name)
+        if raw is .Null { continue }
+        return (val_of(s.f, raw, 0), s.f.font(raw))
+    }
+    (.Null, .None)
+}
+
+priv fn Source.draw_box(mut s: Source, fd: Field, box: FieldBox, value: Vec<str>, faces: paint.Faces) -> Option<Drawn> needs { std.tasks.Tasks } {
+    let note = s.now(box.note)
+    let (w, h, rect) = s.box_size(note)
+    if !(w > 0.0 && h > 0.0 && w < 1.0e6 && h < 1.0e6) { return .None }
+    let look = drawn_with(mut s.f, .Ref(box.note))
+    let (font, id) = s.field_font(box.note, box.page, look.font)
+    let out = Drawn { note: box.note, w, h, turn: box.turn, rect, paper: s.paper(note), font: (look.font.clone(), move font) }
+    let text = shown_text(fd, value)
+    if text.trim().len() == 0 { return .Some(out) }
+    let pad = 2.0 + s.frame_width(note)
+    let room = (std.f64.max(w - 2.0 * pad, 1.0), std.f64.max(h - 2.0 * pad, 1.0))
+    let called = std.text.from_utf8_lossy(look.font).lower()
+    let style = Style { size: look.size, color: look.color, bold: called.contains("bold") || called.contains("hebo"), italic: called.contains("obl") || called.contains("ital"), align: fd.align, width: room.0 }
+    // A size of 0 is for the program to choose.
+    if fd.comb { s.draw_comb(mut out, fd, text, id, style, faces); return .Some(out) }
+    if fd.kind == .List { s.draw_list(mut out, fd, value, text, id, style, pad, faces); return .Some(out) }
+    if !fd.multi_line {
+        if style.size == 0.0 {
+            style.size = 1.0
+            style.width = 0.0
+            let one = set_piece(mut s.f, id, text, style, faces)
+            style.size = std.f64.clamp(std.f64.min((h - 2.0) / LEAD, room.0 / std.f64.max(one.w(), 0.01)), 4.0, 300.0)
+        }
+        // On one line, however long.
+        style.width = 0.0
+        let p = set_piece(mut s.f, id, text, style, faces)
+        let x = std.f64.max(pad + side_gap(fd.align, false, room.0 - p.w()), std.f64.min(pad, w - pad - p.w()))
+        if p.w() > room.0 { x = pad }
+        let y = (h - p.h()) / 2.0
+        out.pieces.push((move p, x, y))
+        return .Some(out)
+    }
+    let fixed = style.size > 0.0
+    if !fixed { style.size = 12.0 }
+    style.lead = style.size * LEAD
+    let p = set_piece(mut s.f, id, text, style, faces)
+    while !fixed && style.size > 4.0 && p.h() > h - 2.0 {
+        style.size -= 0.5
+        style.lead = style.size * LEAD
+        p = set_piece(mut s.f, id, text, style, faces)
+    }
+    out.pieces.push((move p, pad, std.f64.min(pad, 3.0)))
+    .Some(out)
+}
+
+priv fn first_strong(text: str) -> u32 {
+    for c in text.chars() { let w = way_of(c); if w == .Left || w == .Right { return c } }
+    0
+}
+
+/// A letter in the middle of each place.
+priv fn Source.draw_comb(mut s: Source, mut out: Drawn, fd: Field, text: str, id: Option<u32>, move style: Style, faces: paint.Faces) needs { std.tasks.Tasks } {
+    let cell = out.w / fd.most.to_f64()
+    style.width = 0.0
+    if style.size == 0.0 { style.size = std.f64.clamp(std.f64.min((out.h - 2.0) / LEAD, cell * 1.2), 4.0, 300.0) }
+    // Arabic and Hebrew fill the places from the right.
+    let right = r_to_l(text) && way_of(first_strong(text)) == .Right
+    let n: u64 = 0
+    for c in text.chars() {
+        let i = (if right { fd.most - 1 - std.num.min(n, fd.most - 1) } else { n }).to_f64()
+        let one = ""
+        one.push_scalar(c)
+        let p = set_piece(mut s.f, id, one, style, faces)
+        let (x, y) = (cell * (i + 0.5) - p.w() / 2.0, (out.h - p.h()) / 2.0)
+        out.pieces.push((move p, x, y))
+        n += 1
+    }
+}
+
+/// The choices from the first that's picked on, or from the top when that shows it too.
+priv fn Source.draw_list(mut s: Source, mut out: Drawn, fd: Field, value: Vec<str>, text: str, id: Option<u32>, move style: Style, pad: f64, faces: paint.Faces) needs { std.tasks.Tasks } {
+    if style.size == 0.0 { style.size = 12.0 }
+    let lead = style.size * LEAD
+    let fit = std.num.max(((out.h - 2.0 * pad) / lead).to_u64(), 1)
+    let first: u64 = 0
+    for i in 0..fd.choices.len() { if value.contains(fd.choices[i].value) { if i >= fit { first = i }; break } }
+    style.width = 0.0
+    // All of one kind, so that a list doesn't change fonts halfway.
+    let whole = set_piece(mut s.f, id, text, style, faces)
+    let own: Option<u32> = if whole is .Own { .. } { id } else { .None }
+    for i in first..std.num.min(first + fit + 1, fd.choices.len()) {
+        let y = pad + (i - first).to_f64() * lead
+        if value.contains(fd.choices[i].value) {
+            out.marks.push(Area { x: pad, y, w: out.w - 2.0 * pad, h: lead })
+        }
+        let p = set_piece(mut s.f, own, fd.choices[i].shown, style, faces)
+        let x = pad + side_gap(fd.align, false, out.w - 2.0 * pad - p.w())
+        out.pieces.push((move p, x, y + (lead - style.size * 1.2) / 2.0))
+    }
+}
+
+/// What turns the drawing of a box as the box is. Nothing for one that's upright.
+fn turned_by(turn: i64, rect: (f64, f64)) -> Vec<f64> {
+    match turn {
+        90 => [0.0, 1.0, -1.0, 0.0, rect.0, 0.0]
+        180 => [-1.0, 0.0, 0.0, -1.0, rect.0, rect.1]
+        270 => [0.0, -1.0, 1.0, 0.0, 0.0, rect.1]
+        _ => []
+    }
+}
+
+/// The entries of a drawing for a box. `rect` is how large that is on the page before it's turned.
+fn form_dict(w: f64, h: f64, turn: i64, rect: (f64, f64)) -> Vec<u8> {
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/BBox[0 0 ")
+    put_nums(mut dict, [w, h])
+    dict.push(']')
+    let m = turned_by(turn, rect)
+    if m.len() > 0 {
+        dict.push_str("/Matrix[")
+        put_nums(mut dict, m)
+        dict.push(']')
+    }
+    dict
+}
+
+priv fn Source.write_drawn(mut s: Source, all: Vec<Drawn>, faces: paint.Faces) {
+    if all.is_empty() { return }
+    let p = Press { b: std.mem.replace(mut s.b, Book.new()) }
+    let backs: Map<u32, Map<u32, u32>> = Map.new()
+    let forms: Vec<u32> = []
+    for d in all {
+        let sheet = page.Page { w: d.w, h: d.h }
+        for (piece, x, y) in d.pieces { if piece is .Set(l) { take_in(mut sheet, l.sheet, x, y) } }
+        forms.push(if sheet.ops.is_empty() { 0 } else { p.sheet_form(sheet, page.Doc {}, faces, mut backs, page.Matrix { d: -1.0, f: d.h }) })
+    }
+    p.write_fonts(faces)
+    s.b = std.mem.replace(mut p.b, Book.new())
+    for i in 0..all.len() {
+        let d = all[i]
+        let body = d.paper.commands(d.w, d.h)
+        body.push_str("/Tx BMC q 1 1 ")
+        put_nums(mut body, [std.f64.max(d.w - 2.0, 0.0), std.f64.max(d.h - 2.0, 0.0)])
+        body.push_str("re W n\n")
+        for m in d.marks {
+            put_color(mut body, CHOSEN)
+            body.push_str("rg ")
+            put_nums(mut body, [m.x, d.h - m.y - m.h, m.w, m.h])
+            body.push_str("re f\n")
+        }
+        let font = ""
+        for (piece, x, y) in d.pieces {
+            let .Own { text, font: id } = piece else { continue }
+            font = "PvF"
+            body.push_str("q ")
+            put_matrix(mut body, page.Matrix { d: -1.0, e: x, f: d.h - y })
+            body.push_str("cm ")
+            body.push_bytes(text.commands(mut s.f, id, font))
+            body.push_str("Q\n")
+        }
+        if forms[i] > 0 { body.push_str("/PvT Do\n") }
+        body.push_str("Q EMC")
+        let n = s.b.take()
+        let mark = s.b.out.len()
+        s.b.out.push_str("/Resources<<")
+        if font != "" { s.b.out.push_str("/Font<</PvF "); s.put_val(d.font.1, n, 0); s.b.out.push_str(">>") }
+        if forms[i] > 0 { s.b.out.push_str("/XObject<</PvT ${forms[i]} 0 R>>") }
+        s.b.out.push_str(">>")
+        let dict = form_dict(d.w, d.h, d.turn, d.rect)
+        dict.push_bytes(std.slice.to_vec(s.b.out.view_of()[mark..]))
+        s.b.out.truncate(mark)
+        s.b.stream(n, dict, body)
+        s.set(d.note, "AP", .Dict([Pair { key: std.bytes.of_str("N"), val: .Ref(n) }]))
+    }
+}
+
+// ---- showing it before it's saved ----
+
+/// A box with what it holds, in points on the page as shown.
+priv fn Drawn.sheet(d: Drawn, mut f: pdfpage.File, mut doc: page.Doc) -> page.Page {
+    let out = page.Page { w: d.w, h: d.h, ops: d.paper.ops(d.w, d.h) }
+    for m in d.marks { draw_shape(.WhiteOut { page: 0, area: m, color: CHOSEN }, mut out.ops) }
+    out.ops.push(.Save)
+    out.ops.push(.Clip { cmds: box_path(Area { x: 1.0, y: 1.0, w: std.f64.max(d.w - 2.0, 0.1), h: std.f64.max(d.h - 2.0, 0.1) }), rule: .NonZero })
+    for (piece, x, y) in d.pieces { take_in(mut out, piece.in_doc(mut f, mut doc), x, y) }
+    out.ops.push(.Restore)
+    out
+}
+
+/// What page `i` shows of some fields: the drawings to make, each with where it goes, and what to leave out of the
+/// page or show in another state.
+fn fields_shown(mut f: pdfpage.File, i: u64, fields: [Field], fills: [Fill], hide: Vec<u64>, faces: paint.Faces, mut doc: page.Doc, mut less: pdfpage.Less) -> Vec<(page.Page, page.Matrix)> needs { std.tasks.Tasks } {
+    let places: Map<u32, u64> = Map.new()
+    let list = f.key(f.pages[i].dict, b"Annots")
+    for k in 0..std.num.min(f.a.count(list), 20_000) { if f.a.item(list, k) is .Ref(n) { places.insert(n, k) } }
+    for k in hide { if k < fields.len() { for b in fields[k].boxes { if places.lookup(b.note) is .Some(at) { less.notes.push(at) } } } }
+    let out: Vec<(page.Page, page.Matrix)> = []
+    let s = Source { f: std.mem.replace(mut f, pdfpage.File.blank([])), b: Book.new(), page_nums: [], whole: false }
+    let base = s.f.pages[i].base()
+    for x in fills {
+        if x.field >= fields.len() || hide.contains(x.field) { continue }
+        let fd = fields[x.field]
+        let value = fits_in(fd, x.value)
+        for box in fd.boxes {
+            if box.page != i { continue }
+            let .Some(at) = places.lookup(box.note) else { continue }
+            let note = s.now(box.note)
+            let r = s.floats(note.find("Rect"))
+            if r.len() < 4 { continue }
+            let (w, h, rect) = s.box_size(note)
+            let corner = page.translate(std.f64.min(r[0], r[2]), std.f64.min(r[1], r[3]))
+            let to = page.concat(base, page.concat(corner, page.concat(matrix_from(turned_by(box.turn, rect)), page.Matrix { d: -1.0, f: h })))
+            if fd.kind == .Tick || fd.kind == .Radio {
+                let on = value.len() > 0 && value[0] == box.on
+                let looks = s.look(s.look(note.find("AP")).find("N"))
+                if looks is .Dict(_) && !(looks.find(box.on) is .Null) { less.states.push((at, if on { box.on.clone() } else { "Off" })); continue }
+                less.notes.push(at)
+                let sheet = page.Page { w, h, ops: s.paper(note).ops(w, h) }
+                let (points, thick) = tick_lines(w, h, fd.kind == .Radio)
+                if on { draw_shape(.Shape { page: 0, shape: .Pen([points]), line: .Some(svg.rgba_black()), thick }, mut sheet.ops) }
+                out.push((move sheet, to))
+                continue
+            }
+            let .Some(d) = s.draw_box(fd, box, value, faces) else { continue }
+            less.notes.push(at)
+            out.push((d.sheet(mut s.f, mut doc), to))
+        }
+    }
+    std.mem.swap(mut f, mut s.f)
+    out
+}

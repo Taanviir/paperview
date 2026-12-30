@@ -1,0 +1,131 @@
+/// A second file beside the open one, of any kind. It's a small `State` of its own, so it scrolls,
+/// zooms and has its text selected by itself. It's only for reading: swapping the two gives it the tools.
+namespace paperview
+
+/// What the second file takes of the window.
+pub fn aside_w(s: State) -> f32 {
+    if !s.pair || s.beside.is_empty() || presenting(s) || in_cinema(s) || (s.over is .Setup(_)) { return 0.0 }
+    snap(s, (s.win_w - side_room(s)) / 2.0)
+}
+
+/// What the open file has, with its tools and what's beside its pages.
+pub fn pane_w(s: State) -> f32 { s.win_w - side_room(s) - aside_w(s) }
+
+/// Stands for a second file that's to be read again although it hasn't changed.
+pub const AGAIN: str = "again"
+
+/// Keeps the second file the size of its part of the window.
+pub fn fit_aside(mut s: State) {
+    if !s.pair { return }
+    let w = aside_w(s)
+    if w <= 0.0 { return }
+    let .Some(o) = s.beside.try_pop() else { return }
+    let edge = 1.0 / s.scale
+    let moved = o.win_w != w - edge || o.win_h != s.win_h - bar_h(s) || o.scale != s.scale
+    o.win_w = w - edge
+    o.win_h = s.win_h - bar_h(s)
+    o.left = s.win_w - w + edge
+    o.top = bar_h(s)
+    o.scale = s.scale
+    // Text is set in the look's own colours.
+    if o.dark != s.dark && (o.what == .Text || o.letter.is_some()) { o.seen = AGAIN }
+    o.dark = s.dark
+    o.art = s.art
+    o.covered = is_covered(s)
+    if moved { settle(mut o); if o.table.is_some() { slide(mut o, 0.0, 0.0) } }
+    s.beside.push(move o)
+}
+
+pub fn shut_aside(mut s: State) {
+    if !s.pair { return }
+    if s.beside.try_pop() is .Some(o) {
+        for l in o.leaves { if !l.image.is_none() { s.loose.push(l.image) } }
+        if o.table is .Some(t) { if !t.image.is_none() { s.loose.push(t.image) } }
+        if o.web is .Some(w) { s.todo.push(.AsideGone { page: w.handle }) }
+        if o.playing is .Some(p) { s.todo.push(.AsideQuiet { player: p.handle }) }
+    }
+    s.pair = false
+    if s.keyboard == .Beside { s.keyboard = .Page }
+    settle(mut s)
+}
+
+/// What a click or key in the second file does. What needs the disk or the clipboard waits in its `todo`.
+pub fn on_aside(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .AsideShut => { shut_aside(mut s); return }
+        .AsideSwap => { if s.beside.len() > 0 { s.todo.push(.AsideSwap) }; return }
+        .Tip { .. } | .TipOn | .TipOff => {
+            on(mut s, move m, mut cmds)
+            return
+        }
+        // It doesn't fill the screen, so a double-click is two clicks.
+        .Cinema => { on_aside(mut s, .Player { ask: .PlayPause }, mut cmds); return }
+        _ => {}
+    }
+    let .Some(o) = s.beside.try_pop() else { return }
+    let clicked = match m { .Point { clicks, .. } => clicks > 0, .TablePoint { clicks, .. } => clicks > 0, _ => false }
+    if clicked { s.keyboard = .Beside } else if s.keyboard != .Beside { off_list(mut s) }
+    on(mut o, move m, mut cmds)
+    if o.toast != "" { s.toast = std.mem.take(mut o.toast) }
+    lift_link(mut s, mut o)
+    s.beside.push(move o)
+}
+
+/// What the second file asks about a link is asked over the whole window.
+fn lift_link(mut s: State, mut o: State) {
+    let .Link(url) = o.over else { return }
+    let to = url.clone()
+    o.over = .None
+    ask_link(mut s, to)
+}
+
+/// Whether what's pressed goes to the second file.
+pub fn aside_has_keys(s: State) -> bool { s.pair && s.keyboard == .Beside && front(s) == .Page && s.folder.is_none() && aside_w(s) > 0.0 }
+
+priv fn aside_keys(o: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Escape, ui.Mods {}, .AsideShut)
+    v.key(.Char { ch: 'c' }, ctrl, .Copy)
+    v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
+    v.key(.Char { ch: '0' }, ctrl, .Fit)
+    v.key(.Char { ch: '1' }, ctrl, .Actual)
+    zoom_keys(mut v)
+    if o.table is .Some(t) { cell_keys(t, mut v); if t.sel.is_some() { return } }
+    v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
+    v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+    v.key(.Home, ui.Mods {}, .Edge { end: false })
+    v.key(.End, ui.Mods {}, .Edge { end: true })
+    v.key(.Space, ui.Mods {}, .Space)
+    if o.table.is_some() { return }
+    v.key(.Down, ui.Mods {}, if o.pack.is_some() { Msg.PackStep { by: 1 } } else { .Scroll { dy: 60.0 } })
+    v.key(.Up, ui.Mods {}, if o.pack.is_some() { Msg.PackStep { by: -1 } } else { .Scroll { dy: -60.0 } })
+    v.key(.Right, ui.Mods {}, .Arrow { right: true })
+    v.key(.Left, ui.Mods {}, .Arrow { right: false })
+}
+
+pub fn aside_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let w = aside_w(s)
+    if w <= 0.0 { return }
+    v.row("aside", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 / s.scale }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
+        v.scope("own", { move m: Msg => Msg.Aside { act: std.Box.new(move m) } }) { mut v: ui.View<Msg> =>
+            if aside_has_keys(s) { aside_keys(s.beside[0], mut v) }
+            v.stack("over", ui.Box { h: .Fill }) { mut v =>
+                v.col("pane", ui.Box { h: .Fill }) { mut v =>
+                    tools_view(s.beside[0], mut v, l)
+                    content(s.beside[0], mut v, l)
+                }
+                if s.beside[0].playing.is_some() { dock_view(s.beside[0], mut v, l) }
+            }
+        }
+    }
+}
+
+/// The bar over the second file: its name, its page and zoom, and the ways out.
+pub fn aside_tools(o: State) -> Tools {
+    let t = Tools { start: [said("name", shorten(base_name(o.path), std.num.max((o.win_w / 24.0).to_u64(), 8)), wide_of_word(shorten(base_name(o.path), std.num.max((o.win_w / 24.0).to_u64(), 8))))] }
+    t.mid = in_middle(o)
+    t.end.push(.Tool { key: "swap", art: "swap", msg: .AsideSwap, on: false })
+    t.end.push(.Tool { key: "shut", art: "close", msg: .AsideShut, on: false })
+    t
+}

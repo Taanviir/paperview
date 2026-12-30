@@ -1,0 +1,312 @@
+namespace paperview
+
+priv fn editing(path: str) -> State needs { std.sys.Env, std.sys.Fs } {
+    let s = State { win_w: 1000.0, win_h: 800.0, sidebar: false, path: path.clone(), what: .Text }
+    start_edit(mut s)
+    s
+}
+
+priv fn put_in(mut s: State, text: str) { send(mut s, .EditType { text: text.clone() }) }
+
+test "saving changes the edited word and nothing else" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.write("/n.txt", std.bytes.of_str("one\r\ntwo\r\n"))?
+        let s = editing("/n.txt")
+        put_in(mut s, "X")
+        assert s.changed
+        assert save_edit(mut s, false)
+        assert !s.changed
+        assert std.sys.Fs.read("/n.txt")? == std.bytes.of_str("Xone\r\ntwo\r\n")
+        assert read_edits("/n.txt") is .None
+    }
+}
+
+test "edits left behind by a crash come back, and undo leads to the saved file" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "saved")?
+        let s = editing("/n.txt")
+        put_in(mut s, "un")
+        watch_edit(mut s)
+        assert std.sys.Fs.read_text("/n.txt")? == "saved"
+        let again = editing("/n.txt")
+        let .Some(d) = again.edit else { assert false; return }
+        assert d.e.text() == "unsaved" && again.changed && !d.conflict
+        send(mut again, .Edit { act: .Undo })
+        let .Some(e) = again.edit else { assert false; return }
+        assert e.e.text() == "saved"
+    }
+}
+
+test "another program's change isn't written over without asking" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "first")?
+        let s = editing("/n.txt")
+        put_in(mut s, "my ")
+        std.sys.write_text("/n.txt", "theirs")?
+        assert !save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "theirs"
+        let .Some(d) = s.edit else { assert false; return }
+        assert d.conflict && d.e.text() == "my first"
+        assert save_edit(mut s, true)
+        assert std.sys.Fs.read_text("/n.txt")? == "my first"
+    }
+}
+
+test "without edits of ours, another program's change is taken over" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "first")?
+        let s = editing("/n.txt")
+        std.sys.write_text("/n.txt", "second")?
+        watch_edit(mut s)
+        let .Some(d) = s.edit else { assert false; return }
+        assert d.e.text() == "second" && !d.e.is_changed() && !d.conflict
+    }
+}
+
+test "letters an old encoding lacks are asked about before the file becomes UTF-8" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.write("/n.txt", [0x63, 0x61, 0x66, 0xe9])?
+        let s = editing("/n.txt")
+        put_in(mut s, "شاي ")
+        assert !save_edit(mut s, false)
+        assert std.sys.Fs.read("/n.txt")? == [0x63, 0x61, 0x66, 0xe9]
+        assert save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")?.ends_with("شاي café")
+    }
+}
+
+test "dropping the edits throws their copy away" {
+    let s = State { path: "/n.txt", changed: true, over: .Leave(.Quit), edit: .Some(Edit { e: open_editor("a", Format {}) }) }
+    send(mut s, .Leave)
+    assert s.drop_copy == "/n.txt" && s.quitting
+}
+
+test "typing, keys and the mouse reach the editor, and not the app" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "hello\nworld")?
+        let s = editing("/n.txt")
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 800.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let id = content_id().child("two").child("text").child("edit")
+        let .Some(at) = w.rect_of(id) else { assert false; return }
+        // The end of the second line.
+        let x = at.x + 400.0
+        let y = at.y + ((6.0 + ROW * 1.5) * 4.0 / 3.0).to_f32()
+        w.input_with(mut s, .Down { x: x, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        w.input_with(mut s, .Up { x: x, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        // As the app does after a click.
+        drop_clicked(mut w)
+        w.input_with(mut s, .Commit { text: "!" }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Left, ui.KeyIn.Backspace, ui.KeyIn.Delete] {
+            w.input_with(mut s, .Key { key: key }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        }
+        let .Some(d) = s.edit else { assert false; return }
+        // All that was typed is gone again, so there's nothing to save.
+        assert d.e.text() == "hello\nworld" && !s.changed && d.e.undo.len() > 0
+    }
+}
+
+test "two versions are settled place by place" {
+    let d = Edit { e: open_editor("a\nmine\nc\nd\ne", Format {}) }
+    d.theirs = ["a", "theirs", "c", "e", "f"]
+    d.find_clashes()
+    assert d.clash.len() == 3
+    d.settle_clash(0, true)
+    assert d.e.lines[1] == "mine" && d.clash.len() == 2
+    d.settle_clash(0, false)
+    assert d.e.text() == "a\nmine\nc\ne" && d.clash.len() == 1
+    d.settle_clash(0, false)
+    assert d.e.text() == "a\nmine\nc\ne\nf" && d.clash.is_empty()
+    assert textpage.clashes(["x"], ["x"]).is_empty()
+    assert textpage.clashes(["x", "y"], ["y"]) == [textpage.Clash { from: 0, mine: 1, their_from: 0, theirs: 0 }]
+}
+
+test "each file keeps its unsaved edits while another is open, and all can be saved" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/a.txt", "one")?
+        let s = State { path: "/d/a.txt" }
+        start_edit(mut s)
+        send(mut s, .EditType { text: "X" })
+        assert s.changed
+        put_aside(mut s)
+        assert s.edit.is_none() && !s.changed && s.drafts.len() == 1
+        s.path = "/d/b.txt"
+        assert !take_up(mut s)
+        send(mut s, .Close)
+        assert leaving(s) == .Some(.Quit) && !s.quitting
+        // After a crash they'd be read from their copies.
+        assert read_drafts().len() == 1
+        s.path = "/d/a.txt"
+        assert take_up(mut s) && s.changed
+        put_aside(mut s)
+        assert save_drafts(mut s)
+        assert std.sys.Fs.read_text("/d/a.txt")? == "Xone" && read_drafts().is_empty()
+    }
+}
+
+test "without wrapping, the view follows the caret sideways" {
+    let d = Edit { e: open_editor("a very long line that goes on and on, well past the edge of a narrow window", Format {}), wide: 200.0 }
+    d.act(.Wrap, 300.0)
+    d.act(.Go { go: .LineEnd, select: false }, 300.0)
+    assert d.side > 0.0 && d.tops.len() == 2
+    d.act(.Go { go: .LineStart, select: false }, 300.0)
+    assert d.side == 0.0
+}
+
+layer SaveCut: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Env } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/a.txt", std.bytes.of_str("the old words\n"))?
+    }
+    fn run() fails { std.sys.IoError } {
+        let s = State { path: "/d/a.txt" }
+        start_edit(mut s)
+        if std.mem.take(mut s.edit) is .Some(d) { d.e.replace("new and longer words, ", false); s.edit = .Some(move d) }
+        s.changed = true
+        let _ = save_edit(mut s, false)
+    }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let now: Option<str> = try std.sys.Fs.read_text("/d/a.txt")
+        let text = now ?? ""
+        if text == "the old words\n" || text == "new and longer words, the old words\n" { return true }
+        if read_edits("/d/a.txt") is .Some(k) { return k.text == "new and longer words, the old words\n" }
+        false
+    }
+}
+
+test "saving is safe whenever the power goes" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), SaveCut } {
+        let s = std.sim.sim_fs_cut_sweep()?
+        assert s.passed()
+    }
+}
+
+test "saving through a link changes the file it leads to, and leaves the link" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/real.txt", "a longer text")?
+        std.sys.Fs.symlink("/d/real.txt", "/d/link.txt")?
+        write_in_place("/d/link.txt", std.bytes.of_str("short").view_of())?
+        assert std.sys.Fs.read_text("/d/real.txt")? == "short"
+        let left = std.sys.Fs.list("/d")?
+        assert left.len() == 2
+        for e in left { if e.name == "link.txt" { assert e.kind is .Symlink } }
+    }
+}
+
+test "edits go along with a file that's moved or renamed" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/a.txt", "old")?
+        let s = editing("/d/a.txt")
+        put_in(mut s, "my ")
+        put_aside(mut s)
+        std.sys.write_text("/d/b.txt", "old")?
+        std.sys.Fs.remove("/d/a.txt")?
+        s.path = "/d/c.txt"
+        follow_move(mut s, "/d/a.txt", "/d/b.txt")
+        assert s.drafts[0].path == "/d/b.txt" && s.todo == [Todo.EditsMoved { from: "/d/a.txt", to: "/d/b.txt" }]
+        move_edits(mut s, "/d/a.txt", "/d/b.txt")
+        assert read_edits("/d/a.txt") is .None && read_drafts().len() == 1
+        assert save_drafts(mut s) && std.sys.Fs.read_text("/d/b.txt")? == "my old"
+    }
+}
+
+test "a file that was deleted while it was edited is written again" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.write_text("/d/n.txt", "first")?
+        let s = editing("/d/n.txt")
+        put_in(mut s, "my ")
+        watch_edit(mut s)
+        std.sys.Fs.remove("/d/n.txt")?
+        let left = read_drafts()
+        assert left.len() == 1 && left[0].edit.e.text() == "my first" && left[0].edit.e.is_changed()
+        assert save_edit(mut s, false) && std.sys.Fs.read_text("/d/n.txt")? == "my first"
+    }
+}
+
+test "a second change by another program while the first is settled asks again" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "first")?
+        let s = editing("/n.txt")
+        put_in(mut s, "my ")
+        std.sys.write_text("/n.txt", "theirs")?
+        assert !save_edit(mut s, false)
+        std.sys.write_text("/n.txt", "theirs, and more")?
+        settle_edit(mut s, true, true)
+        assert !save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "theirs, and more"
+    }
+}
+
+test "going to the page while its code is edited asks about the edits" {
+    let s = State { path: "/a.html", changed: true }
+    s.edit = .Some(Edit { e: open_editor("x", Format {}), base: "" })
+    send(mut s, .Web { ask: .Code })
+    assert leaving(s) is .Some(_) && s.todo.is_empty()
+}
+
+test "closing waits for a copy that's being saved" {
+    let s = State { path: "/a.pdf" }
+    s.saving = .Some(Saving { to: "/b.pdf", of: "/a.pdf" })
+    send(mut s, .Close)
+    assert !s.quitting && s.quit_after
+}
+
+test "a file that's gone isn't called too big to edit" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        assert editing("/gone.txt").toast.contains("can't be read")
+        std.sys.write_text("/big.txt", "x".repeat(EDIT_LIMIT + 1))?
+        assert editing("/big.txt").toast.contains("2 MB")
+    }
+}
+
+test "what's said about a failed save tells a full disk and a half-written file apart" {
+    assert save_trouble(std.sys.io(.Other { code: 112 }, "/d/a.txt"), "a.txt").contains("the disk is full")
+    assert save_trouble(std.sys.io(.Other { code: 28 }, "/d/.0a1b2c3d.paperview"), "a.txt").contains("in .0a1b2c3d.paperview")
+    assert save_trouble(std.sys.io(.Denied, "/d/a.txt"), "a.txt").contains("read-only")
+}
+
+test "line endings that change on the disk are kept, each line's own" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "one\r\ntwo\r\n")?
+        let s = editing("/n.txt")
+        // Nothing unsaved: the new text is taken over with its endings.
+        std.sys.write_text("/n.txt", "one\r\ntwo\r\nfour\n")?
+        watch_edit(mut s)
+        put_in(mut s, "X")
+        assert save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "Xone\r\ntwo\r\nfour\n"
+        // Unsaved text kept over a file whose lines all end the same way by now.
+        put_in(mut s, "Y")
+        std.sys.write_text("/n.txt", "one\r\ntwo\r\n")?
+        watch_edit(mut s)
+        settle_edit(mut s, true, true)
+        assert save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "XYone\r\ntwo\r\nfour\r\n"
+        // And the other way.
+        put_in(mut s, "Z")
+        std.sys.write_text("/n.txt", "one\ntwo\r\n")?
+        watch_edit(mut s)
+        settle_edit(mut s, true, true)
+        assert save_edit(mut s, false)
+        assert std.sys.Fs.read_text("/n.txt")? == "XYZone\r\ntwo\r\nfour\r\n"
+    }
+}
+
+test "undoing what came back after a crash leaves the caret where it was" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "one\ntwo\nthree")?
+        keep_edits("/n.txt", "ZERO\none\ntwo\nthree", hash_of(std.bytes.of_str("one\ntwo\nthree").view_of()))?
+        let s = State { path: "/n.txt" }
+        start_edit(mut s)
+        let .Some(d) = s.edit else { assert false; return }
+        assert s.changed && d.e.caret == Pos {}
+        d.act(.Undo, 300.0)
+        assert d.e.text() == "one\ntwo\nthree" && d.e.caret == Pos {} && d.e.anchor == Pos {}
+    }
+}

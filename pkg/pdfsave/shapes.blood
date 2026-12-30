@@ -1,0 +1,268 @@
+/// Shapes drawn on a page, links, and new fields.
+namespace pdfsave
+
+/// Draws a cover or a shape, in points on the page as shown.
+fn draw_shape(item: Item, mut ops: Vec<page.Op>) {
+    match item {
+        .WhiteOut { area, color, .. } => { if sound_area(area) { ops.push(.Fill { cmds: box_path(area), rule: .NonZero, paint: .Solid(color) }) } }
+        .Shape { shape, line, thick, fill, .. } => {
+            let thick = if thick > 0.0 && thick < 10_000.0 { thick } else { 1.0 }
+            let inset = if line.is_some() { thick / 2.0 } else { 0.0 }
+            let round = svg.StrokeStyle { width: thick, cap: .Round, join: .Round, miter_limit: 10.0 }
+            let sharp = svg.StrokeStyle { width: thick, cap: .Butt, join: .Miter, miter_limit: 10.0 }
+            let (cmds, style, closed) = match shape {
+                .Pen(strokes) => (pen_path(strokes), round, false)
+                .Line { from, to } => (line_path(from, to), round, false)
+                .Arrow { from, to } => (arrow_path(from, to, thick), round, false)
+                .Box(a) => (box_path(inside_of(a, inset)), sharp, true)
+                .Ellipse(a) => (ellipse_path(inside_of(a, inset)), sharp, true)
+            }
+            if !sound_path(cmds) { return }
+            if closed && fill is .Some(c) { ops.push(.Fill { cmds: cmds.clone(), rule: .NonZero, paint: .Solid(c) }) }
+            if line is .Some(c) { ops.push(.Stroke { cmds, style, dash: [], dash_at: 0.0, paint: .Solid(c) }) }
+        }
+        _ => {}
+    }
+}
+
+fn sound_area(a: Area) -> bool { a.w > 0.0 && a.h > 0.0 && a.w < 1.0e6 && a.h < 1.0e6 && a.x.abs() < 1.0e6 && a.y.abs() < 1.0e6 }
+
+priv fn sound_path(cmds: [svg.PathCmd]) -> bool {
+    for c in cmds {
+        let fine = match c {
+            .Move { x, y } | .Line { x, y } => x.abs() < 1.0e6 && y.abs() < 1.0e6
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => (c1x + c1y + c2x + c2y).is_finite() && x.abs() < 1.0e6 && y.abs() < 1.0e6
+            _ => true
+        }
+        if !fine { return false }
+    }
+    cmds.len() > 0
+}
+
+/// An outline stays inside the area it's drawn for.
+priv fn inside_of(a: Area, by: f64) -> Area {
+    let d = std.f64.min(by, std.f64.min(a.w, a.h) / 2.0)
+    Area { x: a.x + d, y: a.y + d, w: a.w - 2.0 * d, h: a.h - 2.0 * d }
+}
+
+fn box_path(a: Area) -> Vec<svg.PathCmd> {
+    [.Move { x: a.x, y: a.y }, .Line { x: a.x + a.w, y: a.y }, .Line { x: a.x + a.w, y: a.y + a.h }, .Line { x: a.x, y: a.y + a.h }, .Close]
+}
+
+priv fn line_path(a: (f64, f64), b: (f64, f64)) -> Vec<svg.PathCmd> { [.Move { x: a.0, y: a.1 }, .Line { x: b.0, y: b.1 }] }
+
+priv fn ellipse_path(a: Area) -> Vec<svg.PathCmd> {
+    let (rx, ry) = (a.w / 2.0, a.h / 2.0)
+    let (x, y) = (a.x + rx, a.y + ry)
+    let (kx, ky) = (rx * 0.5523, ry * 0.5523)
+    [
+        .Move { x: x + rx, y }
+        .Cubic { c1x: x + rx, c1y: y + ky, c2x: x + kx, c2y: y + ry, x, y: y + ry }
+        .Cubic { c1x: x - kx, c1y: y + ry, c2x: x - rx, c2y: y + ky, x: x - rx, y }
+        .Cubic { c1x: x - rx, c1y: y - ky, c2x: x - kx, c2y: y - ry, x, y: y - ry }
+        .Cubic { c1x: x + kx, c1y: y - ry, c2x: x + rx, c2y: y - ky, x: x + rx, y }
+        .Close
+    ]
+}
+
+priv fn pen_path(strokes: Vec<Vec<(f64, f64)>>) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = []
+    for s in strokes {
+        for i in 0..s.len() { out.push(if i == 0 { .Move { x: s[i].0, y: s[i].1 } } else { .Line { x: s[i].0, y: s[i].1 } }) }
+        // A press without a drag is a dot.
+        if s.len() == 1 { out.push(.Line { x: s[0].0, y: s[0].1 }) }
+    }
+    out
+}
+
+priv fn arrow_path(a: (f64, f64), b: (f64, f64), thick: f64) -> Vec<svg.PathCmd> {
+    let out = line_path(a, b)
+    let far = std.f64.hypot(b.0 - a.0, b.1 - a.1)
+    if !(far > 0.0) { return out }
+    let long = std.f64.min(6.0 + thick * 3.0, far)
+    let (dx, dy) = ((b.0 - a.0) / far, (b.1 - a.1) / far)
+    let (c, s) = (std.f64.cos(0.5), std.f64.sin(0.5))
+    for side in [-s, s] {
+        let (x, y) = (b.0 - long * (dx * c - dy * side), b.1 - long * (dy * c + dx * side))
+        out.push(.Move { x, y })
+        out.push(.Line { x: b.0, y: b.1 })
+    }
+    out
+}
+
+// ---- links ----
+
+/// An area of page `i` as the file has it.
+priv fn Source.rect_of(mut s: Source, i: u64, a: Area) -> Option<[f64; 4]> {
+    if !sound_area(a) { return .None }
+    let .Some(back) = inverse(shown_of(s.f.pages[i])) else { return .None }
+    let b = svg.bbox_empty()
+    for c in corners_of(a) {
+        let (x, y) = page.apply(back, c.0, c.1)
+        svg.bbox_include(mut b, x, y)
+    }
+    .Some([b.min_x, b.min_y, b.max_x, b.max_y])
+}
+
+fn Source.add_link(mut s: Source, i: u64, area: Area, to: To) {
+    let .Some(r) = s.rect_of(i, area) else { return }
+    let page: u32 = match to { .Page(n) => if n < s.page_nums.len() { s.page_nums[n] } else { return }, _ => 0 }
+    let num = s.b.take()
+    s.b.start(num, 0)
+    s.b.out.push_str("<</Type/Annot/Subtype/Link/F 4/Border[0 0 0]/Rect[")
+    put_nums(mut s.b.out, r)
+    s.b.out.push(']')
+    match to {
+        .Page(_) => { let gen = s.gen(page); s.b.out.push_str("/Dest[$page $gen R/Fit]") }
+        .Web(url) => s.put_url(num, if url.contains(":") { url.clone() } else { "https://$url" })
+        .Mail(who) => s.put_url(num, if who.lower().starts_with("mailto:") { who.clone() } else { "mailto:$who" })
+    }
+    s.b.out.push_str(">>")
+    s.b.end()
+    s.keep_note(i, num)
+}
+
+priv fn Source.put_url(mut s: Source, num: u32, url: str) {
+    s.b.out.push_str("/A<</S/URI/URI")
+    s.b.string(num, 0, escaped(url))
+    s.b.out.push_str(">>")
+}
+
+/// An address holds plain characters only.
+fn escaped(url: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in std.bytes.of_str(url.trim()) {
+        if c <= ' ' || c >= 127 || c == '(' || c == ')' || c == '\\' || c == '"' || c == '<' || c == '>' {
+            out.push('%')
+            out.push(hex_digit(c >> 4))
+            out.push(hex_digit(c & 15))
+        } else { out.push(c) }
+    }
+    out
+}
+
+/// What was typed as a link's address: a web address, an email address or the number of a page, counted from 1.
+/// None when it's neither.
+pub fn link_to(text: str, pages: u64) -> Option<To> {
+    let t = text.trim()
+    if t.len() == 0 { return .None }
+    let n: Option<u64> = try std.num.parse_u64(t)
+    if n is .Some(k) { return if k >= 1 && k <= pages { .Some(.Page(k - 1)) } else { .None } }
+    if t.contains(" ") || t.contains("\n") { return .None }
+    let low = t.lower()
+    if low.starts_with("mailto:") || low.starts_with("tel:") { return .Some(.Web(t)) }
+    let web = low.starts_with("http://") || low.starts_with("https://")
+    if !web && t.contains("@") && !t.contains("/") && !t.contains(":") {
+        let at = t.find("@") ?? 0
+        let host: str = t[at + 1..]
+        return if at > 0 && host.contains(".") && !host.contains("@") && !host.starts_with(".") && !host.ends_with(".") { .Some(.Mail(t)) } else { .None }
+    }
+    let rest: str = if web { t[(t.find("://") ?? 0) + 3..].clone() } else { t.clone() }
+    let host: str = rest[..rest.find("/") ?? rest.len()]
+    let bare: str = host[..host.find(":") ?? host.len()]
+    if !web && host.contains(":") && !all_digits(host[(host.find(":") ?? 0) + 1..]) { return .None }
+    if (bare.contains(".") && !bare.starts_with(".") && !bare.ends_with(".")) || bare == "localhost" { return .Some(.Web(if web { t } else { "https://$t" })) }
+    .None
+}
+
+priv fn all_digits(s: str) -> bool {
+    for c in s.chars() { if c < '0' || c > '9' { return false } }
+    s.len() > 0
+}
+
+// ---- new fields ----
+
+fn Source.add_field(mut s: Source, i: u64, area: Area, kind: FieldKind, name: str, choices: Vec<str>, needed: bool, lines: bool) {
+    let .Some(r) = s.rect_of(i, area) else { return }
+    let turn = (s.f.pages[i].turn * 90).to_i64()
+    let rect = (r[2] - r[0], r[3] - r[1])
+    let (w, h) = if turn % 180 != 0 { (rect.1, rect.0) } else { rect }
+    let form = s.own_form()
+    s.form_fonts(form)
+    let (num, look) = (s.b.take(), s.b.take())
+    let multi = kind == .Text && lines
+    let size = if multi { 12.0 } else { std.f64.clamp(h * 0.6, 6.0, 12.0) }
+    let flags: i64 = if needed { 2 } else { 0 }
+    let all: Vec<Pair> = []
+    all.push(pair("Type", of_name("Annot")))
+    all.push(pair("Subtype", of_name("Widget")))
+    all.push(pair("F", .Int(4)))
+    all.push(pair("Rect", .List([.Real(x) for x in r])))
+    let own = s.free_name(name)
+    all.push(pair("T", .Str(text_bytes(own))))
+    if s.page_nums[i] > 0 { all.push(pair("P", .Ref(s.page_nums[i]))) }
+    all.push(pair("BS", .Dict([pair("W", .Int(1))])))
+    all.push(pair("MK", .Dict([pair("BG", .List([.Int(1), .Int(1), .Int(1)])), pair("BC", .List([.Real(0.55), .Real(0.6), .Real(0.66)])), pair("R", .Int(turn))])))
+    let paper = NEW_PAPER.commands(w, h)
+    let dict = form_dict(w, h, turn, rect)
+    if kind == .Tick {
+        let yes = s.b.take()
+        let ticked = paper.clone()
+        ticked.push_bytes(tick_art(w, h, false))
+        s.b.stream(yes, dict, ticked)
+        all.push(pair("FT", of_name("Btn")))
+        all.push(pair("DA", .Str(std.bytes.of_str("/ZaDb 0 Tf 0 g"))))
+        all.push(pair("V", of_name("Off")))
+        all.push(pair("AS", of_name("Off")))
+        all.push(pair("AP", .Dict([pair("N", .Dict([pair("Yes", .Ref(yes)), pair("Off", .Ref(look))]))])))
+    } else {
+        let list = kind == .Pick || kind == .List
+        all.push(pair("FT", of_name(if list { "Ch" } else { "Tx" })))
+        if list { all.push(pair("Opt", .List([.Str(text_bytes(o)) for o in choices]))) }
+        if kind == .Pick { flags += 0x2_0000 }
+        if multi { flags += 0x1000 }
+        let da = std.bytes.of_str("/Helv ")
+        put_num(mut da, size, 2)
+        da.push_str(" Tf 0 g")
+        all.push(pair("DA", .Str(move da)))
+        all.push(pair("AP", .Dict([pair("N", .Ref(look))])))
+        dict.push_str("/Resources<<>>")
+    }
+    if flags > 0 { all.push(pair("Ff", .Int(flags))) }
+    paper.push_str("/Tx BMC EMC")
+    s.b.stream(look, dict, paper)
+    s.vals.insert(num, .Dict(move all))
+    let list = s.now(form).find("Fields")
+    let fields = match s.look(list) { .List(have) => have.clone(), _ => [] }
+    fields.push(.Ref(num))
+    s.set(form, "Fields", .List(move fields))
+    s.keep_note(i, num)
+}
+
+/// What a new field looks like when it's empty.
+const NEW_PAPER: Paper = Paper { fill: .Some(svg.Rgba8 { r: 255, g: 255, b: 255, a: 255 }), line: .Some(svg.Rgba8 { r: 140, g: 153, b: 168, a: 255 }), thick: 1.0 }
+
+fn pair(key: str, move val: Val) -> Pair { Pair { key: std.bytes.of_str(key), val: move val } }
+
+/// Gives the form Helvetica and the font of ticks, by the names programs know them by, when it has none.
+priv fn Source.form_fonts(mut s: Source, form: u32) {
+    let res = s.look(s.now(form).find("DR"))
+    let fonts = s.look(res.find("Font"))
+    let changed = false
+    for (name, base, more) in [("Helv", "Helvetica", true), ("ZaDb", "ZapfDingbats", false)] {
+        if !(fonts.find(name) is .Null) { continue }
+        let n = s.b.take()
+        s.b.plain(n, std.bytes.of_str("<</Type/Font/Subtype/Type1/BaseFont/$base${if more { "/Encoding/WinAnsiEncoding" } else { "" }}>>"))
+        put_key(mut fonts, name, .Ref(n))
+        changed = true
+    }
+    if changed {
+        put_key(mut res, "Font", move fonts)
+        s.set(form, "DR", move res)
+        if s.now(form).find("DA") is .Null { s.set(form, "DA", .Str(b"/Helv 0 Tf 0 g")) }
+    }
+}
+
+/// A name no other field has. A point would make it part of a group.
+priv fn Source.free_name(mut s: Source, name: str) -> str {
+    let wanted = name.replace(".", " ").trim()
+    if wanted == "" { wanted = "Field" }
+    if s.names.is_none() { s.names = .Some([x.name.clone() for x in form(mut s.f).fields]) }
+    let taken = std.mem.take(mut s.names) ?? []
+    let own = wanted.clone()
+    let n: u64 = 2
+    while taken.any({ t => t == own || t.starts_with("$own.") }) { own = "$wanted ($n)"; n += 1 }
+    taken.push(own.clone())
+    s.names = .Some(move taken)
+    own
+}

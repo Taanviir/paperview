@@ -1,0 +1,157 @@
+/// Moving files and folders, and what Paperview remembers about them going along.
+namespace paperview
+
+/// Where a path is after `from` became `to`: itself, the moved thing, or something inside it.
+pub fn moved(path: str, from: str, to: str) -> str {
+    if path == from { return to.clone() }
+    if is_inside(path, from) { "$to${path[from.len()..path.len()]}" } else { path.clone() }
+}
+
+priv fn touches(path: str, paths: Vec<str>) -> bool {
+    for p in paths { if path == p || is_inside(path, p) { return true } }
+    false
+}
+
+/// Moves what it can and says what stayed. Nothing is ever replaced. Answers what's still where it was, but could go yet.
+pub fn move_files(mut s: State, paths: Vec<str>, dir: str, undo: bool) -> Vec<str> needs { winshell.Host } {
+    let going: Vec<str> = []
+    for p in paths { if dir_name(p) != dir && p != dir { going.push(p.clone()) } }
+    if going.is_empty() { return [] }
+    if s.changed && touches(s.path, going) { s.toast = "Save your changes to ${base_name(s.path)} first."; return going }
+    let done: Vec<(str, str)> = []
+    let left: Vec<str> = []
+    let wrong = ""
+    let stayed: u64 = 0
+    for p in going {
+        try {
+            let to = winshell.Host.move_to(p, dir)?
+            done.push((p.clone(), to))
+        } catch { e => { stayed += 1; if e != .Missing { left.push(p.clone()) }; if wrong == "" { wrong = e.text(base_name(p)) } } }
+    }
+    s.cut.clear()
+    s.side_picked.clear()
+    if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
+    for d in done { follow_move(mut s, d.0, d.1) }
+    let what = if done.len() == 1 { base_name(done[0].1) } else { "${done.len()} items" }
+    let into = if base_name(dir) == "" { dir.clone() } else { base_name(dir) }
+    let said = if done.is_empty() { "" } else if undo { "Moved $what back." } else { "Moved $what to $into. Ctrl+Z undoes it." }
+    if stayed > 1 { wrong = "$wrong ${stayed - 1} more stayed too." }
+    s.toast = "$said $wrong".trim().clone()
+    if done.len() > 0 {
+        if !undo { s.moves.push(move done) }
+        s.todo.push(.Reread)
+    }
+    left
+}
+
+/// Everything kept by path goes with the file.
+pub fn follow_move(mut s: State, from: str, to: str) {
+    if s.history { s.todo.push(.PastMoved { from: from.clone(), to: to.clone() }) }
+    let kept = s.edit.is_some() && moved(s.path, from, to) != s.path
+    for i in 0..s.drafts.len() { let at = moved(s.drafts[i].path, from, to); if at != s.drafts[i].path { kept = true; s.drafts[i].path = at } }
+    if kept { s.todo.push(.EditsMoved { from: from.clone(), to: to.clone() }) }
+    if std.mem.take(mut s.arrange) is .Some(p) { for i in 0..p.files.len() { p.files[i].path = moved(p.files[i].path, from, to) }; s.arrange = .Some(move p) }
+    s.path = moved(s.path, from, to)
+    if std.mem.take(mut s.saving) is .Some(c) { c.of = moved(c.of, from, to); s.saving = .Some(move c) }
+    s.side_on = moved(s.side_on, from, to)
+    s.alone_from = moved(s.alone_from, from, to)
+    if s.beside.try_pop() is .Some(o) { o.path = moved(o.path, from, to); s.beside.push(move o) }
+    if std.mem.take(mut s.compare) is .Some(c) { c.path = moved(c.path, from, to); s.compare = .Some(move c) }
+    let said = false
+    for i in 0..s.agents.all.len() { let at = moved(s.agents.all[i].path, from, to); if at != s.agents.all[i].path { s.agents.all[i].path = at; said = true } }
+    if said { renew(mut s) }
+    for i in 0..s.cut.len() { s.cut[i] = moved(s.cut[i], from, to) }
+    // A move can be undone from where its file is now, to the folder it was in, also when that has moved.
+    for i in 0..s.moves.len() { for k in 0..s.moves[i].len() { s.moves[i][k] = (join(moved(dir_name(s.moves[i][k].0), from, to), base_name(s.moves[i][k].0)), moved(s.moves[i][k].1, from, to)) } }
+    for i in 0..s.past.len() { s.past[i] = moved(s.past[i], from, to) }
+    for i in 0..s.ahead.len() { s.ahead[i] = moved(s.ahead[i], from, to) }
+    for i in 0..s.recent.len() { s.recent[i] = moved(s.recent[i], from, to) }
+    for i in 0..s.pins.len() { s.pins[i] = moved(s.pins[i], from, to) }
+    for i in 0..s.opened.len() { s.opened[i] = moved(s.opened[i], from, to) }
+    for i in 0..s.spots.len() { s.spots[i].path = moved(s.spots[i].path, from, to) }
+    for i in 0..s.tree.rules.paths.len() { s.tree.rules.paths[i] = moved(s.tree.rules.paths[i], from, to) }
+    for i in 0..s.tree.rows.len() { s.tree.rows[i].path = moved(s.tree.rows[i].path, from, to) }
+    s.tree.root = moved(s.tree.root, from, to)
+    for i in 0..s.folds.len() {
+        s.folds[i].dir = moved(s.folds[i].dir, from, to)
+        for k in 0..s.folds[i].open.len() { s.folds[i].open[k] = moved(s.folds[i].open[k], from, to) }
+    }
+    if std.mem.take(mut s.folder) is .Some(f) { f.dir = moved(f.dir, from, to); for i in 0..f.cards.len() { let at = moved(f.cards[i].path, from, to); if at != f.cards[i].path { f.cards[i].path = at; f.cards[i].name = base_name(f.cards[i].path) } }; s.folder = .Some(move f) }
+}
+
+pub fn undo_move(mut s: State) needs { winshell.Host } {
+    let .Some(last) = s.moves.try_pop() else { s.toast = "Nothing to undo."; return }
+    let still: Vec<(str, str)> = []
+    let wrong: Vec<str> = []
+    let back: u64 = 0
+    for m in last {
+        let from = m.1.clone()
+        s.toast = ""
+        let left = move_files(mut s, [from.clone()], dir_name(m.0), true)
+        if s.toast.starts_with("Moved ") { back += 1 } else if s.toast != "" { wrong.push(s.toast.clone()) }
+        if left.len() > 0 { still.push(m.clone()) }
+    }
+    if last.len() > 1 && back > 0 { s.toast = (if wrong.is_empty() { "Moved $back items back." } else { "Moved $back of ${last.len()} items back. ${wrong[0]}" }) }
+    else if wrong.len() > 0 { s.toast = wrong[0].clone() }
+    // What couldn't go back can be tried again.
+    if still.len() > 0 { s.moves.push(move still) }
+}
+
+/// Whether Windows has a Recycle Bin for it: not for files in WSL or on a network.
+priv fn has_bin(path: str) -> bool { !path.starts_with("\\\\") }
+
+pub fn ask_delete(mut s: State, paths: Vec<str>) {
+    if paths.is_empty() { return }
+    if s.changed && touches(s.path, paths) { s.toast = "Save your changes to ${base_name(s.path)} first."; return }
+    for d in s.drafts { if touches(d.path, paths) { s.toast = "Save your changes to ${base_name(d.path)} first."; return } }
+    for p in paths { if !has_bin(p) { s.over = .Delete(paths.clone()); return } }
+    delete_soon(mut s, paths, false)
+}
+
+/// The open file is let go of first, or Windows wouldn't delete it.
+pub fn delete_soon(mut s: State, paths: Vec<str>, for_good: bool) {
+    if s.path != "" && touches(s.path, paths) { s.todo.push(.CloseFile) }
+    s.todo.push(.Delete { paths: paths.clone(), for_good: for_good })
+}
+
+/// Deletes what it can and says what stayed.
+pub fn delete_files(mut s: State, paths: Vec<str>, for_good: bool) needs { winshell.Host } {
+    let done: Vec<str> = []
+    let no_bin: Vec<str> = []
+    let wrong = ""
+    let stayed: u64 = 0
+    if paths.len() > 0 { next_after(mut s, paths[paths.len() - 1]) }
+    for p in paths {
+        try {
+            if for_good { winshell.Host.erase(p)? } else { winshell.Host.recycle([p.clone()])? }
+            done.push(p.clone())
+        } catch { e => if e is .NoBin { no_bin.push(p.clone()) } else { stayed += 1; if wrong == "" { wrong = e.text(base_name(p)) } } }
+    }
+    s.side_picked.clear()
+    if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
+    // A drive without a Recycle Bin, or something too big for it.
+    if no_bin.len() > 0 { s.over = .Delete(no_bin) }
+    if done.len() > 0 {
+        forget(mut s, done)
+        let what = if done.len() == 1 { base_name(done[0]) } else { "${done.len()} items" }
+        s.toast = if for_good { "Deleted $what." } else { "Moved $what to the ${if s.linux { "Trash" } else { "Recycle Bin" }}." }
+        s.todo.push(.Reread)
+    } else { s.toast = "" }
+    if stayed > 1 { wrong = "$wrong ${stayed - 1} more stayed too." }
+    if wrong != "" { s.toast = "${s.toast} $wrong".trim().clone() }
+}
+
+/// Nothing leads to what's gone.
+priv fn forget(mut s: State, gone: Vec<str>) {
+    s.past.retain({ p => !touches(p, gone) })
+    s.ahead.retain({ p => !touches(p, gone) })
+    s.recent.retain({ p => !touches(p, gone) })
+    s.pins.retain({ p => !touches(p, gone) })
+    s.opened.retain({ p => !touches(p, gone) })
+    s.cut.retain({ p => !touches(p, gone) })
+    s.spots.retain({ p => !touches(p.path, gone) })
+    s.todo.retain({ t => match t { .Browse { dir, .. } => !touches(dir, gone), _ => true } })
+    // Without the folder that was open, the one it was in is.
+    for g in gone { if s.tree.root == g || is_inside(s.tree.root, g) { s.todo.push(.OpenPath { path: dir_name(g) }); return } }
+    if s.folder is .Some(f) { if touches(f.dir, gone) { s.todo.push(.Browse { dir: s.tree.root.clone() }) } }
+}

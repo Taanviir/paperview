@@ -1,0 +1,38 @@
+/// `Player.Memory`: finds the clips a test gives it and tells how long they are. Nothing plays.
+namespace media
+
+/// What `Player.Memory` finds at a path.
+@derive(Eq, Show)
+pub struct Clip { duration: f64 }
+
+/// Steers `Player.Memory` from a test.
+pub service MemoryPlayer {
+    /// Puts a clip at a path, for `Player.open` to find.
+    fn add(path: str, clip: Clip)
+}
+
+pub layer Player.Memory: Player, MemoryPlayer {
+    let clips: Shared<Mutex<Vec<(str, f64)>>> = std.sync.Shared.new_mutex<Vec<(str, f64)>>([])
+
+    fn add(path: str, clip: Clip) { clips.with_mutex { mut c => c.push((path.clone(), clip.duration)) } }
+
+    fn open(path: str) -> Handle fails { Error } {
+        clips.with_mutex { mut c =>
+            for i in 0..c.len() { if c[i].0 == path { return Handle { raw: i } } }
+            fail Error.Failed { message: "The file was not found." }
+        }
+    }
+
+    fn state(handle: Handle) -> State fails { Error } {
+        State { ready: true, duration: clips.with_mutex { mut c => c[handle.raw].1 } }
+    }
+
+    fn close(handle: Handle) fails { Error } {}
+    fn play(handle: Handle) fails { Error } {}
+    fn pause(handle: Handle) fails { Error } {}
+    fn seek(handle: Handle, seconds: f64) fails { Error } {}
+    fn set_rate(handle: Handle, rate: f64) fails { Error } {}
+    fn set_volume(handle: Handle, volume: f64) fails { Error } {}
+    fn set_muted(handle: Handle, muted: bool) fails { Error } {}
+    fn frame(handle: Handle, max_width: u32, max_height: u32, mut into: Vec<u8>) -> bool fails { Error } { false }
+}

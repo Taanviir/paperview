@@ -1,0 +1,240 @@
+namespace paperview
+
+priv fn edit_of(text: str) -> Edit {
+    let d = Edit { e: open_editor(text, Format {}) }
+    d.lay_out(80)
+    d
+}
+
+/// Where the middle of a letter is on screen, from a row and a cell.
+priv fn spot_on(d: Edit, row: u64, cell: f64) -> (f32, f32) { ((d.gutter() + cell * CELL).to_f32(), (row.to_f64() * ROW + 6.0 + ROW / 2.0 - d.scroll).to_f32()) }
+
+test "Ctrl+click adds a caret, and takes it away again" {
+    let d = edit_of("one\ntwo\nthree")
+    for row in [1u64, 2] { let (x, y) = spot_on(d, row, 0.0); d.act(.More { x, y }, 300.0) }
+    d.e.typed("-")
+    assert d.e.text() == "-one\n-two\n-three"
+    let (x, y) = spot_on(d, 1, 1.0)
+    d.act(.More { x, y }, 300.0)
+    d.e.typed("+")
+    assert d.e.text() == "-+one\n-two\n-+three"
+    // A plain click leaves one.
+    d.act(.Point { x, y, clicks: 1, select: false }, 300.0)
+    assert d.e.others.is_empty()
+}
+
+test "dragging with Alt selects a column" {
+    let d = edit_of("abcd\nefgh\nij\nklmn")
+    let (x, y) = spot_on(d, 0, 1.0)
+    d.act(.Block { x, y, start: true }, 300.0)
+    let (x2, y2) = spot_on(d, 3, 3.0)
+    d.act(.Block { x: x2, y: y2, start: false }, 300.0)
+    assert d.e.others.len() == 3
+    d.e.typed("*")
+    assert d.e.text() == "a*d\ne*h\ni*\nk*n"
+    d.act(.Undo, 300.0)
+    assert d.e.text() == "abcd\nefgh\nij\nklmn"
+}
+
+test "lines are deleted and copied whole" {
+    let d = edit_of("one\ntwo\nthree")
+    d.e.put(Pos { line: 1, at: 2 }, false)
+    d.act(.CopyLine { down: true }, 300.0)
+    assert d.e.text() == "one\ntwo\ntwo\nthree" && d.e.caret == Pos { line: 2, at: 2 }
+    d.act(.CopyLine { down: false }, 300.0)
+    assert d.e.text() == "one\ntwo\ntwo\ntwo\nthree" && d.e.caret == Pos { line: 2, at: 2 }
+    d.act(.DeleteLine, 300.0)
+    d.act(.DeleteLine, 300.0)
+    assert d.e.text() == "one\ntwo\nthree" && d.e.caret == Pos { line: 2, at: 2 }
+    for _ in 0..5u64 { d.act(.DeleteLine, 300.0) }
+    assert d.e.text() == ""
+    d.act(.Undo, 300.0)
+    assert d.e.text() == "one"
+}
+
+test "the bracket that goes with this one is found, or said to be missing" {
+    let e = open_editor("f(a[1], {\n  b)\n})", Format {})
+    e.put(Pos { line: 0, at: 2 }, false)
+    assert e.brackets() == .Some((Pos { line: 0, at: 1 }, .Some(Pos { line: 1, at: 3 })))
+    e.put(Pos { line: 0, at: 4 }, false)
+    assert e.brackets() == .Some((Pos { line: 0, at: 3 }, .Some(Pos { line: 0, at: 5 })))
+    e.put(Pos { line: 2, at: 2 }, false)
+    assert e.brackets() == .Some((Pos { line: 2, at: 1 }, .None))
+    e.put(Pos { line: 1, at: 0 }, false)
+    assert e.brackets() == .None
+    assert open_editor("(", Format {}).brackets() == .Some((Pos {}, .None))
+}
+
+test "a block folds from the margin, and opens for the caret" {
+    let d = edit_of("fn a() {\n    if b {\n        c\n    }\n\n    d\n}\nend")
+    assert d.can_fold(0) && d.can_fold(1) && !d.can_fold(2) && !d.can_fold(3) && !d.can_fold(4) && !d.can_fold(7)
+    let (_, y) = spot_on(d, 0, 0.0)
+    let margin = (d.gutter() - CELL).to_f32()
+    d.act(.Point { x: margin, y, clicks: 1, select: false }, 300.0)
+    assert d.folds == [(0, 5)] && d.tops[d.tops.len() - 1] == 3
+    // The row under it is the line after the fold.
+    assert d.place(1, 0.0) == Pos { line: 6, at: 0 }
+    d.e.put(Pos { line: 0, at: 0 }, false)
+    d.act(.Down { rows: 1, select: false }, 300.0)
+    assert d.e.caret == Pos { line: 6, at: 0 } && d.folds.len() == 1
+    // Lines put in above take it along.
+    d.e.put(Pos {}, false)
+    d.e.enter()
+    d.lay_out(d.cols)
+    assert d.folds == [(1, 6)]
+    d.e.put(Pos { line: 3, at: 0 }, false)
+    d.show_caret(300.0)
+    assert d.folds.is_empty() && d.tops == edit_of(d.e.text()).tops
+}
+
+test "a heading folds what's under it" {
+    let d = edit_of("# A\ntext\n## B\nmore\n# C\n")
+    d.headings = true
+    assert d.can_fold(0) && d.can_fold(2) && !d.can_fold(1) && !d.can_fold(4)
+    d.fold(0)
+    assert d.folds == [(0, 3)]
+    d.fold(0)
+    d.fold(2)
+    assert d.folds == [(2, 3)]
+}
+
+test "rows stay right through edits with something folded" {
+    let text = ""
+    for i in 0..60u64 { text.push("a$i {\n    b\n    c\n}\n") }
+    let d = edit_of(text)
+    let seed: u64 = 7
+    for _ in 0..300u64 {
+        seed = (seed * 48271) % 2147483647
+        let line = seed % d.e.lines.len()
+        if seed % 5 == 0 { d.fold(line); continue }
+        d.e.put(Pos { line, at: d.e.lines[line].len() }, false)
+        d.act(if seed % 3 == 0 { EditAct.Enter } else if seed % 3 == 1 { .DeleteLine } else { .Undo }, 200.0)
+        assert d.tops.len() == d.e.lines.len() + 1
+        let hidden: u64 = 0
+        for i in 0..d.e.lines.len() { let off = false; for f in d.folds { if i > f.0 && i <= f.1 { off = true } }; if off { hidden += 1; assert d.tops[i + 1] == d.tops[i] } }
+        assert d.tops[d.e.lines.len()] == d.e.lines.len() - hidden
+    }
+}
+
+test "Find can match case, whole words and regular expressions" {
+    let line = "Cat cat concat cat1 c.t"
+    assert seeker("cat", FindHow {}).all(line, 0, 99) == [(0, 3), (4, 7), (11, 14), (15, 18)]
+    assert seeker("cat", FindHow { exact: true }).all(line, 0, 99) == [(4, 7), (11, 14), (15, 18)]
+    assert seeker("cat", FindHow { word: true }).all(line, 0, 99) == [(0, 3), (4, 7)]
+    assert seeker("c.t", FindHow { pattern: true, exact: true }).all(line, 5, 99) == [(11, 14), (15, 18), (20, 23)]
+    assert seeker("c.t", FindHow { pattern: true, word: true }).all(line, 0, 99) == [(0, 3), (4, 7), (20, 23)]
+    assert seeker("x*", FindHow { pattern: true }).all("éxx", 0, 99) == [(2, 4)]
+    assert seeker("(", FindHow { pattern: true }).is_wrong() && !seeker("(", FindHow {}).is_wrong()
+    assert seeker("(", FindHow { pattern: true }).all("(", 0, 9).is_empty()
+}
+
+test "what's found by a regular expression can be put in what replaces it" {
+    let e = open_editor("a=1\nbb=22", Format {})
+    assert e.swap_all(seeker("(\\w+)=(\\d+)", FindHow { pattern: true }), "$$2: $$1 $$& $$$$") == 2
+    assert e.text() == "1: a a=1 $$\n22: bb bb=22 $$"
+    let f = open_editor("a.b a.b", Format {})
+    let k = seeker(".", FindHow {})
+    assert f.seek(k, true) && f.caret == Pos { line: 0, at: 2 }
+    f.swap_one(k, "$$1")
+    assert f.text() == "a$$1b a.b"
+    // Nor does one that would take others for ever.
+    let slow = ""
+    while slow.len() < 20000 { slow.push("a") }
+    assert seeker("(a+)+b", FindHow { pattern: true }).all(slow, 0, 9).is_empty()
+}
+
+test "the editor draws its guides, folds and marks, and the box says how to find" {
+    provide { layout.FontFiles.None } {
+        let d = edit_of("f(\n    x\n        x\n)")
+        let book = layout.Book.new(font.Library.new())
+        let plain = draw_editor(mut d, "a.js", 300.0, 90.0, false, mut book).ops.len()
+        d.guides = true
+        let guided = draw_editor(mut d, "a.js", 300.0, 90.0, false, mut book).ops.len()
+        assert guided == plain + 1
+        d.over = true
+        assert draw_editor(mut d, "a.js", 300.0, 90.0, false, mut book).ops.len() == guided + 2
+        d.fold(1)
+        assert draw_editor(mut d, "a.js", 300.0, 90.0, false, mut book).ops.len() != guided + 2
+    }
+    provide { layout.FontFiles.None } {
+        // The line after a fold keeps its colours.
+        let d = edit_of("f {\n  /*\n  x\n}\nlet */ let")
+        let book = layout.Book.new(font.Library.new())
+        d.fold(0)
+        let p = draw_editor(mut d, "a.js", 300.0, 90.0, false, mut book)
+        let inks: Vec<u32> = []
+        for op in p.ops { if op is .Glyphs { run } { if run.paint is .Solid { color } { inks.push(color.r.to_u32()) } } }
+        assert inks.contains(0x6a) && inks.contains(0xd7)
+    }
+    let s = State { path: "/a.js", edit: .Some(edit_of("Cat cat")), win_w: 1000.0, win_h: 700.0 }
+    s.find = .Some(Find {})
+    send(mut s, .FindText { text: "cat" })
+    send(mut s, .FindWay { part: .Exact })
+    send(mut s, .FindStep { forward: true })
+    let .Some(d) = s.edit else { assert false; return }
+    assert d.e.span() == (Pos { line: 0, at: 4 }, Pos { line: 0, at: 7 }) && edit_count(d, "cat", s.find_how) == "1 of 1"
+}
+
+test "Ctrl+Alt+G goes to a line by its number" {
+    let s = State { path: "/a.js", edit: .Some(edit_of("a\nb\nc")), win_w: 1000.0, win_h: 700.0 }
+    send(mut s, .GoLineAsk)
+    send(mut s, .AskText { text: "x" })
+    send(mut s, .AskDone)
+    assert s.over is .Ask(_)
+    send(mut s, .AskText { text: "2" })
+    send(mut s, .AskDone)
+    let .Some(d) = s.edit else { assert false; return }
+    assert d.e.caret == Pos { line: 1, at: 0 } && !(s.over is .Ask(_))
+}
+
+test "in the box for finding, Enter goes on or replaces, by where the caret is" {
+    let s = State { path: "/a.js", edit: .Some(edit_of("cat cat")), win_w: 1000.0, win_h: 700.0, replace_with: "dog" }
+    s.find = .Some(Find {})
+    send(mut s, .FindText { text: "cat" })
+    s.box_on = .Some(.Find)
+    send(mut s, .Enter)
+    s.box_on = .Some(.Replace)
+    send(mut s, .Enter)
+    let .Some(d) = s.edit else { assert false; return }
+    assert d.e.text() == "dog cat" && d.e.span() == (Pos { line: 0, at: 4 }, Pos { line: 0, at: 7 })
+}
+
+test "the keys of the original: carets above and below, a line below, lines in and out, brackets, and every same word" {
+    let d = edit_of("one two\n  one x\n(one)")
+    d.e.put(Pos { line: 0, at: 5 }, false)
+    d.act(.CaretBeside { down: true }, 300.0)
+    d.act(.CaretBeside { down: true }, 300.0)
+    assert d.e.others.len() == 2 && d.e.caret == Pos { line: 2, at: 5 }
+    d.act(.CaretBeside { down: true }, 300.0)
+    assert d.e.others.len() == 2
+    d.e.one_caret()
+    d.act(.ToBracket, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 0 }
+    d.act(.ToBracket, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 5 }
+    d.e.put(Pos { line: 0, at: 1 }, false)
+    d.act(.AllSame, 300.0)
+    assert d.e.others.len() == 2 && d.e.selected() == "one"
+    d.e.put(Pos { line: 1, at: 4 }, false)
+    d.act(.LineBelow, 300.0)
+    assert d.e.text() == "one two\n  one x\n  \n(one)" && d.e.caret == Pos { line: 2, at: 2 }
+    d.act(.Undo, 300.0)
+    assert d.e.caret == Pos { line: 1, at: 4 }
+    d.act(.Shift { out: false }, 300.0)
+    assert d.e.lines[1] == "    one x" && d.e.caret == Pos { line: 1, at: 6 }
+    d.act(.Shift { out: true }, 300.0)
+    assert d.e.lines[1] == "  one x"
+}
+
+test "folding by the keys takes what the caret is in, or everything" {
+    let d = edit_of("a {\n  b {\n    c\n  }\n}\nd {\n  e\n}")
+    d.e.put(Pos { line: 2, at: 1 }, false)
+    d.act(.Fold { shut: true, all: false }, 300.0)
+    assert d.folds == [(1, 2)] && d.e.caret.line == 1
+    d.act(.Fold { shut: false, all: false }, 300.0)
+    assert d.folds.is_empty()
+    d.act(.Fold { shut: true, all: true }, 300.0)
+    assert d.folds == [(0, 3), (5, 6)] && d.e.caret.line == 0
+    d.act(.Fold { shut: false, all: true }, 300.0)
+    assert d.folds.is_empty() && d.tops[d.tops.len() - 1] == 8
+}

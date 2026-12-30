@@ -1,0 +1,44 @@
+/// What each slide is called, for the outline.
+namespace slides
+
+/// The text of each slide's title placeholder, or its first text if it has none.
+pub fn Deck.titles(d: Deck) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in d.slides {
+        let own = Deck { files: zip.Archive.new() }
+        own.parts.push(parse_xml("", bytes_of(d, s.path)))
+        let title = ""
+        let first_text = ""
+        find_title(own, kid2(own, root(own, 0), "cSld", "spTree"), 0, mut title, mut first_text)
+        out.push(if title.len() > 0 { title } else { first_text })
+    }
+    out
+}
+
+priv fn find_title(d: Deck, tree: At, depth: u64, mut title: str, mut any: str) {
+    let k = first(d, tree)
+    while there(k) && title.len() == 0 {
+        if named(d, k, "grpSp") && depth < MAX_GROUPS { find_title(d, k, depth + 1, mut title, mut any) }
+        if named(d, k, "sp") {
+            let kind = attr(d, kid2(d, props_of(d, k), "nvPr", "ph"), "type")
+            if kind == "title" || kind == "ctrTitle" { title = line_in(d, kid(d, k, "txBody")) } else if any.len() == 0 && kind != "sldNum" && kind != "dt" && kind != "ftr" { any = line_in(d, kid(d, k, "txBody")) }
+        }
+        k = next(d, k)
+    }
+}
+
+/// All the text of a body on one line.
+priv fn line_in(d: Deck, body: At) -> str {
+    let text = ""
+    for p in kids(d, body, "p") {
+        let r = first(d, p)
+        while there(r) {
+            if named(d, r, "br") { text.push(" ") } else if named(d, r, "r") || named(d, r, "fld") { text.push(text_in(d, kid(d, r, "t"))) }
+            r = next(d, r)
+        }
+        text.push(" ")
+    }
+    let words: Vec<str> = []
+    for w in text.replace("\u{b}", " ").replace("_x000B_", " ").replace("\n", " ").replace("\t", " ").split(" ") { if w.len() > 0 { words.push(w.clone()) } }
+    std.text.join(words, " ")
+}

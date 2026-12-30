@@ -1,0 +1,317 @@
+/// The colours of LaTeX, Pug, Clojure and Erlang.
+namespace textpage
+
+// ---- LaTeX ----
+
+/// Commands whose braces hold a name.
+priv const TEX_NAMED: str = " documentclass usepackage RequirePackage begin end label ref eqref pageref autoref cref cite citep citet bibitem bibliography input include includegraphics "
+
+/// `math` is the sign that ends the formula it's in: `$`, `D` for two of them, `]` or `)`.
+priv fn tex_line(math: u8, s: str, mut out: Vec<syntax.Span>) -> u8 {
+    let n = s.len()
+    let math = math
+    let i: u64 = 0
+    if blank(s, 0, n) == n { return 0 }
+    while i < n {
+        let c = s.byte(i)
+        if c == '%' { mark(mut out, i, n, .Comment); return math }
+        if math != 0 {
+            let close: str = match math { '$' => "$$", 'D' => "$$$$", ']' => "\\]", _ => "\\)" }
+            if has_at(s, i, close) { mark(mut out, i, i + close.len(), .Keyword); i += close.len(); math = 0; continue }
+        } else if c == '$' {
+            math = if has_at(s, i, "$$$$") { 'D' } else { '$' }
+            let to = if math == 'D' { i + 2 } else { i + 1 }
+            mark(mut out, i, to, .Keyword)
+            i = to
+            continue
+        } else if has_at(s, i, "\\[") || has_at(s, i, "\\(") {
+            math = if s.byte(i + 1) == '[' { ']' } else { ')' }
+            mark(mut out, i, i + 2, .Keyword)
+            i += 2
+            continue
+        }
+        if c == '\\' {
+            let to = i + 1
+            while to < n && (letter(s.byte(to)) && s.byte(to) != '_' || s.byte(to) == '@') { to += 1 }
+            let named = math == 0 && TEX_NAMED.contains(" ${s[i + 1..to]} ")
+            if to == i + 1 { to = s.floor_char_boundary(std.num.min(i + 2, n)) }
+            mark(mut out, i, to, .Parameter)
+            i = to
+            if !named { continue }
+            i = blank(s, i, n)
+            if has_at(s, i, "[") { i = std.num.min(std.bytes.find_byte(s, i, n, ']') + 1, n) }
+            if has_at(s, i, "{") { let end = std.bytes.find_byte(s, i, n, '}'); mark(mut out, i + 1, end, .Constant); i = end }
+            continue
+        }
+        if digit(c) {
+            let to = std.num.max(number_end(s, i, n), i + 1)
+            mark(mut out, i, to, .Number)
+            i = to
+            continue
+        }
+        i = if letter(c) && math == 0 { word_end(s, i, n, "") } else { i + 1 }
+    }
+    math
+}
+
+// ---- Clojure ----
+
+@derive(Copy, Eq)
+pub struct LispState {
+    quoted: bool = false
+    /// How many brackets are open since `(comment`.
+    aside: u32 = 0
+}
+
+priv const LISP_WORDS: str = " . catch do finally if monitor-enter monitor-exit new quote recur set! throw try var def defn defn- defmacro defmulti defmethod defonce defprotocol defrecord defstruct deftype definterface declare fn let letfn loop for doseq dotimes while when when-not when-let when-some when-first if-not if-let if-some cond condp cond-> cond->> case and or not ns in-ns require use import refer extend extend-type extend-protocol reify proxy binding with-open with-meta with-out-str -> ->> as-> some-> some->> doto dosync delay future lazy-seq map mapv map-indexed mapcat filter filterv remove reduce reduce-kv apply partial comp juxt identity constantly complement iterate repeat repeatedly range take take-while drop drop-while first second rest next last butlast nth cons conj concat into seq vec vector list hash-map hash-set set sort sort-by group-by partition partition-all interleave interpose zipmap distinct reverse flatten frequencies keys vals key val get get-in assoc assoc-in dissoc update update-in merge merge-with select-keys contains? count empty empty? every? some not-empty not-any? = == not= < <= > >= + - * / inc dec mod rem quot max min str name keyword symbol subs format print println pr prn pr-str prn-str slurp spit read-string atom swap! reset! deref ref alter ref-set agent send send-off nil? some? true? false? zero? pos? neg? even? odd? number? string? keyword? symbol? map? vector? set? seq? fn? ifn? int long double float bigint rand rand-int doall dorun eval macroexpand gensym ex-info ex-data ex-message time type class instance? transduce sequence completing volatile! assert comment "
+
+priv const LISP_MAKES: str = " def defn defn- defmacro defmulti defmethod defonce defprotocol defrecord defstruct deftype definterface declare ns "
+
+priv fn lisp_line(mut t: LispState, s: str, mut out: Vec<syntax.Span>) {
+    let n = s.len()
+    let i: u64 = 0
+    // What came just before: a bracket, or the word before a name.
+    let called = false
+    let making = false
+    while i < n {
+        let c = s.byte(i)
+        if t.quoted {
+            let end = quote_end(s, i, n, '"', '\\')
+            let to = std.num.min(end ?? n, n)
+            mark(mut out, i, to, if t.aside > 0 { .Comment } else { .StringLit })
+            t.quoted = end is .None
+            i = to
+            continue
+        }
+        if t.aside > 0 {
+            let from = i
+            while i < n && !holds("()\";", s.byte(i)) { i = if s.byte(i) == '\\' { i + 2 } else { i + 1 } }
+            i = std.num.min(i, n)
+            mark(mut out, from, i, .Comment)
+            if i >= n { return }
+            if s.byte(i) == '"' { mark(mut out, i, i + 1, .Comment); t.quoted = true }
+            else if s.byte(i) == ';' { mark(mut out, i, n, .Comment); return }
+            else if s.byte(i) == '(' { t.aside += 1; mark(mut out, i, i + 1, .Comment) }
+            else { t.aside -= 1; if t.aside > 0 { mark(mut out, i, i + 1, .Comment) } }
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == ',' { i += 1; continue }
+        if c == ';' { mark(mut out, i, n, .Comment); return }
+        if c == '"' { mark(mut out, i, i + 1, .StringLit); t.quoted = true; i += 1; called = false; continue }
+        if c == '\\' {
+            let to = std.num.min(i + 1, n)
+            while to < n && (letter(s.byte(to)) || digit(s.byte(to))) { to += 1 }
+            if to == i + 1 { to = std.num.min(i + 2, n) }
+            mark(mut out, i, to, .StringLit)
+            i = to
+            called = false
+            continue
+        }
+        if holds("([{", c) { called = c == '('; i += 1; continue }
+        if holds(")]}", c) { called = false; making = false; i += 1; continue }
+        if holds("#'@^`~", c) { mark(mut out, i, i + 1, .Comment); i += 1; continue }
+        let to = i + 1
+        while to < n && !holds(" \t\",;()[]{}@^`~\\", s.byte(to)) { to += 1 }
+        let word = " ${s[i..to]} "
+        if called && word == " comment " { mark(mut out, i, to, .Comment); t.aside = 1; i = to; continue }
+        if digit(c) || holds("+-", c) && to > i + 1 && digit(s.byte(i + 1)) { mark(mut out, i, to, .Number) }
+        else if c == ':' || word == " nil " || word == " true " || word == " false " { mark(mut out, i, to, .Constant) }
+        else if making { mark(mut out, i, to, .Function); making = false }
+        else if LISP_WORDS.contains(word) { mark(mut out, i, to, .Keyword); making = called && LISP_MAKES.contains(word) }
+        called = false
+        i = to
+    }
+}
+
+// ---- Erlang ----
+
+priv const ERLANG_WORDS: str = " after begin catch case cond else end fun if let maybe of query receive try when "
+priv const ERLANG_SIGNS: str = " and andalso band bnot bor bsl bsr bxor div not or orelse rem xor "
+
+/// `inside` is the quote that's open.
+priv fn erlang_line(inside: u8, s: str, mut out: Vec<syntax.Span>) -> u8 {
+    let n = s.len()
+    let i: u64 = 0
+    let inside = inside
+    let first = blank(s, 0, n)
+    while i < n {
+        if inside != 0 {
+            let end = quote_end(s, i, n, inside, '\\')
+            let to = std.num.min(end ?? n, n)
+            mark(mut out, i, to, if inside == '"' { .StringLit } else { .Constant })
+            if end.is_some() { inside = 0 }
+            i = to
+            continue
+        }
+        let c = s.byte(i)
+        if c == '%' { mark(mut out, i, n, .Comment); return 0 }
+        if c == '"' || c == '\'' { mark(mut out, i, i + 1, if c == '"' { .StringLit } else { .Constant }); inside = c; i += 1; continue }
+        if c == '$' {
+            let to = s.floor_char_boundary(std.num.min(n, if has_at(s, i, "$$\\") { i + 3 } else { i + 2 }))
+            to = std.num.max(to, i + 1)
+            mark(mut out, i, to, .Number)
+            i = to
+            continue
+        }
+        if c == '?' {
+            let to = word_end(s, i + 1, n, "")
+            if to > i + 1 { mark(mut out, i, to, .Function) }
+            i = to
+            continue
+        }
+        if c == '#' { i = word_end(s, i + 1, n, ""); continue }
+        if c == '-' && i == first && i + 1 < n && letter(s.byte(i + 1)) {
+            let to = word_end(s, i + 1, n, "")
+            mark(mut out, i, to, if " type spec export_type opaque callback ".contains(" ${s[i + 1..to]} ") { .Function } else { .Property })
+            i = to
+            continue
+        }
+        if digit(c) {
+            let to = std.num.max(number_end(s, i, n), i + 1)
+            if has_at(s, to, "#") { to = word_end(s, to + 1, n, "") }
+            mark(mut out, i, to, .Number)
+            i = to
+            continue
+        }
+        if !letter(c) { i += 1; continue }
+        let to = word_end(s, i, n, "@")
+        let after = blank(s, to, n)
+        let word = " ${s[i..to]} "
+        let small = c >= 'a' && c <= 'z' || c >= 0x80
+        if small && has_at(s, after, "/") && digit_at(s, blank(s, after + 1, n)) { to = number_end(s, blank(s, after + 1, n), n); mark(mut out, i, to, .Comment) }
+        else if ERLANG_WORDS.contains(word) { mark(mut out, i, to, .Keyword) }
+        else if small && !ERLANG_SIGNS.contains(word) && !has_at(s, after, ":") {
+            if !has_at(s, after, "(") { mark(mut out, i, to, .Constant) }
+            else if i == 0 { mark(mut out, i, to, .Function) }
+            else if has_at(s, i, "is_") { mark(mut out, i, to, .Property) }
+        }
+        i = to
+    }
+    inside
+}
+
+priv fn digit_at(s: str, i: u64) -> bool { i < s.len() && digit(s.byte(i)) }
+
+// ---- Pug ----
+
+@derive(Copy, Eq)
+pub struct PugState {
+    /// Lines this far in belong to a comment, or are text. 0 is none.
+    deeper: u32 = 0
+    comment: bool = false
+    /// In the brackets after a tag, and how deep in brackets of its own a value is.
+    facts: bool = false
+    value: bool = false
+    deep: u16 = 0
+    js: Option<syntax.Lexer> = .None
+}
+
+priv const PUG_WORDS: str = " case when default extends extend append prepend block include mixin if unless else each for while yield "
+
+priv fn script_part(js: Option<syntax.Lexer>, s: str, from: u64, to: u64, mut out: Vec<syntax.Span>) -> syntax.Lexer {
+    let l = js ?? syntax.start("js")
+    let inner: Vec<syntax.Span> = []
+    syntax.lex_line(mut l, s[from..to], mut inner)
+    for x in inner { mark(mut out, from + x.start, from + x.end, x.tone) }
+    l
+}
+
+/// `(a='b', c)` from `i` on, and where it ends.
+priv fn pug_facts(mut p: PugState, s: str, from: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let n = s.len()
+    let i = from
+    while i < n {
+        if p.value {
+            let start = i
+            let quote: u8 = 0
+            // The last letter that isn't a space: after a sign, the value goes on.
+            let last: u8 = '='
+            while i < n {
+                let c = s.byte(i)
+                if quote != 0 { if c == '\\' { i += 1 } else if c == quote { quote = 0 } }
+                else if holds("\"'`", c) { quote = c }
+                else if holds("([{", c) { p.deep = std.num.min(p.deep, 60000) + 1 }
+                else if p.deep > 0 { if holds(")]}", c) { p.deep -= 1 } }
+                else if c == ')' || c == ',' { p.value = false; break }
+                else if c == ' ' && !holds("=+-*/%?:&|<>!", last) { i = blank(s, i, n); if i < n && letter(s.byte(i)) { p.value = false; break }; continue }
+                if c != ' ' { last = c }
+                i += 1
+            }
+            i = std.num.min(i, n)
+            p.js = .Some(script_part(p.js, s, start, i, mut out))
+            if p.deep == 0 && p.value && i >= n && !holds("=+-*/%?:&|<>!", last) { p.value = false }
+            continue
+        }
+        let c = s.byte(i)
+        if c == ')' { p.facts = false; return i + 1 }
+        if c == '=' { p.value = true; p.js = .None; i += 1; continue }
+        if holds(" \t,!", c) { i += 1; continue }
+        let to = i
+        while to < n && !holds(" \t,!=)", s.byte(to)) { to += 1 }
+        mark(mut out, i, to, .Property)
+        i = to
+    }
+    n
+}
+
+priv fn pug_line(mut p: PugState, s: str, mut out: Vec<syntax.Span>) {
+    let n = s.len()
+    let start = blank(s, 0, n)
+    if start == n { return }
+    let i = start
+    if p.facts { i = pug_facts(mut p, s, 0, mut out) }
+    else {
+        if p.deeper > 0 && start >= p.deeper.to_u64() { mark(mut out, start, n, if p.comment { .Comment } else { .StringLit }); return }
+        p.deeper = 0
+        // More than one tag can be on a line: `li: a text`.
+        loop {
+            let to = word_end(s, i, n, "-:")
+            while to > i && s.byte(to - 1) == ':' { to -= 1 }
+            let word = " ${s[i..to]} "
+            if has_at(s, i, "//") { mark(mut out, i, n, .Comment); p.deeper = start.to_u32() + 1; p.comment = true; return }
+            if has_at(s, i, "|") || has_at(s, i, "<") { mark(mut out, i, n, .StringLit); return }
+            if word == " doctype " { mark(mut out, i, n, .Comment); return }
+            if has_at(s, i, "- ") { let k = blank(s, i + 1, n); if has_at(s, k, "each ") || has_at(s, k, "for ") { i = k; continue }; let _ = script_part(.None, s, k, n, mut out); return }
+            if has_at(s, i, ":") { let end = word_end(s, i + 1, n, "-"); mark(mut out, i, end, .Constant); text_under(mut p, start); return }
+            if has_at(s, i, "+") { let end = word_end(s, i + 1, n, "-"); mark(mut out, i, end, .Function); i = end; break }
+            if PUG_WORDS.contains(word) {
+                mark(mut out, i, to, .Keyword)
+                if word == " include " || word.starts_with(" extend") { mark(mut out, blank(s, to, n), n, .StringLit); return }
+                if word == " block " || word == " append " || word == " prepend " || word == " yield " { return }
+                let from = to
+                if word == " each " || word == " for " { if seek(s, to, n, " in ") is .Some(k) { mark(mut out, k + 1, k + 3, .Keyword); from = k + 3 } }
+                let _ = script_part(.None, s, from, n, mut out)
+                return
+            }
+            if to > i { mark(mut out, i, to, .Parameter); i = to }
+            i = pug_tag(mut p, s, i, mut out)
+            if has_at(s, i, ":") && blank(s, i + 1, n) > i + 1 && blank(s, i + 1, n) < n { i = blank(s, i + 1, n); continue }
+            break
+        }
+    }
+    i = pug_tag(mut p, s, i, mut out)
+    if i >= n || p.facts { return }
+    if has_at(s, i, ".") && blank(s, i + 1, n) == n { text_under(mut p, start); return }
+    if has_at(s, i, "=") || has_at(s, i, "!=") { let _ = script_part(.None, s, i + (if s.byte(i) == '=' { 1 } else { 2 }), n, mut out); return }
+    if s.byte(i) == ' ' { mark(mut out, blank(s, i, n), n, .StringLit) }
+}
+
+priv fn text_under(mut p: PugState, start: u64) { p.deeper = start.to_u32() + 1; p.comment = false }
+
+/// `#id.class(facts)` after a tag, and where it ends.
+priv fn pug_tag(mut p: PugState, s: str, from: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let n = s.len()
+    let i = from
+    while i < n {
+        let c = s.byte(i)
+        if c == '(' { p.facts = true; p.value = false; p.deep = 0; i = pug_facts(mut p, s, i + 1, mut out); continue }
+        if has_at(s, i, "&attributes") { mark(mut out, i, i + 11, .Keyword); let _ = script_part(.None, s, i + 11, n, mut out); return n }
+        let to = i + 1
+        while to < n && styled(s.byte(to)) { to += 1 }
+        if c != '#' && c != '.' || to == i + 1 { break }
+        mark(mut out, i, to, .Property)
+        i = to
+    }
+    i
+}

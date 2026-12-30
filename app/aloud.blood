@@ -1,0 +1,442 @@
+/// Reading a document aloud, a sentence at a time.
+namespace paperview
+
+/// What the window shows of it.
+/// Without the voice on this computer the user's asked first, and then `part` of it has come, from 0 to 1.
+@derive(Copy, Eq, Show)
+pub enum Phase { Asking, Getting { part: f64 }, Reading, Paused }
+
+pub struct Aloud {
+    pub page: u64
+    /// Its words as one text, which spans they are, and the sentences that start on it.
+    pub text: str = ""
+    pub runs: Vec<Run> = []
+    pub pieces: Vec<voice.Range> = []
+    pub at: u64 = 0
+    pub phase: Phase = .Reading
+    pub speed: f64 = 1.0
+    pub voice: voice.Voice = .AfHeart
+    /// The word being said, in `text`.
+    pub word: Option<(u64, u64)> = .None
+    /// The sentence was changed by hand, so what's playing is out of date.
+    pub jump: bool = false
+    /// It still has to find where to start: from the word picked, or else from the top of what's in
+    /// view. `seen` counts the pages without a word so far.
+    pub fresh: bool = true
+    pub start: Option<Spot> = .None
+    pub seen: u64 = 0
+}
+
+/// What makes the sound.
+pub struct Reader {
+    /// The voice's files are here.
+    priv ready: bool = false
+    /// The sentence being made, and why the last couldn't be.
+    priv asked: Option<(u64, u64, f64, str)> = .None
+    priv trouble: str = ""
+    priv handle: Option<media.Handle> = .None
+    priv words: Vec<voice.Spoken> = []
+    /// The sentence after the one playing, made ahead so there's no gap.
+    priv next: Option<Ready> = .None
+    /// The files still to download, and how many bytes have been.
+    priv wanted: Vec<u64> = []
+    priv had: u64 = 0
+    priv fetching: bool = false
+    /// Two files take turns, since the one playing can't be replaced.
+    priv turn: bool = false
+}
+
+/// A sentence to be made into sound.
+pub struct Line { pub page: u64, pub at: u64, pub text: str, pub voice: voice.Voice, pub speed: f64, pub dir: str, pub last: bool = false }
+
+/// One that has been. `why` says what went wrong when there's no speech.
+pub struct Said { pub page: u64, pub at: u64, pub voice: str, pub speed: f64, pub speech: Option<voice.Speech> = .None, pub why: str = "" }
+
+/// Makes sentences until there are no more to come. It has a thread of its own, as each takes a good
+/// part of a second. The voice is let go of once it's been quiet a while.
+pub fn speak(lines: std.sync.Channel<Line>, done: std.sync.Channel<Done>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let speaker: Option<voice.Speaker> = .None
+    loop {
+        let got = lines.recv_timeout(60000000000)
+        if got is .Err(.Timeout) { speaker = .None; continue }
+        let .Ok(line) = got else { return }
+        // Only the newest is still wanted.
+        loop { let .Ok(newer) = lines.try_recv() else { break }; line = newer }
+        let said = Said { page: line.page, at: line.at, voice: line.voice.name(), speed: line.speed }
+        if speaker.is_none() { said.why = open_voice(line.dir, mut speaker) }
+        if std.mem.take(mut speaker) is .Some(k) {
+            let made: Option<voice.Speech> = try k.speak(line.text, line.voice, line.speed)
+            if made.is_none() { said.why = "This sentence can't be read aloud." }
+            // A paragraph ends in a short rest.
+            if line.last { if std.mem.take(mut made) is .Some(m) { m.samples.append_move(Vec.filled((voice.RATE.to_f64() * 0.3 / line.speed).to_u64(), 0.0f32)); made = .Some(move m) } }
+            said.speech = move made
+            speaker = .Some(move k)
+        }
+        let _ = done.try_send(.Said { said: move said })
+    }
+}
+
+/// Takes in a sentence that was asked for. One that isn't wanted any more is dropped.
+pub fn Reader.hear(mut r: Reader, x: Said) {
+    if r.asked != .Some((x.page, x.at, x.speed, x.voice.clone())) { return }
+    r.asked = .None
+    match x.speech {
+        .Some(k) => r.next = .Some(Ready { page: x.page, at: x.at, speed: x.speed, voice: x.voice.clone(), speech: k.clone() })
+        .None => r.trouble = x.why.clone()
+    }
+}
+
+priv struct Ready { page: u64, at: u64, speed: f64, voice: str, speech: voice.Speech }
+
+pub fn voice_size() -> u64 {
+    let n: u64 = 0
+    for f in voice.files() { n += f.bytes }
+    n
+}
+
+priv fn voice_dir() -> str needs { std.sys.Env } { join(home(), "voice") }
+
+/// Looks which files still have to come.
+priv fn Reader.look(mut r: Reader) needs { std.sys.Env, std.sys.Fs } {
+    let all = voice.files()
+    r.wanted = missing()
+    r.had = voice_size()
+    for i in r.wanted { r.had -= all[i].bytes }
+}
+
+/// The voice's files that aren't here whole.
+priv fn missing() -> Vec<u64> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<u64> = []
+    let all = voice.files()
+    for i in 0..all.len() {
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(join(voice_dir(), all[i].name))
+        let here = if st is .Some(x) { x.len == all[i].bytes } else { false }
+        if !here { out.push(i) }
+    }
+    out
+}
+
+/// The page's words, with a space where a line, a cell or a paragraph ends without one.
+pub fn page_text(p: page.Page) -> (str, Vec<u64>) {
+    let text = ""
+    let starts: Vec<u64> = []
+    for k in 0..p.spans.len() {
+        if k > 0 && (p.spans[k - 1].para != p.spans[k].para || new_line(p.spans[k - 1], p.spans[k])) && !text.ends_with(" ") { text.push(" ") }
+        starts.push(text.len())
+        text.push(p.spans[k].text)
+    }
+    (no_dots(text), starts)
+}
+
+/// A line that starts as an item of a list does.
+priv fn starts_item(s: str) -> bool {
+    let t = s.trim()
+    for sign in ["•", "▪", "◦", "‣", "– "] { if t.starts_with(sign) { return true } }
+    let i: u64 = 0
+    while i < t.len() && t.byte(i) >= '0' && t.byte(i) <= '9' { i += 1 }
+    if i > 0 { return i < t.len() && (t.byte(i) == '.' || t.byte(i) == ')') && (i + 1 == t.len() || t.byte(i + 1) == ' ') }
+    t.len() > 0 && (t.byte(0) == '-' || t.byte(0) == '*' || t.byte(0) == '#' || t.byte(0) == '>') && (t.len() == 1 || t.byte(1) == ' ')
+}
+
+/// The dots across a table of contents, as spaces, so they aren't read and nothing moves.
+fn no_dots(text: str) -> str {
+    let raw = std.bytes.of_str(text)
+    let out: Vec<u8> = raw.view_of().to_vec()
+    let i: u64 = 0
+    while i < out.len() {
+        if out[i] != '.' { i += 1; continue }
+        let j = i
+        let dots: u64 = 0
+        while j < out.len() && (out[j] == '.' || out[j] == ' ') { if out[j] == '.' { dots += 1 }; j += 1 }
+        if dots > 3 { for k in i..j { out[k] = ' ' } }
+        i = j
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The sentences that start on the page `a` is at. One from the page before was read with that.
+priv fn load_page(mut a: Aloud, s: State) {
+    let (text, runs) = text_to_read(s, a.page)
+    a.pieces = voice.sentences(text)
+    a.text = text
+    a.runs = runs
+    a.at = 0
+    a.word = .None
+    let page = a.page
+    let from: u64 = a.text.len()
+    let to: u64 = a.text.len()
+    for r in a.runs {
+        if r.page == page && r.at < from { from = r.at }
+        if r.page > page && r.at < to { to = r.at }
+    }
+    a.pieces.retain({ p => p.from >= from && p.from < to })
+}
+
+/// Takes `a` to the sentence that has the word at `at`, or else to the first in view.
+priv fn find_start(mut a: Aloud, s: State) {
+    if a.seen > 0 { return }
+    if a.start is .Some(p) { if p.page == a.page { a.at = piece_with(a, p) }; return }
+    let (first, _) = in_view(s, 0.0)
+    if a.page != first { return }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let top = (s.scroll - top_of(s, first)).to_f64() / unit
+    while a.at < a.pieces.len() {
+        let low = 0.0
+        for m in heard_marks(a, s.doc.pages[first], first, a.pieces[a.at].from, a.pieces[a.at].to) { low = std.f64.max(low, m.y + m.h) }
+        if low > top + 4.0 { break }
+        a.at += 1
+    }
+}
+
+priv fn piece_with(a: Aloud, p: Spot) -> u64 {
+    let at: u64 = 0
+    for r in a.runs { if r.page < p.page || r.page == p.page && r.span <= p.span { at = r.at + (if r.page == p.page && r.span == p.span { p.at } else { 0 }) } }
+    let out: u64 = 0
+    for i in 0..a.pieces.len() { if a.pieces[i].from <= at { out = i } }
+    out
+}
+
+/// Starts from the selected words, else from what's in view.
+pub fn start_aloud(mut s: State) {
+    if s.doc.pages.is_empty() || (s.what == .Picture) { return }
+    let (first, _) = in_view(s, 0.0)
+    let from: Option<Spot> = match s.selected { .Some(r) => .Some(r.from), .None => .None }
+    let a = Aloud { page: match from { .Some(p) => p.page, .None => first }, start: from, speed: s.aloud_speed, voice: voice_named(s.aloud_voice) }
+    load_page(mut a, s)
+    find_start(mut a, s)
+    s.selected = .None
+    s.aloud = .Some(move a)
+}
+
+/// Finds the first sentence to read, once the pages around it have their words. Answers why there's
+/// nothing to read, or nothing. A long scan takes several turns.
+priv fn Aloud.begin(mut a: Aloud, mut s: State, mut d: Desk) -> str needs { std.tasks.Tasks, std.sys.Fs } {
+    for _ in 0..30 {
+        words_around(mut s, mut d, a.page)
+        load_page(mut a, s)
+        find_start(mut a, s)
+        if a.at < a.pieces.len() {
+            if !sounds_english(a.text) { return "Read aloud only speaks English so far." }
+            a.fresh = false
+            return ""
+        }
+        a.seen += 1
+        if a.seen > s.doc.pages.len() { return if s.what == .Pages { "There is no text to read here. In a scan, the text is part of the picture." } else { "There is no text to read here." } }
+        a.page = (a.page + 1) % s.doc.pages.len()
+    }
+    ""
+}
+
+/// Headers are known by the pages around, and a sentence can go on over the page's end.
+priv fn words_around(mut s: State, mut d: Desk, page: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+    for i in (if page > 2 { page - 2 } else { 0 })..std.num.min(page + 3, s.doc.pages.len()) { d.words(mut s, i) }
+}
+
+pub fn stop_aloud(mut s: State) { s.aloud = .None; show_voice(mut s) }
+
+/// The question about the voice is up for as long as that's asked or fetched.
+pub fn show_voice(mut s: State) {
+    let asks = match s.aloud { .Some(a) => a.phase is .Asking | .Getting { .. }, .None => false }
+    if asks && s.over is .None { s.over = .Voice } else if !asks && s.over is .Voice { s.over = .None }
+}
+
+/// Goes on from the sentence at a place on a page.
+pub fn aloud_from(mut s: State, at: Spot) {
+    let .Some(a) = std.mem.take(mut s.aloud) else { return }
+    if a.fresh || a.phase == .Asking || a.phase is .Getting { .. } || at.page >= s.doc.pages.len() { s.aloud = .Some(move a); return }
+    if a.page != at.page { a.page = at.page; load_page(mut a, s) }
+    a.at = piece_with(a, at)
+    // The end of a sentence from the page before.
+    if at.page > 0 && a.runs.len() > 0 && a.runs[0].page < at.page && (a.pieces.is_empty() || !before(spot_of(a, a.pieces[0].from), at) && spot_of(a, a.pieces[0].from) != at) { a.at = 0; aloud_back(mut a, s) }
+    a.word = .None
+    a.jump = true
+    s.aloud = .Some(move a)
+}
+
+/// The sentence before, which can be on an earlier page.
+pub fn aloud_back(mut a: Aloud, s: State) {
+    if a.at > 0 { a.at -= 1; return }
+    let was = a.page
+    while a.page > 0 {
+        a.page -= 1
+        load_page(mut a, s)
+        if a.pieces.len() > 0 { a.at = a.pieces.len() - 1; return }
+    }
+    if was > 0 { a.page = was; load_page(mut a, s) }
+}
+
+priv fn spot_of(a: Aloud, at: u64, more: u64 = 0) -> Spot { let r = a.runs[run_at(a.runs, at, false)]; Spot { page: r.page, span: r.span, at: at - r.at + more } }
+
+priv fn voice_named(name: str) -> voice.Voice {
+    for v in [voice.Voice.AfHeart, voice.Voice.AmMichael, voice.Voice.BfEmma] { if v.name() == name { return v } }
+    .AfHeart
+}
+
+pub fn Reader.stop(mut r: Reader) needs { media.Player } {
+    if r.handle is .Some(h) { let _: Option<()> = try media.Player.close(h) }
+    r.handle = .None
+    r.next = .None
+    r.asked = .None
+    r.words.clear()
+}
+
+/// Whether a file of the voice is coming. Only one thing is downloaded at a time.
+pub fn Reader.is_fetching(r: Reader) -> bool { r.fetching }
+
+/// Does the next bit of work: a download, a sentence, or following the one playing.
+pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Channel<Line>) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, media.Player, winshell.Host } {
+    let .Some(a) = std.mem.take(mut s.aloud) else {
+        if r.handle.is_some() { r.stop() }
+        // One that was called off still comes to its end, and keeps the only place for a download until then.
+        if r.fetching { let how: Option<winshell.Fetch> = try winshell.Host.fetched(); if how != .Some(.Busy) { r.fetching = false; r.wanted.clear() } }
+        return
+    }
+    if a.fresh {
+        let why = a.begin(mut s, mut d)
+        if why == "" { s.aloud = .Some(move a) } else { s.toast = why }
+        return
+    }
+    if a.phase == .Asking { s.aloud = .Some(move a); return }
+    if r.trouble != "" { s.toast = std.mem.take(mut r.trouble); r.stop(); return }
+    if !r.ready {
+        let why = r.prepare(mut a, s.update is .Asking || s.update is .Getting { .. })
+        if why != "" { s.toast = why; return }
+        s.aloud = .Some(move a)
+        return
+    }
+    if a.jump {
+        r.stop()
+        a.jump = false
+    }
+    if r.handle is .Some(h) {
+        let got: Option<media.State> = try media.Player.state(h)
+        let .Some(now) = got else { r.stop(); s.toast = "The sound stopped."; return }
+        if now.failed is .Some(why) { r.stop(); s.toast = why.clone(); return }
+        if (a.phase == .Paused) == now.playing && !now.ended {
+            let _: Option<()> = if a.phase == .Paused { try media.Player.pause(h) } else { try media.Player.play(h) }
+        }
+        if a.at < a.pieces.len() { a.word = r.word_at(a, now.position) }
+        if !now.ended {
+            // The next sentence is made while this one plays.
+            if r.next.is_none() && a.at + 1 < a.pieces.len() && now.playing { r.ask(a, a.at + 1, lines) }
+            s.aloud = .Some(move a)
+            return
+        }
+        let _: Option<()> = try media.Player.close(h)
+        r.handle = .None
+        a.at += 1
+    }
+    if a.phase == .Paused { s.aloud = .Some(move a); return }
+    while a.at >= a.pieces.len() {
+        if a.page + 1 >= s.doc.pages.len() { r.stop(); return }
+        a.page += 1
+        words_around(mut s, mut d, a.page)
+        load_page(mut a, s)
+    }
+    let ready = std.mem.take(mut r.next)
+    if ready is .Some(n) { if n.page != a.page || n.at != a.at || n.speed != a.speed || n.voice != a.voice.name() { ready = .None } }
+    let .Some(n) = ready else {
+        r.ask(a, a.at, lines)
+        s.aloud = .Some(move a)
+        return
+    }
+    if n.speech.samples.len() == 0 {
+        a.at += 1
+        s.aloud = .Some(move a)
+        return
+    }
+    let path = join(voice_dir(), if r.turn { "now-a.wav" } else { "now-b.wav" })
+    r.turn = !r.turn
+    try {
+        std.sys.Fs.write(path, voice.wav(n.speech.samples.view_of()))?
+        let h = media.Player.open(path)?
+        r.handle = .Some(h)
+        media.Player.play(h)?
+    } catch { _ => { r.stop(); s.toast = "The sound couldn't be played."; return } }
+    r.words = n.speech.words.clone()
+    show(mut s, piece_range(a, a.at))
+    s.aloud = .Some(move a)
+}
+
+/// Has sentence `i` made, unless it's being made already.
+priv fn Reader.ask(mut r: Reader, a: Aloud, i: u64, lines: std.sync.Channel<Line>) needs { std.sys.Env } {
+    let want = (a.page, i, a.speed, a.voice.name())
+    if r.asked == .Some(want.clone()) { return }
+    let p = a.pieces[i]
+    let _ = lines.try_send(Line { page: a.page, at: i, text: a.text[p.from..p.to].clone(), voice: a.voice, speed: a.speed, dir: voice_dir(), last: ends_paragraph(a, i) })
+    r.asked = .Some(want)
+}
+
+priv fn ends_paragraph(a: Aloud, i: u64) -> bool { a.text[a.pieces[i].to..a.text.len()].trim_view() == "" || i + 1 < a.pieces.len() && a.text[a.pieces[i].to..a.pieces[i + 1].from].contains("\n") }
+
+pub fn piece_range(a: Aloud, i: u64) -> Range { Range { from: spot_of(a, a.pieces[i].from), to: spot_of(a, a.pieces[i].to - 1, 1) } }
+
+priv fn Reader.word_at(r: Reader, a: Aloud, seconds: f64) -> Option<(u64, u64)> {
+    let base = a.pieces[a.at].from
+    for w in r.words { if seconds >= w.start && seconds < w.end { return .Some((base + w.from, base + w.to)) } }
+    .None
+}
+
+/// Gets the voice ready: finds its files, downloads those missing once the user has agreed, and
+/// opens it. Answers what went wrong, or nothing.
+priv fn Reader.prepare(mut r: Reader, mut a: Aloud, updating: bool) -> str needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    let all = voice.files()
+    if !(a.phase is .Getting { .. }) {
+        r.look()
+        if r.wanted.len() > 0 { a.phase = .Asking; return "" }
+        r.ready = true
+        return ""
+    }
+    if r.wanted.is_empty() {
+        r.look()
+        if r.wanted.is_empty() { a.phase = .Reading; r.ready = true; return "" }
+    }
+    let f = all[r.wanted[r.wanted.len() - 1]]
+    let part = join(voice_dir(), "${f.name}.part")
+    if !r.fetching {
+        if updating { return "" }
+        let ready: Option<()> = try std.sys.Fs.make_dir_all(dir_name(part))
+        if ready is .None { return "The voice can't be saved in ${voice_dir()}." }
+        let asked = try winshell.Host.fetch(f.url, part)
+        if asked is .Err(e) { return e.text("the voice") }
+        r.fetching = true
+        return ""
+    }
+    let how: Option<winshell.Fetch> = try winshell.Host.fetched()
+    if how == .Some(.Busy) {
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(part)
+        let so_far = if st is .Some(x) { x.len } else { 0 }
+        a.phase = .Getting { part: (r.had + so_far).to_f64() / voice_size().to_f64() }
+        return ""
+    }
+    r.fetching = false
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(part)
+    let good = if bytes is .Some(b) { voice.check(f.name, b.view_of()) } else { false }
+    if how != .Some(.Done) || !good {
+        let _: Option<()> = try std.sys.Fs.remove(part)
+        r.wanted.clear()
+        return if how == .Some(.Done) { "The voice that arrived isn't the right one, so it was thrown away." } else { "The voice couldn't be downloaded." }
+    }
+    let kept: Option<()> = try std.sys.Fs.rename(part, join(voice_dir(), f.name))
+    if kept is .None { return "The voice can't be saved in ${voice_dir()}." }
+    r.had += f.bytes
+    let _ = r.wanted.try_pop()
+    a.phase = .Getting { part: r.had.to_f64() / voice_size().to_f64() }
+    if r.wanted.is_empty() { a.phase = .Reading }
+    ""
+}
+
+/// Opens the voice in `dir`. Answers what's wrong with it, or nothing.
+priv fn open_voice(dir: str, mut speaker: Option<voice.Speaker>) -> str needs { std.sys.Fs } {
+    let files: Vec<voice.Loaded> = []
+    for f in voice.files() {
+        let bytes: Option<Vec<u8>> = try std.sys.Fs.read(join(dir, f.name))
+        let .Some(b) = bytes else { return "The voice's files can't be read." }
+        files.push(voice.Loaded { name: f.name.clone(), data: b.clone() })
+    }
+    speaker = try voice.Speaker.open(move files)
+    if speaker.is_some() { "" } else { "The voice's files are damaged." }
+}
+
+pub fn voice_label(v: voice.Voice) -> str { match v { .AfHeart => "Heart", .AmMichael => "Michael", .BfEmma => "Emma, British" } }
+pub const VOICES: [voice.Voice; 3] = [.AfHeart, .AmMichael, .BfEmma]

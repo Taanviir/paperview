@@ -1,0 +1,219 @@
+namespace paperview
+
+priv fn block(w: u32, h: u32) -> page.Picture {
+    let px: Vec<u8> = []
+    for _ in 0..(w * h).to_u64() { px.push(200u8); px.push(0u8); px.push(0u8); px.push(255u8) }
+    page.Picture { w: w, h: h, rgba: px }
+}
+
+priv fn send(mut s: State, move m: Msg) {
+    let sink = ui.Cmds<Msg>.new()
+    on(mut s, move m, mut sink)
+}
+
+/// `TINY` from the desk tests, open in a window that shows its first page at 100%.
+priv fn open_tiny(mut s: State, mut d: Desk) needs { std.sys.Fs } fails { pdfpage.Error, std.sys.IoError } {
+    std.sys.Fs.write("/tiny.pdf", std.bytes.of_str(TINY))?
+    d.open_pdf(mut s, std.bytes.of_str(TINY), "")?
+    s.path = "/tiny.pdf"
+}
+
+test "a signature is saved where it was dragged, and the original stays as it was" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, winshell.Host.Memory, winshell.Pictures.Memory } {
+        let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false }
+        let d = Desk {}
+        open_tiny(mut s, mut d)?
+        d.ready(mut s, 0)
+        s.kept = [KeptInk { file: "", picture: block(40, 20) }]
+        send(mut s, .Sign)
+        send(mut s, .KeptUse { index: 0 })
+        assert s.stamps.len() == 1 && s.changed
+        // The middle of this window is on the second page.
+        assert s.stamps[0].page == 1
+        s.stamps[0].page = 0
+        s.stamps[0].x = 200.0
+        s.stamps[0].y = 20.0
+        s.stamps[0].w = 40.0
+        s.stamps[0].h = 20.0
+        let out = d.copy_of(mut s, 0)?
+        assert std.sys.Fs.read("/tiny.pdf")? == std.bytes.of_str(TINY)
+        let t = State {}
+        let e = Desk {}
+        e.open_pdf(mut t, move out, "")?
+        e.ready(mut t, 0)
+        let b = paint.render(t.doc.pages[0], t.doc, mut e.faces, 1.0, 0, .None)?
+        assert b.rgba[(30 * 300 + 220) * 4] > 180 && b.rgba[(30 * 300 + 220) * 4 + 1] < 40
+        assert b.rgba[(60 * 300 + 220) * 4 + 1] == 255
+        // What was on the page is still there.
+        assert b.rgba[(120 * 300 + 30) * 4] == 0
+    }
+}
+
+test "a stamp is dragged and resized with the mouse, and stays on the page" {
+    let s = State { win_w: 1000.0, win_h: 843.0, sidebar: false, fit: false, signable: true }
+    s.doc = sample()
+    s.leaves.push(Leaf { w: 400.0, h: 133.33 })
+    s.stamps.push(Stamp { kind: .Signature, page: 0, x: 100.0, y: 40.0, w: 60.0, h: 30.0 })
+    let w = ui.Scene.open<Msg>(1024, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(p) = w.rect_of(pages_id().index(0).child("s").child("p")) else { assert false; return }
+    let unit: f32 = 4.0 / 3.0
+    w.input_with(mut s, .Down { x: p.x + 110.0 * unit, y: p.y + 50.0 * unit }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.picked == .Some(0) && s.held.is_some() && s.selected.is_none()
+    drag_stamp(mut s.stamps[0], Held { index: 0, dx: 10.0, dy: 10.0 }, 500.0, -50.0, 300.0, 100.0)
+    assert s.stamps[0].x == 240.0 && s.stamps[0].y == 0.0
+    drag_stamp(mut s.stamps[0], Held { index: 0, dx: 0.0, dy: 0.0, grip: .Corner }, 260.0, 0.0, 300.0, 100.0)
+    assert s.stamps[0].w == 20.0 && s.stamps[0].h == 10.0
+}
+
+test "closing or leaving with something unsaved asks first" {
+    let s = State { signable: true, changed: true, path: "/a.pdf" }
+    send(mut s, .Close)
+    assert leaving(s) == .Some(.Quit)
+    send(mut s, .Stay)
+    assert leaving(s).is_none() && s.changed
+    s.over = .Leave(.Open { path: "/b.pdf" })
+    send(mut s, .Leave)
+    assert !s.changed && s.todo.len() == 1
+    assert s.todo[0] == .OpenPath { path: "/b.pdf" }
+}
+
+test "a drawing becomes ink on nothing, trimmed" {
+    let p = Pad { strokes: [[(100.0f32, 50.0f32), (150.0f32, 60.0f32), (200.0f32, 50.0f32)]] }
+    let faces = paint.Faces.new()
+    let .Some(pic) = cut_out(paint.render(pad_page(p, svg.rgba(0, 0, 0, 255)), page.Doc {}, mut faces, 1.0, 0, .None)?, pen(), true) else { assert false; return }
+    assert pic.w > 118 && pic.w < 128 && pic.h > 20 && pic.h < 36
+    assert pic.rgba[3] == 0
+    let empty = Pad {}
+    assert cut_out(paint.render(pad_page(empty, svg.rgba(0, 0, 0, 255)), page.Doc {}, mut faces, 1.0, 0, .None)?, pen(), true) is .None
+}
+
+test "selected words are highlighted, and undone" {
+    let s = State { win_w: 1000.0, win_h: 843.0, signable: true }
+    s.doc = sample()
+    s.selected = .Some(Range { from: Spot { page: 0, span: 0, at: 0 }, to: Spot { page: 0, span: 1, at: 4 } })
+    send(mut s, .Highlight)
+    assert s.stamps.len() == 1 && s.selected.is_none() && s.changed
+    let items = pdf_items(s.stamps)
+    let .Highlight { boxes, .. } = items[0] else { assert false; return }
+    assert boxes.len() == 1 && boxes[0].w > 70.0
+    send(mut s, .Undo)
+    assert s.stamps.is_empty() && !s.changed
+}
+
+test "copies are named after the file" {
+    assert copy_name("C:\\x\\Lease.pdf", "(signed)", "pdf") == "Lease (signed).pdf"
+    assert copy_name("/x/notes.md", "", "pdf") == "notes.pdf"
+}
+
+test "a signed picture keeps its size, and what's under the signature's gaps" {
+    let px: Vec<u8> = []
+    for _ in 0..6000u64 { px.push(10u8); px.push(200u8); px.push(10u8); px.push(255u8) }
+    let img = image.Image { w: 100, h: 60, pixels: px }
+    let pic = block(20, 10)
+    // The left half of the signature is see-through.
+    for y in 0..10u64 { for x in 0..10u64 { pic.rgba[(y * 20 + x) * 4 + 3] = 0 } }
+    stamp_picture(mut img, [Stamp { kind: .Signature, page: 0, x: 30.0, y: 15.0, w: 15.0, h: 7.5, picture: pic }], 0, 0.75)?
+    assert img.w == 100 && img.h == 60
+    assert img.pixels[(25 * 100 + 42) * 4 + 1] == 200
+    assert img.pixels[(25 * 100 + 57) * 4] > 190 && img.pixels[(25 * 100 + 57) * 4 + 1] < 20
+    assert img.pixels[(25 * 100 + 70) * 4 + 1] == 200
+}
+
+test "printed pages carry their stamps and highlights" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, winshell.Host.Memory, winshell.Pictures.Memory } {
+        let s = State {}
+        let d = Desk {}
+        open_tiny(mut s, mut d)?
+        s.stamps.push(Stamp { kind: .Signature, page: 0, x: 200.0, y: 20.0, w: 40.0, h: 20.0, picture: block(40, 20) })
+        s.stamps.push(Stamp { kind: .Highlight { how: .Highlight, rgb: 0xffd400, boxes: [Mark { x: 100.0, y: 100.0, w: 50.0, h: 20.0 }], text: "" }, page: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+        let p = d.printed(mut s, 0)
+        assert p.w_pt == 300.0 && p.h_pt == 150.0
+        let w = p.picture.w.to_u64()
+        assert w == 834 || w == 833
+        let sig = ((30.0f64 / 0.36).to_u64() * w + (220.0f64 / 0.36).to_u64()) * 4
+        assert p.picture.rgba[sig] > 180 && p.picture.rgba[sig + 1] < 30
+        let hl = ((110.0f64 / 0.36).to_u64() * w + (120.0f64 / 0.36).to_u64()) * 4
+        assert p.picture.rgba[hl] == 255 && p.picture.rgba[hl + 2] < 160
+        assert d.printed(mut s, 1).picture.w > 0
+    }
+}
+
+test "closing with nothing unsaved ends the loop" {
+    let s = State {}
+    send(mut s, .Close)
+    assert s.quitting && leaving(s).is_none()
+}
+
+/// The smallest Word document: two paragraphs.
+priv fn tiny_word() -> Vec<u8> fails { zip.Error } {
+    let w = zip.Archive.new()
+    w.put("[Content_Types].xml", b"<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>", .Stored)?
+    w.put("_rels/.rels", b"<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>", .Stored)?
+    w.put("word/document.xml", b"<?xml version=\"1.0\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p></w:body></w:document>", .Stored)?
+    w.to_bytes()
+}
+
+test "a signed Word document keeps its text and shows the signature in the same place" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, winshell.Host.Memory, winshell.Pictures.Memory } {
+        let original = tiny_word()?
+        std.sys.Fs.write("/a.docx", original.clone())?
+        let s = State { path: "/a.docx" }
+        let d = Desk {}
+        d.open_word(mut s, original.clone())?
+        assert s.leaves.len() == 1 && s.signable && (s.what == .Word)
+        s.stamps.push(Stamp { kind: .Signature, page: 0, x: 200.0, y: 300.0, w: 80.0, h: 40.0, picture: block(40, 20) })
+        s.stamps.push(Stamp { kind: .Text { text: "1 May 2027", look: Wording {} }, page: 0, x: 200.0, y: 350.0, w: 80.0, h: 16.0 })
+        let out = d.copy_of(mut s, 0)?
+        assert std.sys.Fs.read("/a.docx")? == original
+        let t = State {}
+        let e = Desk {}
+        e.open_word(mut t, move out)?
+        let words = ""
+        for p in t.doc.pages[0].spans { words.push(p.text) }
+        assert words.contains("One") && words.contains("Two") && words.contains("1 May 2027")
+        e.ready(mut t, 0)
+        let b = paint.render(t.doc.pages[0], t.doc, mut e.faces, 1.0, 0, .None)?
+        assert b.rgba[(320 * b.w.to_u64() + 240) * 4] > 180 && b.rgba[(320 * b.w.to_u64() + 240) * 4 + 1] < 40
+        assert b.rgba[(280 * b.w.to_u64() + 240) * 4 + 1] == 255
+    }
+}
+
+test "closing a changed file drops only its own work" {
+    let s = State { path: "/a.pdf", changed: true }
+    s.drafts.push(Draft { path: "/b.txt", edit: Edit { e: open_editor("b", Format {}) } })
+    send(mut s, .CloseFile)
+    send(mut s, .Leave)
+    assert !s.quitting && !s.drop_drafts && s.drafts.len() == 1 && s.todo == [Todo.CloseFile]
+}
+
+test "ink that's half there is made stronger for the screen, and full ink isn't" {
+    let out = for_screen([0, 0, 0, 128, 0, 0, 0, 255, 255, 255, 255, 128])
+    assert out[3] > 180 && out[3] < 220 && out[7] == 255 && out[11] == 128
+}
+
+test "a date on a Word document leaves the document's own fonts alone" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        let files: Vec<str> = [spec.1.clone() for spec in lettering() if spec.1.ends_with(".ttf")]
+        let d = Desk { places: Places { files: files } }
+        let s = State { path: "/a.docx", win_w: 800.0, win_h: 600.0 }
+        d.open_word(mut s, tiny_word()?)?
+        let had = d.faces.fonts.len()
+        let before = paint.render(s.doc.pages[0], s.doc, mut d.faces, 1.0, 0, .None)?
+        s.stamps.push(Stamp { id: 1, page: 0, x: 10.0, y: 10.0, w: 80.0, h: 20.0, stale: true, kind: .Text { text: "29 December", look: Wording { family: "Figtree", bold: true } } })
+        d.draw_stamps(mut s)
+        assert s.stamps[0].picture.w > 0
+        assert s.doc.fonts.len() == 0 && d.faces.fonts.len() == had
+        assert paint.render(s.doc.pages[0], s.doc, mut d.faces, 1.0, 0, .None)?.rgba == before.rgba
+    }
+}
+
+test "a signature shown small keeps its thin lines" {
+    let p = page.Picture { w: 400, h: 100, rgba: Vec.filled<u8>(160000, 0) }
+    for y in 0..100u64 { for c in 0..4u64 { p.rgba[(y * 400 + 201) * 4 + c] = if c == 3 { 255 } else { 20 } } }
+    let small = shrunk(p, 100, 25)
+    assert small.w == 100 && small.h == 25
+    for y in 0..25u64 { let ink: u64 = 0; for x in 0..100u64 { ink += small.rgba[(y * 100 + x) * 4 + 3].to_u64() }; assert ink > 50 && ink < 80 }
+    assert shrunk(p, 800, 200).w == 400
+}

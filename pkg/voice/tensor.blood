@@ -1,0 +1,116 @@
+namespace voice
+
+/// What went wrong.
+pub enum Error {
+    /// One of the voice's files was not given.
+    Missing { name: str }
+    /// A file, or what it says to do, makes no sense.
+    Damaged { what: str }
+    /// A network uses something this engine was not made for.
+    Unsupported { what: str }
+}
+
+@derive(Copy, Eq)
+enum Kind { Float, Double, Int, Bool }
+
+/// Numbers in rows of rows. Those of a float or a bool, which is then 0 or 1, are in `f`, and it
+/// can be longer than needed.
+struct Tensor {
+    kind: Kind = .Float
+    dims: Vec<u64> = []
+    f: Vec<f32> = []
+    d: Vec<f64> = []
+    i: Vec<i64> = []
+}
+
+/// The most numbers one tensor may have. The longest sentence needs 100 times less.
+priv const MOST: u64 = 100_000_000
+
+fn need(ok: bool, what: str) fails { Error } {
+    if !ok { fail .Damaged { what: what.clone() } }
+}
+
+/// How many numbers a tensor of these sizes has.
+fn volume(dims: [u64]) -> u64 fails { Error } {
+    let n: u64 = 1
+    for d in dims {
+        need(d <= MOST, "a tensor is too large")?
+        n *= d
+        need(n <= MOST, "a tensor is too large")?
+    }
+    n
+}
+
+fn span_of(dims: [u64]) -> u64 {
+    let n: u64 = 1
+    for d in dims { n *= d }
+    n
+}
+
+fn Tensor.count(t: Tensor) -> u64 { span_of(t.dims) }
+fn Tensor.floats(t: Tensor) -> [f32] { t.f[0..span_of(t.dims)] }
+
+fn Tensor.ints(move v: Vec<i64>, move dims: Vec<u64>) -> Tensor { Tensor { kind: .Int, dims, i: move v } }
+
+/// The place of an axis counted from the front, where -1 is the last.
+fn axis_of(axis: i64, rank: u64) -> u64 fails { Error } {
+    let at = if axis < 0 { axis + rank.to_i64() } else { axis }
+    need(at >= 0 && at.to_u64() < rank, "there is no such axis")?
+    at.to_u64()
+}
+
+/// Buffers that are free to be used again, so that a sentence needs no memory the one before it
+/// did not.
+struct Pool { free: Vec<Vec<f32>> = [] }
+
+/// Buffers up to this many numbers are not worth giving up.
+priv const SMALL_BUFFER: u64 = 100_000
+
+/// A buffer of at least `n` numbers, with whatever was left in it.
+fn Pool.take(mut p: Pool, n: u64) -> Vec<f32> {
+    // Of those that fit equally well, the one given back last is most likely still in the cache.
+    let best: Option<u64> = .None
+    let size: u64 = 0
+    for i in 0..p.free.len() {
+        let has = p.free[i].len()
+        if has >= n && (best is .None || has <= size) {
+            best = .Some(i)
+            size = has
+        }
+    }
+    if best is .Some(at) && size <= n * 4 + 1024 {
+        let last = p.free.len() - 1
+        p.free.swap(at, last)
+        return p.free.pop() ?? []
+    }
+    // In place of the largest that is too small, so that there are never more than are used at once.
+    let most: u64 = 0
+    let old: Option<u64> = .None
+    for i in 0..p.free.len() {
+        let has = p.free[i].len()
+        if has < n && has >= most && has > SMALL_BUFFER {
+            old = .Some(i)
+            most = has
+        }
+    }
+    if old is .Some(at) {
+        let last = p.free.len() - 1
+        p.free.swap(at, last)
+        p.free.truncate(last)
+    }
+    Vec.filled(n, 0.0)
+}
+
+fn Pool.give(mut p: Pool, move v: Vec<f32>) {
+    if v.len() > 0 && p.free.len() < 64 { p.free.push(move v) }
+}
+
+fn Pool.tensor(mut p: Pool, dims: [u64]) -> Tensor fails { Error } {
+    let n = volume(dims)?
+    Tensor { dims: dims.to_vec(), f: p.take(n) }
+}
+
+fn Pool.retire(mut p: Pool, move t: Tensor) {
+    let Tensor { f, .. } = move t
+    p.give(move f)
+}

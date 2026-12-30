@@ -1,0 +1,222 @@
+/// Exact-coverage rasteriser. Each edge adds its signed area to the pixels it crosses, and a
+/// running sum along a row gives the coverage. A bit per pixel marks the ones that were touched,
+/// so empty and solid stretches are skipped rather than summed.
+namespace paint
+
+// Sub-pixel units along each axis; a full pixel is worth FULL in the accumulator.
+priv const ONE: i32 = 1024
+priv const ONE_F: f64 = 1024.0
+priv const FULL: i32 = 2_097_152
+// Constant stretches shorter than this are cheaper as mask bytes than as a run of their own.
+priv const MIN_RUN: u64 = 8
+priv const VARIED: u32 = 256
+
+/// Pixels `x0..x1` of a row share coverage `cover`, or read it from the row's mask if `VARIED`.
+@derive(Copy)
+priv struct Run { x0: u64, x1: u64, cover: u32 }
+
+priv struct Coverage { runs: Vec<Run> = [], mask: Vec<u8> = [] }
+
+priv struct Raster {
+    w: u64 = 0
+    h: u64 = 0
+    stride: u64 = 2
+    words: u64 = 1
+    // Both hold only zeros between shapes.
+    acc: Vec<i32> = []
+    bits: Vec<u64> = []
+}
+
+priv fn grow<T: Copy>(mut v: Vec<T>, len: u64, move zero: T) {
+    if v.len() < len { v = Vec.filled<T>(len, move zero) }
+}
+
+priv fn raster_begin(mut r: Raster, w: u64, h: u64) {
+    r.w = w
+    r.h = h
+    r.stride = w + 2
+    r.words = (w + 65) >> 6
+    grow<i32>(mut r.acc, r.stride * h, 0)
+    grow<u64>(mut r.bits, r.words * h, 0)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn add_cell(mut acc: [i32], mut bits: [u64], at: u64, bit_at: u64, x: u64, dy: i32, frac: i32) {
+    let part = dy * frac
+    acc[at + x] += dy * (2 * ONE) - part
+    acc[at + x + 1] += part
+    let word = bit_at + (x >> 6)
+    let shift = x & 63
+    bits[word] |= 3u64 << shift
+    if shift == 63 { bits[word + 1] |= 1 }
+}
+
+/// Adds the part of an edge inside one row, `xa` to `xb` over `dy` sub-rows.
+@inline
+@overflow(wrap)
+priv fn add_row(mut acc: [i32], mut bits: [u64], at: u64, bit_at: u64, w: f64, xa: f64, xb: f64, dy_in: i32) {
+    let dy = dy_in
+    let lo = if xa < xb { xa } else { xb }
+    let hi = if xa < xb { xb } else { xa }
+    if hi <= 0.0 {
+        add_cell(mut acc, mut bits, at, bit_at, 0, dy, 0)
+        return
+    }
+    if lo >= w { return }
+    if lo < 0.0 {
+        let left = (dy.to_f64() * (-lo / (hi - lo))).to_i32()
+        add_cell(mut acc, mut bits, at, bit_at, 0, left, 0)
+        dy -= left
+        lo = 0.0
+    }
+    if hi > w {
+        dy -= (dy.to_f64() * ((hi - w) / (hi - lo))).to_i32()
+        hi = w
+    }
+    let a = (lo * ONE_F).to_i32()
+    let b = (hi * ONE_F).to_i32()
+    let ca = a >> 10
+    let cb = b >> 10
+    if ca == cb {
+        add_cell(mut acc, mut bits, at, bit_at, ca.to_u64(), dy, (a - (ca << 10)) + (b - (cb << 10)))
+        return
+    }
+    let per = dy.to_f64() / (b - a).to_f64()
+    let used: i32 = 0
+    let from = a - (ca << 10)
+    let c = ca
+    while c < cb {
+        let upto = (((c + 1) << 10) - a).to_f64() * per
+        let cum = upto.to_i32()
+        add_cell(mut acc, mut bits, at, bit_at, c.to_u64(), cum - used, from + ONE)
+        used = cum
+        from = 0
+        c += 1
+    }
+    let tail = b - (cb << 10)
+    add_cell(mut acc, mut bits, at, bit_at, cb.to_u64(), dy - used, tail)
+}
+
+@inline
+priv fn sub_row(y: f64, h: f64) -> i32 {
+    if y <= 0.0 { return 0 }
+    if y >= h { return (h * ONE_F).to_i32() }
+    (y * ONE_F + 0.5).to_i32()
+}
+
+/// Coordinates are finite and relative to the raster's own corner.
+@overflow(wrap)
+priv fn add_edge(mut r: Raster, x0_in: f64, y0_in: f64, x1_in: f64, y1_in: f64) {
+    let hf = r.h.to_f64()
+    let ya = sub_row(y0_in, hf)
+    let yb = sub_row(y1_in, hf)
+    if ya == yb { return }
+    let down = ya < yb
+    let sign: i32 = if down { 1 } else { -1 }
+    let x0 = if down { x0_in } else { x1_in }
+    let y0 = if down { y0_in } else { y1_in }
+    let x1 = if down { x1_in } else { x0_in }
+    let y1 = if down { y1_in } else { y0_in }
+    let at_y = if down { ya } else { yb }
+    let end_y = if down { yb } else { ya }
+    let w = r.w.to_f64()
+    let lo = if x0 < x1 { x0 } else { x1 }
+    let hi = if x0 < x1 { x1 } else { x0 }
+    if lo >= w { return }
+    let slope = (x1 - x0) / (y1 - y0)
+    let row = (at_y >> 10).to_u64()
+    let at = row * r.stride
+    let bit_at = row * r.words
+    let x = x0 + (at_y.to_f64() / ONE_F - y0) * slope
+    if !(x >= lo) { x = lo } else if x > hi { x = hi }
+    let acc = r.acc.slice_mut(0, r.stride * r.h)
+    let bits = r.bits.slice_mut(0, r.words * r.h)
+    while at_y < end_y {
+        let next = ((at_y >> 10) + 1) << 10
+        if next > end_y { next = end_y }
+        let xn = x0 + (next.to_f64() / ONE_F - y0) * slope
+        if !(xn >= lo) { xn = lo } else if xn > hi { xn = hi }
+        add_row(mut acc, mut bits, at, bit_at, w, x, xn, (next - at_y) * sign)
+        x = xn
+        at_y = next
+        at += r.stride
+        bit_at += r.words
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cover_of(sum: i32, even_odd: bool) -> u32 {
+    let v = if sum < 0 { 0 - sum } else { sum }
+    if even_odd {
+        v = v & (2 * FULL - 1)
+        if v > FULL { v = 2 * FULL - v }
+    } else if v > FULL {
+        v = FULL
+    }
+    ((v.to_u32() * 255) + 1_048_576) >> 21
+}
+
+@inline(always)
+priv fn put_stretch(mut out: Coverage, x0: u64, x1: u64, cover: u32) {
+    if x0 >= x1 { return }
+    let n = out.runs.len()
+    let joins = n > 0 && out.runs[n - 1].cover == VARIED && out.runs[n - 1].x1 == x0
+    if x1 - x0 >= MIN_RUN {
+        if cover != 0 { out.runs.push(Run { x0, x1, cover }) }
+        return
+    }
+    if joins { out.runs[n - 1].x1 = x1 } else {
+        if cover == 0 { return }
+        out.runs.push(Run { x0, x1, cover: VARIED })
+    }
+    let c = cover.to_u8()
+    for x in x0..x1 { out.mask[x] = c }
+}
+
+/// Turns row `y` into runs and leaves its accumulator zeroed.
+@overflow(wrap)
+priv fn sweep(mut r: Raster, y: u64, even_odd: bool, mut out: Coverage) {
+    out.runs.clear()
+    let w = r.w
+    if out.mask.len() < w { out.mask = Vec.filled<u8>(w, 0) }
+    let acc = r.acc.slice_mut(y * r.stride, (y + 1) * r.stride)
+    let bits = r.bits.slice_mut(y * r.words, (y + 1) * r.words)
+    let sum: i32 = 0
+    let cover: u32 = 0
+    let x: u64 = 0
+    for i in 0..bits.len() {
+        let b = bits[i]
+        if b == 0 { continue }
+        bits[i] = 0
+        while b != 0 {
+            let c = (i << 6) + b.trailing_zeros()
+            b &= b - 1
+            if c >= w {
+                acc[c] = 0
+                continue
+            }
+            if c > x { put_stretch(mut out, x, c, cover) }
+            sum += acc[c]
+            acc[c] = 0
+            cover = cover_of(sum, even_odd)
+            put_stretch(mut out, c, c + 1, cover)
+            x = c + 1
+        }
+    }
+    put_stretch(mut out, x, w, cover)
+}
+
+/// Row `y` as plain mask bytes.
+priv fn sweep_bytes(mut r: Raster, y: u64, even_odd: bool, mut cov: Coverage, mut dst: [u8]) {
+    sweep(mut r, y, even_odd, mut cov)
+    for run in cov.runs {
+        if run.cover == VARIED {
+            for x in run.x0..run.x1 { dst[x] = cov.mask[x] }
+        } else {
+            let c = run.cover.to_u8()
+            for x in run.x0..run.x1 { dst[x] = c }
+        }
+    }
+}

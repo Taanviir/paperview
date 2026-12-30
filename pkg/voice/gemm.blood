@@ -1,0 +1,188 @@
+/// Matrix multiplication, the bulk of the work.
+namespace voice
+
+/// Columns handled at once: two vectors of eight.
+priv const WIDE: u64 = 16
+priv const TALL: u64 = 6
+
+/// A matrix laid out for the right side of a product: strips of 16 columns, row after row, the
+/// last strip filled up with zeros.
+struct Packed { rows: u64, cols: u64, data: Vec<f32> }
+
+fn packed_len(rows: u64, cols: u64) -> u64 { (cols + WIDE - 1) / WIDE * WIDE * rows }
+
+fn Packed.new(b: [f32], rows: u64, cols: u64) -> Packed {
+    let data: Vec<f32> = Vec.filled(packed_len(rows, cols), 0.0)
+    pack_into(b, rows, cols, mut data)
+    Packed { rows, cols, data }
+}
+
+fn pack_into(b: [f32], rows: u64, cols: u64, mut out: [f32]) {
+    let strip: u64 = 0
+    while strip * WIDE < cols {
+        let from = strip * WIDE
+        let base = from * rows
+        if from + WIDE <= cols {
+            for r in 0..rows {
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(b, r * cols + from), mut out, base + r * WIDE)
+                std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(b, r * cols + from + 8), mut out, base + r * WIDE + 8)
+            }
+        } else {
+            for r in 0..rows {
+                for c in 0..WIDE { out[base + r * WIDE + c] = if from + c < cols { b[r * cols + from + c] } else { 0.0 } }
+            }
+        }
+        strip += 1
+    }
+}
+
+/// So many multiplications are worth waking another thread for.
+priv const SHARE: u64 = 1_500_000
+/// More threads than this wait for memory, and for each other.
+const MOST_THREADS: u64 = 6
+
+/// `out = a * b` for `rows` rows of `a`. `out` has `cols` columns.
+fn multiply(a: [f32], rows: u64, inner: u64, b: [f32], cols: u64, mut out: [f32]) needs { std.tasks.Tasks } {
+    let work = rows * inner * cols
+    let hands = std.num.min(std.num.min(std.tasks.Tasks.width(), MOST_THREADS), work / SHARE)
+    if hands < 2 { return multiply_part(a, rows, inner, b, cols, mut out) }
+    // Twice as many parts as threads, as some processors are slower than others.
+    let part = (rows / (hands * 2) + TALL) / TALL * TALL
+    std.tasks.par_for_chunks_mut(mut out[0..rows * cols], part * cols, { i: u64, mut to: [f32] =>
+        let from = i * part
+        let n = to.len() / cols
+        multiply_part(a[from * inner..(from + n) * inner], n, inner, b, cols, mut to)
+    })
+}
+
+fn multiply_part(a: [f32], rows: u64, inner: u64, b: [f32], cols: u64, mut out: [f32]) {
+    let edge: [f32; 96] = [0.0; 96]
+    let r: u64 = 0
+    // The strip stays in the nearest cache while all the rows go past it.
+    let blocks: u64 = 48
+    while r < rows {
+        let last = std.num.min(r + blocks, rows)
+        let c: u64 = 0
+        while c < cols {
+            let strip = b[c * inner..(c + WIDE) * inner]
+            let i = r
+            while i < last {
+                let tall = std.num.min(TALL, last - i)
+                if c + WIDE <= cols {
+                    kernel(a[i * inner..(i + tall) * inner], tall, inner, strip, mut out[i * cols + c..], cols)
+                } else {
+                    kernel(a[i * inner..(i + tall) * inner], tall, inner, strip, mut edge, WIDE)
+                    for y in 0..tall {
+                        for x in c..cols { out[(i + y) * cols + x] = edge[y * WIDE + x - c] }
+                    }
+                }
+                i += tall
+            }
+            c += WIDE
+        }
+        r = last
+    }
+}
+
+@inline(always)
+priv fn kernel(a: [f32], tall: u64, inner: u64, b: [f32], mut out: [f32], step: u64) {
+    if tall == 6 { kernel6(a, inner, b, mut out, step) } else {
+        for y in 0..tall { kernel1(a[y * inner..(y + 1) * inner], b, mut out[y * step..]) }
+    }
+}
+
+@overflow(wrap)
+priv fn kernel1(a: [f32], b: [f32], mut out: [f32]) {
+    let x0 = std.simd.f32x8.splat(0.0)
+    let x1 = x0
+    for k in 0..a.len() {
+        let v = std.simd.f32x8.splat(a[k])
+        x0 = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(b, k * 16), x0)
+        x1 = std.simd.f32x8.fma(v, std.simd.f32x8.load_slice(b, k * 16 + 8), x1)
+    }
+    std.simd.f32x8.store_slice(x0, mut out, 0)
+    std.simd.f32x8.store_slice(x1, mut out, 8)
+}
+
+@overflow(wrap)
+@inline(never)
+priv fn kernel6(a: [f32], inner: u64, b: [f32], mut out: [f32], step: u64) {
+    let z = std.simd.f32x8.splat(0.0)
+    let a0 = z
+    let a1 = z
+    let b0 = z
+    let b1 = z
+    let c0 = z
+    let c1 = z
+    let d0 = z
+    let d1 = z
+    let e0 = z
+    let e1 = z
+    let f0 = z
+    let f1 = z
+    let ra = a[0..inner]
+    let rb = a[inner..inner * 2]
+    let rc = a[inner * 2..inner * 3]
+    let rd = a[inner * 3..inner * 4]
+    let re = a[inner * 4..inner * 5]
+    let rf = a[inner * 5..inner * 6]
+    let bs = b[0..inner * 16]
+    for k in 0..inner {
+        let p = std.simd.f32x8.load_slice(bs, k * 16)
+        let q = std.simd.f32x8.load_slice(bs, k * 16 + 8)
+        let v = std.simd.f32x8.splat(ra[k])
+        a0 = std.simd.f32x8.fma(v, p, a0)
+        a1 = std.simd.f32x8.fma(v, q, a1)
+        v = std.simd.f32x8.splat(rb[k])
+        b0 = std.simd.f32x8.fma(v, p, b0)
+        b1 = std.simd.f32x8.fma(v, q, b1)
+        v = std.simd.f32x8.splat(rc[k])
+        c0 = std.simd.f32x8.fma(v, p, c0)
+        c1 = std.simd.f32x8.fma(v, q, c1)
+        v = std.simd.f32x8.splat(rd[k])
+        d0 = std.simd.f32x8.fma(v, p, d0)
+        d1 = std.simd.f32x8.fma(v, q, d1)
+        v = std.simd.f32x8.splat(re[k])
+        e0 = std.simd.f32x8.fma(v, p, e0)
+        e1 = std.simd.f32x8.fma(v, q, e1)
+        v = std.simd.f32x8.splat(rf[k])
+        f0 = std.simd.f32x8.fma(v, p, f0)
+        f1 = std.simd.f32x8.fma(v, q, f1)
+    }
+    std.simd.f32x8.store_slice(a0, mut out, 0)
+    std.simd.f32x8.store_slice(a1, mut out, 8)
+    std.simd.f32x8.store_slice(b0, mut out, step)
+    std.simd.f32x8.store_slice(b1, mut out, step + 8)
+    std.simd.f32x8.store_slice(c0, mut out, step * 2)
+    std.simd.f32x8.store_slice(c1, mut out, step * 2 + 8)
+    std.simd.f32x8.store_slice(d0, mut out, step * 3)
+    std.simd.f32x8.store_slice(d1, mut out, step * 3 + 8)
+    std.simd.f32x8.store_slice(e0, mut out, step * 4)
+    std.simd.f32x8.store_slice(e1, mut out, step * 4 + 8)
+    std.simd.f32x8.store_slice(f0, mut out, step * 5)
+    std.simd.f32x8.store_slice(f1, mut out, step * 5 + 8)
+}
+
+test "a product matches the plain sum, whatever the sizes" {
+    for rows in [1u64, 5, 6, 13] {
+        for inner in [1u64, 3, 17] {
+            for cols in [1u64, 15, 16, 33] {
+                let a: Vec<f32> = []
+                for i in 0..rows * inner { a.push(((i * 37 % 11).to_f64() - 5.0).to_f32()) }
+                let b: Vec<f32> = []
+                for i in 0..cols * inner { b.push(((i * 53 % 13).to_f64() - 6.0).to_f32()) }
+                let out: Vec<f32> = Vec.filled(rows * cols, 9.0)
+                multiply_part(a, rows, inner, Packed.new(b, inner, cols).data, cols, mut out)
+                let same = true
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let sum: f32 = 0.0
+                        for k in 0..inner { sum += a[r * inner + k] * b[k * cols + c] }
+                        same = same && sum == out[r * cols + c]
+                    }
+                }
+                assert same
+            }
+        }
+    }
+}

@@ -1,0 +1,232 @@
+/// The levels of one transform block (H.265 7.3.8.11).
+namespace heic
+
+/// Places in a block of four by four, `x + 4 y`, in the order they are read: diagonal, by rows, by columns.
+priv const PLACES: [u8; 48] = [
+    0, 4, 1, 8, 5, 2, 12, 9, 6, 3, 13, 10, 7, 14, 11, 15,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+]
+/// The other way round: which turn a place has.
+priv const TURNS: [u8; 48] = [
+    0, 2, 5, 9, 1, 4, 8, 12, 3, 7, 11, 14, 6, 10, 13, 15,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+]
+
+/// Which statistic tells whether a level is zero, by which of the groups to the right (1) and below (2)
+/// have levels and the place. The last sixteen are for blocks of four by four.
+priv const NEAR: [u8; 80] = [
+    2, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0, 2, 1, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    0, 1, 4, 5, 2, 3, 4, 5, 6, 6, 8, 8, 7, 7, 8, 8,
+]
+
+/// Scan orders of the groups in a block of 1, 2, 4 and 8 groups each way, `x + 8 y`, 64 to an entry: the
+/// diagonal ones by size, then the ones by rows and by columns for two groups.
+fn group_orders() -> Vec<u8> {
+    let out: Vec<u8> = Vec.zeroed_u8(6 * 64)
+    for log2 in 0..4u64 {
+        let w = 1u64 << log2
+        let at = log2 * 64
+        for sum in 0..w * 2 - 1 {
+            for x in 0..=sum {
+                let y = sum - x
+                if x < w && y < w {
+                    out[at] = (x + y * 8).to_u8()
+                    at += 1
+                }
+            }
+        }
+    }
+    let two: [u8; 4] = [0, 1, 8, 9]
+    for i in 0..4u64 {
+        out[4 * 64 + i] = two[i]
+        out[5 * 64 + i] = two[(i & 1) * 2 + (i >> 1)]
+    }
+    out
+}
+
+@derive(Copy)
+struct Block {
+    log2: u64
+    chroma: bool
+    /// 0 for diagonal, 1 for rows, 2 for columns.
+    scan: u64
+    /// Levels are not transformed.
+    plain: bool
+    bypass: bool
+    hide: bool
+    one_context: bool
+    keep_rice: bool
+    scale: i64
+    shift: i64
+}
+
+/// How far levels reach. `only_first` when there is none past the corner.
+@derive(Copy)
+struct Reach { right: u64, low: u64, only_first: bool }
+
+@inline
+@overflow(wrap)
+priv fn last_prefix(d: [u8], mut c: Cabac, mut cx: [u8], from: u64, b: Block) -> u64 {
+    let at = from + if b.chroma { 15 } else { 3 * (b.log2 - 2) + ((b.log2 - 1) >> 2) }
+    let shift = if b.chroma { b.log2 - 2 } else { (b.log2 + 1) >> 2 }
+    let n: u64 = 0
+    while n < b.log2 * 2 - 1 {
+        if c.bit(d, mut cx, at + (n >> shift)) == 0 { break }
+        n += 1
+    }
+    n
+}
+
+@inline
+@overflow(wrap)
+priv fn last_place(d: [u8], mut c: Cabac, prefix: u64) -> u64 {
+    if prefix < 4 { return prefix }
+    let n = (prefix >> 1) - 1
+    ((2 + (prefix & 1)) << n) + c.even(d, n)
+}
+
+/// Reads scaled levels into `coef`, whose rows are woven in pairs. `factors` is empty when all are sixteen.
+@overflow(wrap)
+fn read_levels(d: [u8], mut cabac: Cabac, mut cx: [u8], mut coef: [i16], orders: [u8], factors: [u8], b: Block) -> Reach {
+    let c = cabac
+    let n = 1u64 << b.log2
+    let px = last_prefix(d, mut c, mut cx, LAST_X, b)
+    let py = last_prefix(d, mut c, mut cx, LAST_Y, b)
+    let last_x = last_place(d, mut c, px)
+    let last_y = last_place(d, mut c, py)
+    if b.scan == 2 {
+        let x = last_x
+        last_x = last_y
+        last_y = x
+    }
+    let groups: [u8] = if b.scan == 0 || b.log2 == 2 { orders[(b.log2 - 2) * 64..(b.log2 - 1) * 64] } else { orders[(3 + b.scan) * 64..(4 + b.scan) * 64] }
+    let last_group = (last_x >> 2) + (last_y >> 2) * 8
+    let i: u64 = 0
+    while i < 63 && groups[i].to_u64() != last_group { i += 1 }
+    let places: [u8] = PLACES[b.scan * 16..b.scan * 16 + 16]
+    let from = TURNS[b.scan * 16 + (last_x & 3) + (last_y & 3) * 4].to_u64()
+    let first = i
+    let on: u64 = 0
+    let far_x: u64 = 0
+    let far_y: u64 = 0
+    let grew = false
+    let half = (1i64 << b.shift) >> 1
+    let flat = factors.len() == 0
+    let counter = RICE + if b.chroma { 0 } else { 2 } + if b.plain { 1 } else { 0 }
+    let group_cx = GROUP + if b.chroma { 2 } else { 0 }
+    let over_cx = OVER_1 + if b.chroma { 16 } else { 0 }
+    let level_cx = LEVEL + if b.chroma { 27 } else { 0 }
+    let inner = if b.log2 == 3 { if b.chroma { 9u64 } else if b.scan == 0 { 9 } else { 15 } } else { if b.chroma { 12 } else { 21 } }
+    let at: [u8; 16] = [0; 16]
+    let level: [u8; 16] = [1; 16]
+    while true {
+        let group = groups[i & 63].to_u64()
+        let gx = group & 7
+        let gy = group >> 3
+        let near = if gx < 7 { (on >> (group + 1)) & 1 } else { 0 }
+        if gy < 7 { near |= ((on >> (group + 8)) & 1) << 1 }
+        let count: u64 = 0
+        let coded = true
+        let infer = false
+        let k: u64 = 16
+        if i == first {
+            at[0] = places[from & 15]
+            count = 1
+            k = from
+        } else if i > 0 {
+            coded = c.bit(d, mut cx, group_cx + if near != 0 { 1 } else { 0 }) == 1
+            infer = true
+        }
+        if coded {
+            on |= 1u64 << group
+            far_x = std.num.max(far_x, gx)
+            far_y = std.num.max(far_y, gy)
+            let row = near * 16
+            let base = level_cx
+            if b.log2 == 2 { row = 64 } else { base += inner + if gx + gy > 0 && !b.chroma { 3 } else { 0 } }
+            if b.one_context { base = LEVEL + if b.chroma { 43 } else { 42 } }
+            let table: [u8] = NEAR[row..row + 16]
+            while k > 0 {
+                k -= 1
+                let p = places[k & 15]
+                if k == 0 && infer {
+                    at[count & 15] = p
+                    count += 1
+                    break
+                }
+                let ctx = if b.one_context { base } else if p == 0 && i == 0 { level_cx } else { base + table[(p & 15).to_u64()].to_u64() }
+                if c.bit(d, mut cx, ctx) == 1 {
+                    at[count & 15] = p
+                    count += 1
+                    infer = false
+                }
+            }
+        }
+        if count > 0 {
+            let set = if i == 0 || b.chroma { 0u64 } else { 2 } + if grew { 1 } else { 0 }
+            let ones: u64 = 1
+            let second: u64 = 16
+            for j in 0..std.num.min(count, 8) {
+                if c.bit(d, mut cx, over_cx + set * 4 + ones) == 1 {
+                    ones = 0
+                    level[j & 15] = 2
+                    if second == 16 { second = j }
+                } else {
+                    level[j & 15] = 1
+                    if ones > 0 && ones < 3 { ones += 1 }
+                }
+            }
+            grew = ones == 0
+            if second < 16 && c.bit(d, mut cx, OVER_2 + set + if b.chroma { 4 } else { 0 }) == 1 { level[second & 15] = 3 }
+            let hidden = b.hide && TURNS[b.scan * 16 + (at[0] & 15).to_u64()].to_u64() - TURNS[b.scan * 16 + (at[(count - 1) & 15] & 15).to_u64()].to_u64() > 3
+            let told = if hidden { count - 1 } else { count }
+            let signs = c.even(d, told) << (16 - told)
+            let rice = if b.keep_rice { (cx[counter] >> 2).to_u64() } else { 0 }
+            let fresh = b.keep_rice
+            let sum: u64 = 0
+            for j in 0..count {
+                let v: u64 = 1
+                let most: u64 = 1
+                if j < 8 {
+                    v = level[j & 15].to_u64()
+                    most = if j == second { 3 } else { 2 }
+                }
+                if v == most {
+                    let more = c.rest(d, rice)
+                    v += more
+                    if v > 3u64 << rice { rice = if b.keep_rice { std.num.min(rice + 1, 20) } else { std.num.min(rice + 1, 4) } }
+                    if fresh {
+                        fresh = false
+                        let old = cx[counter]
+                        let q = (old >> 2).to_u64()
+                        if more >= 3u64 << q {
+                            if old < 80 { cx[counter] = old + 1 }
+                        } else if more * 2 < 1u64 << q && old > 0 {
+                            cx[counter] = old - 1
+                        }
+                    }
+                }
+                sum += v
+                let signed = std.num.min(v, 32768).to_i64()
+                if (signs << j) & 0x8000 != 0 || (hidden && j == count - 1 && sum & 1 == 1) { signed = 0 - signed }
+                let p = (at[j & 15] & 15).to_u64()
+                let x = gx * 4 + (p & 3)
+                let y = gy * 4 + (p >> 2)
+                if !b.bypass {
+                    let by = if flat { 16 } else { factors[y * n + x].to_i64() }
+                    signed = (signed * by * b.scale + half) >> b.shift
+                }
+                coef[(y & ~1u64) * n + x * 2 + (y & 1)] = std.num.clamp(signed, -32768, 32767).to_i16()
+            }
+        }
+        if i == 0 { break }
+        i -= 1
+    }
+    cabac = c
+    Reach { right: far_x * 4 + 3, low: far_y * 4 + 3, only_first: first == 0 && from == 0 }
+}

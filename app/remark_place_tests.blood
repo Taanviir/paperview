@@ -1,0 +1,67 @@
+namespace paperview
+
+test "a comment on a line moves along with it" {
+    let file: Vec<str> = ["a".clone(), "b {".clone(), "  same".clone(), "}".clone(), "c {".clone(), "  same".clone(), "}".clone(), "d".clone()]
+    let at = anchor_on(file, Anchor { line: 6, end_line: 6 })
+    assert lines_now(file, at) == .Some((6u64, 6u64))
+    let more: Vec<str> = ["new".clone(), "new".clone()]
+    for l in file { more.push(l.clone()) }
+    // To the one of two with the same lines around it.
+    assert lines_now(more, at) == .Some((8u64, 8u64))
+    assert lines_now(["    $l" for l in file], at) == .Some((6u64, 6u64))
+    assert lines_now([l.clone() for l in file if !l.contains("same")], at) == .None
+    let one: Vec<str> = ["x".clone()]
+    for l in file { one.push(l.clone()) }
+    assert lines_now(one, anchor_on(file, Anchor { line: 2, end_line: 4 })) == .Some((3u64, 5u64))
+    assert anchor_on(file, Anchor { line: 99, end_line: 100 }).line == 8
+    assert lines_now([], at) == .None && anchor_on([], Anchor { line: 3 }).line == 1
+}
+
+priv fn said_at(text: str, words: str, until: str = "") -> str {
+    let h = Hay {}
+    h.add(text, 0, 0)
+    match h.find(words, until, 0) { .Some(f) => text[f.0..f.1].clone(), .None => "-" }
+}
+
+test "words are found however they're quoted" {
+    let text = "The rent is “1,200” a month. The deposit is one\nmonth’s rent, paid in ad-\nvance. The rent is due on the 1st."
+    assert said_at(text, "rent is \"1,200\" a  month") == "rent is “1,200” a month"
+    assert said_at(text, "one month's rent, paid in advance") == "one\nmonth’s rent, paid in ad-\nvance"
+    assert said_at(text, "**deposit** is `one`") == "deposit is one"
+    assert said_at(text, "The deposit", "in advance.") == "The deposit is one\nmonth’s rent, paid in ad-\nvance."
+    assert said_at(text, "The deposit", "1,200") == "-"
+    assert said_at(text, "the landlord") == "-" && said_at(text, " - ") == "-"
+    assert said_at("✅ ok 🚀 start 📦 Total due 42.", "Total due") == "Total due"
+    assert said_at("to the 🚀", "the 🚀") == "the 🚀"
+    assert said_at("السلام عليكم ورحمة الله", "عليكم ورحمة") == "عليكم ورحمة"
+    assert said_at("合同总价为人民币一百元整。", "人民币 一百元") == "人民币一百元"
+}
+
+test "of the same words on several pages, those on the page that's meant" {
+    let h = Hay {}
+    for (i, t) in [(0u64, "The rent"), (0u64, " is due"), (1u64, "The rent is late")] { h.add(t, i, 0) }
+    for (page, piece) in [(0u64, 0u64), (2, 2), (7, 0)] {
+        let .Some(f) = h.find("the rent is", "", page) else { assert false; return }
+        assert h.piece(f.0) == (piece, 0u64)
+    }
+}
+
+test "a line of Markdown reads as it's drawn" {
+    assert plain_markdown("## Setup") == "Setup" && plain_markdown("- [x] Buy [milk](a.md) now") == "Buy milk now"
+    assert plain_markdown("12. Next") == "Next" && plain_markdown("2024 was good") == "2024 was good"
+    assert plain_markdown("| a | much longer | b |") == "much longer" && plain_markdown("![pic](x.png) here") == "pic here"
+}
+
+test "a box turns with its page" {
+    let m = Mark { x: 5.0, y: 10.0, w: 20.0, h: 30.0 }
+    assert turned_area(m, 0) == m && turned_area(m, 1) == Mark { x: 60.0, y: 5.0, w: 30.0, h: 20.0 }
+    assert turned_area(m, 2) == Mark { x: 75.0, y: 60.0, w: 20.0, h: 30.0 } && turned_area(m, 3) == Mark { x: 10.0, y: 75.0, w: 30.0, h: 20.0 }
+}
+
+test "the marks of a line are one, and a box goes around all of them" {
+    let m: Vec<Mark> = [Mark { x: 10.0, y: 10.0, w: 20.0, h: 10.0 }, Mark { x: 33.0, y: 11.0, w: 20.0, h: 9.0 }, Mark { x: 10.0, y: 30.0, w: 5.0, h: 10.0 }]
+    let all = joined_marks(m)
+    assert all.len() == 2 && all[0] == Mark { x: 10.0, y: 10.0, w: 43.0, h: 10.0 }
+    assert around_all(all, 100.0) == .Some(Mark { x: 5.5, y: 5.5, w: 52.0, h: 39.0 })
+    assert around_all([Mark { x: 0.0, y: 20.0, w: 100.0, h: 12.0 }], 100.0) == .Some(Mark { x: 1.5, y: 20.0, w: 97.0, h: 12.0 })
+}

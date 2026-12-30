@@ -1,0 +1,261 @@
+/// Arithmetic on eight floats at once, and the functions the networks need of them.
+namespace voice
+
+const LANES: u64 = 8
+
+@inline(always) fn all_of(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline(always) fn load8(xs: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(xs, at) }
+@inline(always) fn store8(v: simd<f32, 8>, mut xs: [f32], at: u64) { std.simd.f32x8.store_slice(v, mut xs, at) }
+@inline(always) fn fma8(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(a, b, c) }
+@inline(always) fn pick8(m: simd<bool, 8>, yes: simd<f32, 8>, no: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(m, yes, no) }
+@inline(always) fn min8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a < b, a, b) }
+@inline(always) fn max8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a > b, a, b) }
+
+@inline(always)
+fn bits8(v: simd<f32, 8>) -> simd<u32, 8> {
+    let a = std.simd.f32x8.to_array(v)
+    std.simd.u32x8.from_array([a[0].to_bits(), a[1].to_bits(), a[2].to_bits(), a[3].to_bits(), a[4].to_bits(), a[5].to_bits(), a[6].to_bits(), a[7].to_bits()])
+}
+
+@inline(always)
+fn from_bits8(v: simd<u32, 8>) -> simd<f32, 8> {
+    let a = std.simd.u32x8.to_array(v)
+    std.simd.f32x8.from_array([std.f32.from_bits(a[0]), std.f32.from_bits(a[1]), std.f32.from_bits(a[2]), std.f32.from_bits(a[3]), std.f32.from_bits(a[4]), std.f32.from_bits(a[5]), std.f32.from_bits(a[6]), std.f32.from_bits(a[7])])
+}
+
+/// Adding this to a number below 2^22 leaves its nearest whole number in the lowest bits.
+priv const ROUNDER: f32 = 12582912.0
+
+/// The nearest whole number, halves to the even one. Large numbers are whole already.
+@inline(always)
+fn round8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let size = std.simd.f32x8.abs(x)
+    let r = (size + all_of(8388608.0)) - all_of(8388608.0)
+    pick8(size < all_of(8388608.0), sign8(r, x), x)
+}
+
+/// `size` with the sign of `of`.
+@inline(always)
+fn sign8(size: simd<f32, 8>, of: simd<f32, 8>) -> simd<f32, 8> {
+    from_bits8((bits8(size) & std.simd.u32x8.splat(0x7fff_ffff)) | (bits8(of) & std.simd.u32x8.splat(0x8000_0000)))
+}
+
+@inline(always)
+fn floor8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let r = round8(x)
+    pick8(r > x, r - all_of(1.0), r)
+}
+
+/// `2^n * e^r` for `|r|` up to half of ln 2, where `shifted` is `n + ROUNDER`.
+@inline(always)
+@overflow(wrap)
+priv fn scaled_exp(r: simd<f32, 8>, shifted: simd<f32, 8>) -> simd<f32, 8> {
+    let p = fma8(all_of(0.001388888889), r, all_of(0.008333333333))
+    p = fma8(p, r, all_of(0.04166666667))
+    p = fma8(p, r, all_of(0.1666666667))
+    p = fma8(p, r, all_of(0.5))
+    p = fma8(p, r, all_of(1.0))
+    p = fma8(p, r, all_of(1.0))
+    // Two steps, so that the smallest results come out right too.
+    let n = bits8(shifted) - std.simd.u32x8.splat(0x4b40_0000)
+    let half = std.simd.i32x8.from_array(to_signed(n)) >> std.simd.i32x8.splat(1)
+    let first = std.simd.u32x8.from_array(to_unsigned(half))
+    let bias = std.simd.u32x8.splat(127)
+    let by = std.simd.u32x8.splat(23)
+    p * from_bits8((first + bias) << by) * from_bits8((n - first + bias) << by)
+}
+
+@inline(always)
+priv fn to_signed(v: simd<u32, 8>) -> [i32; 8] {
+    let a = std.simd.u32x8.to_array(v)
+    [a[0].to_i32(), a[1].to_i32(), a[2].to_i32(), a[3].to_i32(), a[4].to_i32(), a[5].to_i32(), a[6].to_i32(), a[7].to_i32()]
+}
+
+@inline(always)
+priv fn to_unsigned(v: simd<i32, 8>) -> [u32; 8] {
+    let a = std.simd.i32x8.to_array(v)
+    [a[0].to_u32(), a[1].to_u32(), a[2].to_u32(), a[3].to_u32(), a[4].to_u32(), a[5].to_u32(), a[6].to_u32(), a[7].to_u32()]
+}
+
+@inline(always)
+fn exp8(x0: simd<f32, 8>) -> simd<f32, 8> {
+    let x = max8(min8(x0, all_of(88.72283)), all_of(-103.97))
+    let shifted = fma8(x, all_of(1.4426950408889634), all_of(ROUNDER))
+    let n = shifted - all_of(ROUNDER)
+    let r = fma8(n, all_of(-0.693145751953125), x)
+    scaled_exp(fma8(n, all_of(-0.00000142860677), r), shifted)
+}
+
+/// Two to the power of `x`.
+@inline(always)
+fn exp2_8(x0: simd<f32, 8>) -> simd<f32, 8> {
+    let x = max8(min8(x0, all_of(127.99999)), all_of(-150.0))
+    let shifted = x + all_of(ROUNDER)
+    scaled_exp((x - (shifted - all_of(ROUNDER))) * all_of(0.6931471805599453), shifted)
+}
+
+/// The natural logarithm of positive numbers.
+@inline(always)
+@overflow(wrap)
+fn log8(x: simd<f32, 8>) -> simd<f32, 8> {
+    // Splits x into m * 2^e with m around 1.
+    let one = std.simd.u32x8.splat(0x3f80_0000)
+    let shift = std.simd.u32x8.splat(0x3f3504f3)
+    let up = bits8(x) + (one - shift)
+    let e = (up >> std.simd.u32x8.splat(23)) + std.simd.u32x8.splat(1024 - 127)
+    let m = from_bits8((up & std.simd.u32x8.splat(0x007f_ffff)) + shift)
+    let ef = from_bits8(e | std.simd.u32x8.splat(0x4b00_0000)) - all_of(8389632.0)
+    let f = m - all_of(1.0)
+    let p = fma8(all_of(0.070376836292), f, all_of(-0.1151461031))
+    p = fma8(p, f, all_of(0.11676998740))
+    p = fma8(p, f, all_of(-0.12420140846))
+    p = fma8(p, f, all_of(0.14249322787))
+    p = fma8(p, f, all_of(-0.16668057665))
+    p = fma8(p, f, all_of(0.20000714765))
+    p = fma8(p, f, all_of(-0.24999993993))
+    p = fma8(p, f, all_of(0.33333331174))
+    let z = f * f
+    let y = fma8(p * f, z, ef * all_of(-0.000212194440))
+    y = fma8(all_of(-0.5), z, y)
+    fma8(ef, all_of(0.693359375), f + y)
+}
+
+/// The sine of `r` within a quarter turn of zero, negated where `n` is odd.
+@inline(always)
+priv fn sine_part(r: simd<f32, 8>, n: simd<f32, 8>) -> simd<f32, 8> {
+    let s = r * r
+    let p = fma8(all_of(-0.0000000238), s, all_of(0.0000027525562))
+    p = fma8(p, s, all_of(-0.00019840874))
+    p = fma8(p, s, all_of(0.0083333310))
+    p = fma8(p, s, all_of(-0.16666667))
+    let y = fma8(p * s, r, r)
+    let odd = n - round8(n * all_of(0.5)) * all_of(2.0)
+    pick8(odd == all_of(0.0), y, std.simd.f32x8.neg(y))
+}
+
+@inline(always)
+priv fn less_half_turns(x: simd<f32, 8>, n: simd<f32, 8>) -> simd<f32, 8> {
+    let r = fma8(n, all_of(-3.140625), x)
+    r = fma8(n, all_of(-0.0009675025939941406), r)
+    r = fma8(n, all_of(-0.00000015099579), r)
+    fma8(n, all_of(-0.000000000000534), r)
+}
+
+/// The sine, for angles of up to some tens of thousands.
+@inline(always)
+fn sin8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let n = round8(x * all_of(0.3183098861837907))
+    sine_part(less_half_turns(x, n), n)
+}
+
+@inline(always)
+fn cos8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let n = round8(fma8(x, all_of(0.3183098861837907), all_of(-0.5)))
+    sine_part(less_half_turns(x, n + all_of(0.5)), n + all_of(1.0))
+}
+
+/// The error function, after Norbert Juffa's.
+@inline(always)
+fn erf8(x: simd<f32, 8>) -> simd<f32, 8> {
+    let t = min8(std.simd.f32x8.abs(x), all_of(3.925))
+    let s = t * t
+    let r = fma8(all_of(-0.0000172853470), t, all_of(0.000383197126))
+    r = fma8(r, s, fma8(all_of(-0.00388396438), t, all_of(0.0242546219)))
+    r = fma8(r, t, all_of(-0.106777877))
+    r = fma8(r, t, all_of(-0.634846687))
+    r = fma8(r, t, all_of(-0.128717512))
+    let far = all_of(1.0) - exp8(fma8(r, t, std.simd.f32x8.neg(t)))
+    let q = fma8(all_of(-0.000596761703), s, all_of(0.00499119423))
+    q = fma8(q, s, all_of(-0.0267681349))
+    q = fma8(q, s, all_of(0.112819925))
+    q = fma8(q, s, all_of(-0.376125336))
+    q = fma8(q, s, all_of(0.128379166))
+    pick8(t > all_of(0.921875), sign8(far, x), fma8(q, x, x))
+}
+
+@inline(always)
+fn gelu8(x: simd<f32, 8>) -> simd<f32, 8> {
+    x * all_of(0.5) * (all_of(1.0) + erf8(x * all_of(0.7071067811865476)))
+}
+
+/// The first values of `xs` from `at` on, and zeros after its end.
+priv fn load_rest(xs: [f32], at: u64) -> simd<f32, 8> {
+    let rest: [f32; 8] = [0.0; 8]
+    for i in at..xs.len() { rest[i - at] = xs[i] }
+    std.simd.f32x8.from_array(rest)
+}
+
+priv fn store_rest(v: simd<f32, 8>, mut xs: [f32], at: u64) {
+    let rest = std.simd.f32x8.to_array(v)
+    for i in at..xs.len() { xs[i] = rest[i - at] }
+}
+
+/// Writes `f` of `a` to `out`, which are of one length.
+@inline(always)
+fn map8(a: [f32], mut out: [f32], f: simd<f32, 8> -> simd<f32, 8>) {
+    let n = out.len()
+    let at: u64 = 0
+    while at < n {
+        let whole = n - at >= LANES
+        let y = f(if whole { load8(a, at) } else { load_rest(a, at) })
+        if whole { store8(y, mut out, at) } else { store_rest(y, mut out, at) }
+        at += LANES
+    }
+}
+
+/// Writes `f` of `a` and `b` to `out`. Where a side has one value only, it goes with all of the
+/// other's.
+@inline(always)
+fn zip8(a: [f32], b: [f32], mut out: [f32], f: (simd<f32, 8>, simd<f32, 8>) -> simd<f32, 8>) {
+    let n = out.len()
+    let one_a = a.len() < n
+    let one_b = b.len() < n
+    let first_a = all_of(a[0])
+    let first_b = all_of(b[0])
+    let at: u64 = 0
+    while at < n {
+        let whole = n - at >= LANES
+        let x = if one_a { first_a } else if whole { load8(a, at) } else { load_rest(a, at) }
+        let y = if one_b { first_b } else if whole { load8(b, at) } else { load_rest(b, at) }
+        let z = f(x, y)
+        if whole { store8(z, mut out, at) } else { store_rest(z, mut out, at) }
+        at += LANES
+    }
+}
+
+fn sum8(xs: [f32]) -> f32 {
+    let sum = all_of(0.0)
+    let at: u64 = 0
+    while at + LANES <= xs.len() {
+        sum = sum + load8(xs, at)
+        at += LANES
+    }
+    let total = std.simd.f32x8.reduce_add(sum)
+    for i in at..xs.len() { total += xs[i] }
+    total
+}
+
+priv fn worst(from: f64, to: f64, relative: bool, exact: f64 -> f64, f: simd<f32, 8> -> simd<f32, 8>) -> f64 {
+    let off: f64 = 0.0
+    for i in 0u64..20011 {
+        let x = (from + (to - from) * i.to_f64() / 20010.0).to_f32()
+        let y = std.simd.f32x8.lane(f(all_of(x)), i % 8).to_f64()
+        let want = exact(x.to_f64())
+        let gap = (y - want).abs()
+        if relative && want != 0.0 { gap = gap / want.abs() }
+        if gap > off { off = gap }
+    }
+    off
+}
+
+test "the functions are within a few of the last digits" {
+    assert worst(-87.0, 88.0, true, { x => std.f64.exp(x) }, { v => exp8(v) }) < 3e-7
+    assert worst(-126.0, 127.0, true, { x => std.f64.exp2(x) }, { v => exp2_8(v) }) < 3e-7
+    assert worst(0.0001, 3000.0, true, { x => std.f64.ln(x) }, { v => log8(v) }) < 3e-7
+    assert worst(0.00000001, 2.0, false, { x => std.f64.ln(x) }, { v => log8(v) }) < 1e-6
+    assert worst(-1600.0, 1600.0, false, { x => std.f64.sin(x) }, { v => sin8(v) }) < 2e-7
+    assert worst(-60.0, 60.0, false, { x => std.f64.cos(x) }, { v => cos8(v) }) < 2e-7
+    assert worst(-5.0, 5.0, true, { x => std.f64.erf(x) }, { v => erf8(v) }) < 3e-7
+    assert worst(-70000.0, 70000.0, false, { x => std.f64.floor(x) }, { v => floor8(v) }) == 0.0
+    assert worst(-20.0, 20.0, false, { x => std.f64.round_ties_even(x) }, { v => round8(v) }) == 0.0
+}

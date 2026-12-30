@@ -1,0 +1,67 @@
+--- a/win/shell_win.c
++++ b/win/shell_win.c
+@@ -4268,6 +4268,47 @@
+     return ok ? 1uLL : 0uLL;
+ }
+ 
++// While frames follow each other, input is taken in just before the next one has to be drawn, not
++// right after the last. What moves under the hand is then most of a frame less behind it.
++extern uint64_t ui_win_waited_us;
++static _Thread_local uint64_t tl_polled_ns, tl_waited_us, tl_work_ns;
++// How long the screen the window is on shows a frame, asked again now and then.
++static uint64_t frame_ns(HWND w) {
++    static _Thread_local uint64_t ns = 16666667uLL, asked;
++    static _Thread_local HMONITOR of;
++    HMONITOR m = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
++    uint64_t now = mono_ns();
++    if (m == of && now - asked < 2000000000uLL) return ns;
++    of = m;
++    asked = now;
++    MONITORINFOEXW i = { .cbSize = sizeof i };
++    DEVMODEW d = { .dmSize = sizeof d };
++    ns = GetMonitorInfoW(m, (MONITORINFO *)&i) && EnumDisplaySettingsW(i.szDevice, ENUM_CURRENT_SETTINGS, &d) && d.dmDisplayFrequency > 1u
++        ? 1000000000uLL / d.dmDisplayFrequency : 16666667uLL;
++    return ns;
++}
++static void wait_for_newest(WinShell *s) {
++    uint64_t now = mono_ns(), waited = (ui_win_waited_us - tl_waited_us) * 1000uLL;
++    uint64_t work = tl_polled_ns && now > tl_polled_ns + waited ? now - tl_polled_ns - waited : 0uLL;
++    uint64_t frame = frame_ns(s->hwnd);
++    if (work > frame) work = frame;
++    tl_work_ns = work > tl_work_ns ? work : tl_work_ns - (tl_work_ns - work) / 16uLL;
++    uint64_t keep = tl_work_ns + tl_work_ns / 2uLL + frame / 6uLL;
++    if (!s->hires_timer && !s->hires_timer_tried) {
++        s->hires_timer_tried = true;
++        s->hires_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_MODIFY_STATE | SYNCHRONIZE);
++    }
++    if (keep >= frame || !s->hires_timer || s->hidden || IsIconic(s->hwnd)) return;
++    HANDLE both[2] = { (HANDLE)ui_gpu_frame_latency_handle(s->gpu), s->hires_timer };
++    if (!both[0]) return;
++    LARGE_INTEGER due = { .QuadPart = -(LONGLONG)((frame - keep) / 100uLL) };
++    if (!SetWaitableTimer(s->hires_timer, &due, 0, NULL, NULL, FALSE)) return;
++    if (WaitForMultipleObjects(2u, both, FALSE, 20u) == WAIT_OBJECT_0) {
++        ui_gpu_note_frame_latency_ready(s->gpu);
++        (void)CancelWaitableTimer(s->hires_timer);
++    }
++}
++
+ // 10. blood_ui_poll
+ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
+     BORROW_SHELL(s, host);
+@@ -4307,6 +4348,7 @@
+     }
+ 
+     if (ui_shell_core_is_closing(&s->core)) return 0uLL;
++    if (wait_ms > 0uLL) wait_for_newest(s);
+     pump_win_messages();
+     if (ui_shell_core_is_closing(&s->core)) return 0uLL;
+ 
+@@ -4440,6 +4482,8 @@
+         (void)push_event_shell(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
+         s->next_tick_ns = now + TICK_NS;
+     }
++    tl_polled_ns = mono_ns();
++    tl_waited_us = ui_win_waited_us;
+     return drain_inbox(s, ev_buf, ev_cap);
+ }
+ 

@@ -1,0 +1,397 @@
+/// Sequence and picture parameter sets (H.265 7.3.2).
+namespace heic
+
+@derive(Copy)
+struct Pcm { depth_y: u32 = 8, depth_c: u32 = 8, min: u64 = 0, max: u64 = 0, unfiltered: bool = false }
+
+/// Sizes of blocks are logarithms.
+struct Sps {
+    /// 0 for grey, 1 for 4:2:0, 2 for 4:2:2 and 3 for 4:4:4.
+    chroma: u32 = 0
+    /// The profile is one with range extensions. Streams of the older ones may have anything there.
+    extended: bool = false
+    w: u64 = 0
+    h: u64 = 0
+    /// Samples to leave out at each side.
+    left: u64 = 0
+    right: u64 = 0
+    top: u64 = 0
+    bottom: u64 = 0
+    depth_y: u32 = 8
+    depth_c: u32 = 8
+    poc_bits: u64 = 4
+    min_cb: u64 = 3
+    ctb: u64 = 4
+    min_tb: u64 = 2
+    max_tb: u64 = 5
+    depth_intra: u64 = 0
+    lists: Option<Lists> = .None
+    sao: bool = false
+    pcm: Option<Pcm> = .None
+    ref_sets: Vec<Vec<i32>> = []
+    long_refs: Option<u32> = .None
+    temporal_mvp: bool = false
+    strong: bool = false
+    colour: Colour = Colour { matrix: 2, full: false }
+    rotate_skipped: bool = false
+    context_skipped: bool = false
+    rdpcm: bool = false
+    no_smoothing: bool = false
+    keep_rice: bool = false
+}
+
+struct Pps {
+    sps: u64 = 0
+    dependent: bool = false
+    output_flag: bool = false
+    extra_bits: u64 = 0
+    hide_signs: bool = false
+    qp: i32 = 26
+    skip: bool = false
+    /// The largest block that may skip the transform.
+    skip_max: u64 = 2
+    qp_delta: Option<u64> = .None
+    cb: i32 = 0
+    cr: i32 = 0
+    slice_chroma_qp: bool = false
+    bypass: bool = false
+    wavefront: bool = false
+    tiles: Option<Tiles> = .None
+    across_tiles: bool = true
+    across_slices: bool = false
+    may_override: bool = false
+    unfiltered: bool = false
+    beta: i32 = 0
+    tc: i32 = 0
+    lists: Option<Lists> = .None
+    header_extension: bool = false
+    cross: bool = false
+    chroma_qp_delta: Option<u64> = .None
+    chroma_qp_list: Vec<(i32, i32)> = []
+    sao_shift_y: i32 = 0
+    sao_shift_c: i32 = 0
+}
+
+/// Widths and heights of tiles in coding tree blocks. Empty when they are all alike.
+struct Tiles { columns: u64, rows: u64, widths: Vec<u64>, heights: Vec<u64> }
+
+/// Scaling lists in the order they are sent: four sizes of six lists of 64, and six first values for each size.
+struct Lists { v: Vec<u8>, dc: Vec<u8> }
+
+priv const INTRA_LIST: [u8; 64] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 16, 17, 16, 17, 18,
+    17, 18, 18, 17, 18, 21, 19, 20, 21, 20, 19, 21, 24, 22, 22, 24,
+    24, 22, 22, 24, 25, 25, 27, 30, 27, 25, 25, 29, 31, 35, 35, 31,
+    29, 36, 41, 44, 41, 36, 47, 54, 54, 47, 65, 70, 65, 88, 88, 115,
+]
+priv const INTER_LIST: [u8; 64] = [
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 18,
+    18, 18, 18, 18, 18, 20, 20, 20, 20, 20, 20, 20, 24, 24, 24, 24,
+    24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 28, 28, 28, 28, 28,
+    28, 33, 33, 33, 33, 33, 41, 41, 41, 41, 54, 54, 54, 71, 71, 91,
+]
+
+fn Lists.standard() -> Lists {
+    let l = Lists { v: Vec.filled<u8>(4 * 6 * 64, 16), dc: Vec.filled<u8>(4 * 6, 16) }
+    for size in 1..4u64 {
+        for m in 0..6u64 { l.reset(size, m) }
+    }
+    l
+}
+
+priv fn Lists.reset(mut l: Lists, size: u64, m: u64) {
+    let from: [u8] = if m < 3 { INTRA_LIST } else { INTER_LIST }
+    for i in 0..64u64 { l.v[(size * 6 + m) * 64 + i] = if size == 0 { 16 } else { from[i] } }
+    l.dc[size * 6 + m] = 16
+}
+
+priv fn Lists.read(d: [u8], mut b: Bits, chroma: u32) -> Lists fails { Error } {
+    let l = Lists.standard()
+    for size in 0..4u64 {
+        let step: u64 = if size == 3 { 3 } else { 1 }
+        let m: u64 = 0
+        while m < 6 {
+            let to = (size * 6 + m) * 64
+            if !b.flag(d) {
+                let back = b.ue(d, (m / step).to_u32())?.to_u64() * step
+                if back == 0 {
+                    l.reset(size, m)
+                } else {
+                    l.v.copy_within(to, to - back * 64, 64)
+                    l.dc[size * 6 + m] = l.dc[size * 6 + m - back]
+                }
+            } else {
+                let next: i32 = 8
+                if size > 1 {
+                    next += b.se(d, 256)?
+                    if next < 1 || next > 255 { fail .Malformed }
+                    l.dc[size * 6 + m] = next.to_u8()
+                }
+                for i in 0..if size == 0 { 16u64 } else { 64 } {
+                    next = (next + b.se(d, 128)? + 256) & 255
+                    l.v[to + i] = next.to_u8()
+                }
+            }
+            m += step
+        }
+    }
+    if chroma == 3 {
+        for m in 0..6u64 {
+            if m % 3 == 0 { continue }
+            l.v.copy_within((18 + m) * 64, (12 + m) * 64, 64)
+            l.dc[18 + m] = l.dc[12 + m]
+        }
+    }
+    l
+}
+
+fn Sps.read(d: [u8]) -> (u64, Sps) fails { Error } {
+    let s = Sps {}
+    let b = Bits { at: 16 }
+    b.skip(d, 4)
+    let layers = b.take(d, 3).to_u64()
+    b.skip(d, 1)
+    let extended = b.take(d, 8) & 31 > 3
+    skip_profile(d, mut b, layers)
+    s.extended = extended
+    let id = b.ue(d, 15)?.to_u64()
+    s.chroma = b.ue(d, 3)?
+    if s.chroma == 3 && b.flag(d) { fail .Unsupported }
+    s.w = b.ue(d, 0x7fff_ffff)?.to_u64()
+    s.h = b.ue(d, 0x7fff_ffff)?.to_u64()
+    if s.w == 0 || s.h == 0 { fail .Malformed }
+    if s.w > MAX_PIXELS || s.h > MAX_PIXELS || s.w * s.h > MAX_PIXELS { fail .TooLarge }
+    if b.flag(d) {
+        let ux: u64 = if s.chroma == 1 || s.chroma == 2 { 2 } else { 1 }
+        let uy: u64 = if s.chroma == 1 { 2 } else { 1 }
+        s.left = b.ue(d, 0xff_ffff)?.to_u64() * ux
+        s.right = b.ue(d, 0xff_ffff)?.to_u64() * ux
+        s.top = b.ue(d, 0xff_ffff)?.to_u64() * uy
+        s.bottom = b.ue(d, 0xff_ffff)?.to_u64() * uy
+        if s.left + s.right >= s.w || s.top + s.bottom >= s.h { fail .Malformed }
+    }
+    s.depth_y = 8 + b.ue(d, 8)?
+    s.depth_c = 8 + b.ue(d, 8)?
+    if s.depth_y > 12 || s.depth_c > 12 { fail .Unsupported }
+    s.poc_bits = 4 + b.ue(d, 12)?.to_u64()
+    for _ in 0..if b.flag(d) { layers + 1 } else { 1 } {
+        for _ in 0..3 { let _ = b.ue(d, 0xffff_fffe)? }
+    }
+    s.min_cb = 3 + b.ue(d, 3)?.to_u64()
+    s.ctb = s.min_cb + b.ue(d, 3)?.to_u64()
+    s.min_tb = 2 + b.ue(d, 3)?.to_u64()
+    s.max_tb = s.min_tb + b.ue(d, 3)?.to_u64()
+    if s.ctb < 4 || s.ctb > 6 || s.min_tb >= s.min_cb || s.max_tb > std.num.min(s.ctb, 5) { fail .Malformed }
+    if s.w % (1 << s.min_cb) != 0 || s.h % (1 << s.min_cb) != 0 { fail .Malformed }
+    let _ = b.ue(d, 4)?
+    s.depth_intra = b.ue(d, 4)?.to_u64()
+    if b.flag(d) { s.lists = .Some(if b.flag(d) { Lists.read(d, mut b, s.chroma)? } else { Lists.standard() }) }
+    b.skip(d, 1)
+    s.sao = b.flag(d)
+    if b.flag(d) {
+        let p = Pcm {}
+        p.depth_y = 1 + b.take(d, 4)
+        p.depth_c = 1 + b.take(d, 4)
+        p.min = 3 + b.ue(d, 2)?.to_u64()
+        p.max = p.min + b.ue(d, 2)?.to_u64()
+        p.unfiltered = b.flag(d)
+        if p.depth_y > s.depth_y || p.depth_c > s.depth_c || p.max > std.num.min(s.ctb, 5) { fail .Malformed }
+        s.pcm = .Some(p)
+    }
+    let sets = b.ue(d, 64)?.to_u64()
+    for i in 0..sets { s.ref_sets.push(ref_set(d, mut b, s.ref_sets, i, sets)?) }
+    if b.flag(d) {
+        let n = b.ue(d, 32)?
+        b.skip(d, n.to_u64() * (s.poc_bits + 1))
+        s.long_refs = .Some(n)
+    }
+    s.temporal_mvp = b.flag(d)
+    s.strong = b.flag(d)
+    if b.flag(d) { vui(d, mut b, mut s, layers)? }
+    if b.flag(d) {
+        let range = b.flag(d)
+        b.skip(d, 7)
+        if range && extended {
+            s.rotate_skipped = b.flag(d)
+            s.context_skipped = b.flag(d)
+            s.rdpcm = b.flag(d)
+            b.skip(d, 1)
+            let wide = b.flag(d)
+            s.no_smoothing = b.flag(d)
+            b.skip(d, 1)
+            s.keep_rice = b.flag(d)
+            if wide || b.flag(d) { fail .Unsupported }
+        }
+    }
+    if b.short { fail .Malformed }
+    (id, move s)
+}
+
+priv fn skip_profile(d: [u8], mut b: Bits, layers: u64) {
+    b.skip(d, 88)
+    if layers == 0 { return }
+    let present = b.take(d, 16)
+    for i in 0..layers {
+        let two = present >> (14 - i * 2).to_u32()
+        if two & 2 != 0 { b.skip(d, 88) }
+        if two & 1 != 0 { b.skip(d, 8) }
+    }
+}
+
+/// Answers the picture distances of a short term reference set, which later sets are told from.
+fn ref_set(d: [u8], mut b: Bits, sets: Vec<Vec<i32>>, i: u64, count: u64) -> Vec<i32> fails { Error } {
+    let out: Vec<i32> = []
+    if i > 0 && b.flag(d) {
+        let back = if i == count { b.ue(d, (i - 1).to_u32())?.to_u64() + 1 } else { 1 }
+        let minus = b.flag(d)
+        let by = b.ue(d, 0x7fff)?.to_i32() + 1
+        if minus { by = 0 - by }
+        let old: [i32] = sets[i - back]
+        for j in 0..=old.len() {
+            if !b.flag(d) && !b.flag(d) { continue }
+            let far = by + if j < old.len() { old[j] } else { 0 }
+            if far != 0 { out.push(far) }
+        }
+        out.sort_by { x, y => if (x < 0) != (y < 0) { x.cmp(y) } else if x < 0 { y.cmp(x) } else { x.cmp(y) } }
+        if out.len() > 16 { fail .Malformed }
+        return out
+    }
+    let before = b.ue(d, 16)?
+    let after = b.ue(d, 16)?
+    let at: i32 = 0
+    for _ in 0..before {
+        at -= b.ue(d, 0x7fff)?.to_i32() + 1
+        b.skip(d, 1)
+        out.push(at)
+    }
+    at = 0
+    for _ in 0..after {
+        at += b.ue(d, 0x7fff)?.to_i32() + 1
+        b.skip(d, 1)
+        out.push(at)
+    }
+    out
+}
+
+priv fn vui(d: [u8], mut b: Bits, mut s: Sps, layers: u64) fails { Error } {
+    if b.flag(d) && b.take(d, 8) == 255 { b.skip(d, 32) }
+    if b.flag(d) { b.skip(d, 1) }
+    if b.flag(d) {
+        b.skip(d, 3)
+        let c = Colour { matrix: 2, full: b.flag(d) }
+        if b.flag(d) {
+            b.skip(d, 16)
+            c.matrix = b.take(d, 8)
+        }
+        s.colour = c
+    }
+    if b.flag(d) {
+        for _ in 0..2 { let _ = b.ue(d, 5)? }
+    }
+    b.skip(d, 3)
+    if b.flag(d) {
+        for _ in 0..4 { let _ = b.ue(d, 0xff_ffff)? }
+    }
+    if b.flag(d) {
+        b.skip(d, 64)
+        if b.flag(d) { let _ = b.ue(d, 0xffff_fffe)? }
+        if b.flag(d) { hrd(d, mut b, layers)? }
+    }
+    if b.flag(d) {
+        b.skip(d, 3)
+        for _ in 0..5 { let _ = b.ue(d, 0xffff_fffe)? }
+    }
+}
+
+priv fn hrd(d: [u8], mut b: Bits, layers: u64) fails { Error } {
+    let nal = b.flag(d)
+    let vcl = b.flag(d)
+    let parts = false
+    if nal || vcl {
+        parts = b.flag(d)
+        if parts { b.skip(d, 19) }
+        b.skip(d, 8)
+        if parts { b.skip(d, 4) }
+        b.skip(d, 15)
+    }
+    for _ in 0..=layers {
+        let steady = b.flag(d)
+        if !steady { steady = b.flag(d) }
+        let low_delay = false
+        if steady { let _ = b.ue(d, 2047)? } else { low_delay = b.flag(d) }
+        let n = if low_delay { 1 } else { b.ue(d, 31)? + 1 }
+        for kind in 0..2 {
+            if !(if kind == 0 { nal } else { vcl }) { continue }
+            for _ in 0..n {
+                for _ in 0..if parts { 4u64 } else { 2 } { let _ = b.ue(d, 0xffff_fffe)? }
+                b.skip(d, 1)
+            }
+        }
+    }
+}
+
+/// How long the lists are depends on the chroma format, which the sequence sets tell.
+fn Pps.read(d: [u8], sets: Vec<Option<Sps>>) -> (u64, Pps) fails { Error } {
+    let p = Pps {}
+    let b = Bits { at: 16 }
+    let id = b.ue(d, 63)?.to_u64()
+    p.sps = b.ue(d, 15)?.to_u64()
+    let (chroma, extended) = if sets[p.sps] is .Some(s) { (s.chroma, s.extended) } else { (1u32, false) }
+    p.dependent = b.flag(d)
+    p.output_flag = b.flag(d)
+    p.extra_bits = b.take(d, 3).to_u64()
+    p.hide_signs = b.flag(d)
+    b.skip(d, 1)
+    for _ in 0..2 { let _ = b.ue(d, 14)? }
+    p.qp = 26 + b.se(d, 62)?
+    b.skip(d, 1)
+    p.skip = b.flag(d)
+    if b.flag(d) { p.qp_delta = .Some(b.ue(d, 3)?.to_u64()) }
+    p.cb = b.se(d, 12)?
+    p.cr = b.se(d, 12)?
+    p.slice_chroma_qp = b.flag(d)
+    b.skip(d, 2)
+    p.bypass = b.flag(d)
+    let tiled = b.flag(d)
+    p.wavefront = b.flag(d)
+    if tiled {
+        let t = Tiles { columns: 1 + b.ue(d, 0xffff)?.to_u64(), rows: 1 + b.ue(d, 0xffff)?.to_u64(), widths: [], heights: [] }
+        if !b.flag(d) {
+            for _ in 1..t.columns { t.widths.push(1 + b.ue(d, 0xffff)?.to_u64()) }
+            for _ in 1..t.rows { t.heights.push(1 + b.ue(d, 0xffff)?.to_u64()) }
+        }
+        p.across_tiles = b.flag(d)
+        p.tiles = .Some(move t)
+    }
+    p.across_slices = b.flag(d)
+    if b.flag(d) {
+        p.may_override = b.flag(d)
+        p.unfiltered = b.flag(d)
+        if !p.unfiltered {
+            p.beta = b.se(d, 6)? * 2
+            p.tc = b.se(d, 6)? * 2
+        }
+    }
+    if b.flag(d) {
+        p.lists = .Some(Lists.read(d, mut b, chroma)?)
+    }
+    b.skip(d, 1)
+    let _ = b.ue(d, 6)?
+    p.header_extension = b.flag(d)
+    if b.flag(d) {
+        let range = b.flag(d)
+        b.skip(d, 7)
+        if range && extended {
+            if p.skip { p.skip_max = 2 + b.ue(d, 3)?.to_u64() }
+            p.cross = b.flag(d)
+            if b.flag(d) {
+                p.chroma_qp_delta = .Some(b.ue(d, 3)?.to_u64())
+                for _ in 0..=b.ue(d, 5)? { p.chroma_qp_list.push((b.se(d, 12)?, b.se(d, 12)?)) }
+            }
+            p.sao_shift_y = b.ue(d, 2)?.to_i32()
+            p.sao_shift_c = b.ue(d, 2)?.to_i32()
+        }
+    }
+    if b.short { fail .Malformed }
+    (id, move p)
+}

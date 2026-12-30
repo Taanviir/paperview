@@ -1,0 +1,40 @@
+namespace pdfpage
+
+priv fn noted(notes: str) -> page.Page needs { std.tasks.Tasks } fails { Error } {
+    let (p, _) = page_of(small("", stream(4, "", "")).replace("/Contents", "/Annots[$notes]/Contents"))?
+    p
+}
+
+test "marks without a drawing of their own are drawn from what they say" {
+    provide { std.tasks.PoolTasks } {
+        for kind in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
+            let p = noted("<</Subtype/$kind/Rect[10 10 50 20]/QuadPoints[10 20 50 20 10 10 50 10]/C[1 0 0]/CA .5>>")?
+            let seen = false
+            for op in p.ops {
+                if op is .Fill { paint, .. } && paint is .Solid(c) { seen = kind == "Highlight" && c.r == 255 && c.g == 0 }
+                if op is .Stroke { paint, .. } && paint is .Solid(c) { seen = kind != "Highlight" && c.r == 255 && c.a == 128 }
+            }
+            assert seen
+        }
+        for (kind, more) in [("Square", ""), ("Circle", ""), ("Line", "/L[10 10 50 20]"), ("PolyLine", "/Vertices[10 10 50 20 30 30]"), ("Polygon", "/Vertices[10 10 50 20 30 30]"), ("Ink", "/InkList[[10 10 50 20]]")] {
+            let p = noted("<</Subtype/$kind/Rect[10 10 50 40]/C[0 0 1]$more>>")?
+            assert p.ops.view_of().any({ op => op is .Stroke { .. } })
+        }
+        // Without a colour a box says it has no edge, and a note's icon is the window's to draw.
+        assert !noted("<</Subtype/Square/Rect[10 10 50 40]/C[]>> <</Subtype/Text/Rect[0 0 9 9]>>")?.ops.view_of().any({ op => op is .Stroke { .. } || op is .Fill { .. } })
+    }
+}
+
+test "every collection is read whole, and its encodings lead to the same characters" {
+    let f = File.blank([])
+    for (name, order, bytes, char) in [("GBK-EUC-H", "GB1", b"\xb7\xa2", 0x53d1u32), ("ETen-B5-H", "CNS1", b"\xb5\x6f", 0x767c), ("90ms-RKSJ-V", "Japan1", b"\x88\x9f", 0x4e9c), ("KSCms-UHC-H", "Korea1", b"\xb0\xa1", 0xac00), ("UniGB-UCS2-H", "GB1", b"\x53\xd1", 0x53d1)] {
+        let m = f.named_cmap(name, order)
+        let (code, n) = m.code(bytes, 0)
+        let at = f.collection(order) ?? 9
+        assert n == 2 && f.collections[at].chars[m.cid(code)] == char && m.vertical == name.ends_with("V")
+    }
+    // One byte a letter, half as wide.
+    assert f.named_cmap("GBK-EUC-H", "GB1").code(b"12", 0).1 == 1 && f.named_cmap("GBK-EUC-H", "").cid(0x31) == 830
+    // A vertical one only has what differs.
+    assert f.named_cmap("UniJIS-UTF16-V", "Japan1").cid(0x3001) != f.named_cmap("UniJIS-UTF16-H", "Japan1").cid(0x3001)
+}

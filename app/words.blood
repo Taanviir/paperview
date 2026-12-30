@@ -1,0 +1,415 @@
+/// The words on the pages: finding, selecting and copying them.
+namespace paperview
+
+/// A place in a page's text: a span, and a byte in it.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub page: u64, pub span: u64, pub at: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Range { pub from: Spot, pub to: Spot }
+
+/// In points on the page.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Mark { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub struct Find {
+    pub query: str = ""
+    pub hits: Vec<Range> = []
+    pub now: u64 = 0
+    /// Pages searched so far.
+    pub read: u64 = 0
+    /// Whether the place to start at is known: the first from the top of the view on, or else the first of all.
+    pub placed: bool = false
+}
+
+/// How much a click takes: from there on, the word or the line it's on.
+@derive(Copy, Eq, Show)
+pub enum Grain { Letter, Word, Line }
+
+/// What the mouse is over on a page.
+@derive(Copy, Eq, Show)
+pub enum Pointer { Arrow, Text, Hand, Sides }
+
+priv fn goes_with(a: page.Span, b: page.Span, grain: Grain) -> bool {
+    if a.para != b.para { return false }
+    if new_line(a, b) { return grain == .Line && a.para.is_some() }
+    // Another column, or a cell of a table.
+    let apart = std.f64.max(b.x - a.x - a.w, a.x - b.x - b.w)
+    apart < b.h * (if grain == .Line { 1.5 } else { 0.2 })
+}
+
+/// The whole of what's at a place. A word can be in several pieces, and a line goes on to the end of its
+/// paragraph where the page knows of those.
+pub fn grain_at(p: page.Page, at: Spot, grain: Grain) -> Range {
+    if grain == .Letter || at.span >= p.spans.len() { return Range { from: at, to: at } }
+    let first = at.span
+    let last = at.span
+    while first > 0 && goes_with(p.spans[first - 1], p.spans[first], grain) { first -= 1 }
+    while last + 1 < p.spans.len() && goes_with(p.spans[last], p.spans[last + 1], grain) { last += 1 }
+    if grain == .Line { return Range { from: Spot { page: at.page, span: first, at: 0 }, to: Spot { page: at.page, span: last, at: p.spans[last].text.len() } } }
+    let text = ""
+    let starts: Vec<u64> = []
+    for k in first..=last { starts.push(text.len()); text.push(p.spans[k].text) }
+    let (a, b) = word_around(text, starts[at.span - first] + at.at)
+    let from = spot_in(starts, at.page, a, false)
+    let to = spot_in(starts, at.page, b, true)
+    Range { from: Spot { page: at.page, span: from.span + first, at: from.at }, to: Spot { page: at.page, span: to.span + first, at: to.at } }
+}
+
+priv fn in_word(all: Vec<std.text.Char>, k: u64) -> bool {
+    let c = all[k]
+    if std.text.is_alphanumeric(c) || c == '_' || is_sign(c) || c >= 0x300 && c < 0x370 { return true }
+    // As in don't, and in 3.14.
+    if k == 0 || k + 1 >= all.len() { return false }
+    let (a, b) = (all[k - 1], all[k + 1])
+    if c == '\'' || c == 0x2019 { return std.text.is_alphanumeric(a) && std.text.is_alphanumeric(b) }
+    (c == '.' || c == ',') && a >= '0' && a <= '9' && b >= '0' && b <= '9'
+}
+
+/// Where the word at byte `at` starts and ends. Between two, it's the one after. Signs and spaces stand alone.
+pub fn word_around(text: str, at: u64) -> (u64, u64) {
+    let marks: Vec<u64> = []
+    let letters: Vec<std.text.Char> = []
+    for i in 0..text.len() { if text.is_char_boundary(i) { marks.push(i); letters.push(std.text.decode_char(text, i).c) } }
+    marks.push(text.len())
+    let n = letters.len()
+    if n == 0 { return (0, 0) }
+    let k: u64 = 0
+    while k + 1 < n && marks[k + 1] <= at { k += 1 }
+    if !in_word(letters, k) && k > 0 && marks[k] == at && in_word(letters, k - 1) { k -= 1 }
+    if !in_word(letters, k) { return (marks[k], marks[k + 1]) }
+    let (a, b) = (k, k)
+    while a > 0 && in_word(letters, a - 1) { a -= 1 }
+    while b + 1 < n && in_word(letters, b + 1) { b += 1 }
+    (marks[a], marks[b + 1])
+}
+
+/// Whether words follow each other in it without spaces, as in Chinese, Japanese and Thai.
+pub fn is_unspaced(s: str) -> bool {
+    for c in s.chars() { if c >= 0x3040 && c < 0x3100 || c >= 0x3400 && c < 0xa000 || c >= 0xe00 && c < 0xe80 || c >= 0x20000 && c < 0x32000 { return true } }
+    false
+}
+
+/// The text of the pieces that `r` lies in, and where in it a place is.
+pub fn pieces_of(p: page.Page, r: Range, at: Spot) -> (str, u64) {
+    let text = ""
+    let here: u64 = 0
+    for k in r.from.span..=r.to.span { if k == at.span { here = text.len() + at.at }; text.push(p.spans[k].text) }
+    (text, here)
+}
+
+/// The part of `r` from byte `a` to `b` of those pieces.
+pub fn word_part(p: page.Page, r: Range, a: u64, b: u64) -> Range {
+    let starts: Vec<u64> = []
+    let n: u64 = 0
+    for k in r.from.span..=r.to.span { starts.push(n); n += p.spans[k].text.len() }
+    let from = spot_in(starts, r.from.page, a, false)
+    let to = spot_in(starts, r.from.page, b, true)
+    let out = Range { from: Spot { span: from.span + r.from.span, ..from }, to: Spot { span: to.span + r.from.span, ..to } }
+    Range { from: if before(out.from, r.from) { r.from } else { out.from }, to: if before(r.to, out.to) { r.to } else { out.to } }
+}
+
+priv const MAX_HITS: u64 = 10000
+
+pub fn before(a: Spot, b: Spot) -> bool {
+    if a.page != b.page { return a.page < b.page }
+    if a.span != b.span { return a.span < b.span }
+    a.at < b.at
+}
+
+/// The place in page `i`'s text nearest a point.
+pub fn spot_at(p: page.Page, i: u64, x: f64, y: f64) -> Option<Spot> {
+    let best: Option<u64> = .None
+    let least = 0.0f64
+    for k in 0..p.spans.len() {
+        let s = p.spans[k]
+        let up = if y < s.y { s.y - y } else if y > s.y + s.h { y - s.y - s.h } else { 0.0 }
+        let along = if x < s.x { s.x - x } else if x > s.x + s.w { x - s.x - s.w } else { 0.0 }
+        // The line comes first: past a line's end means its last word, not one below.
+        let far = up * 1000.0 + along
+        if best.is_none() || far < least {
+            best = .Some(k)
+            least = far
+        }
+    }
+    let .Some(k) = best else { return .None }
+    let s = p.spans[k]
+    let share = if s.w > 0.0 { (x - s.x) / s.w } else { 0.0 }
+    if right_to_left(s.text) { share = 1.0 - share }
+    // The gap between two letters that's nearest.
+    let all = room_of(s.text, s.text.len())
+    let letter: u64 = 0
+    let past = 0.0f64
+    for c in s.text.chars() {
+        let w = letter_room(c) / all
+        if share < past + w / 2.0 { break }
+        past += w
+        letter += 1
+    }
+    .Some(Spot { page: i, span: k, at: byte_of(s.text, letter) })
+}
+
+/// About how wide a letter is beside a plain one. The page only says how wide its whole word is.
+priv fn letter_room(c: u32) -> f64 {
+    match c {
+        ' ' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' | 'i' | 'j' | 'l' => 0.5
+        'f' | 't' | 'r' | 'I' | '(' | ')' | '[' | ']' | '/' | '-' => 0.68
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 1.55
+        _ => if c >= 'A' && c <= 'Z' { 1.22 } else if c >= 0x2e80 { 2.0 } else { 1.0 }
+    }
+}
+
+/// How far into a text byte `at` is. A space at its end isn't part of the width a page gives.
+priv fn room_of(s: str, at: u64) -> f64 {
+    let end = s.len()
+    if s.ends_with(" ") && end > 1 { end -= 1 }
+    let out = 0.0f64
+    for c in s[0..std.num.min(at, end)].clone().chars() { out += letter_room(c) }
+    out
+}
+
+/// How wide a button or a name has to be for its words, which are set a little apart.
+pub fn wide_as(s: str) -> f32 { (room_of(s, s.len()).to_f32() * 7.3).ceil() + 3.0 }
+
+/// How wide each letter from the space on is in Figtree, in thousandths of its size.
+priv const ADVANCES: [u16; 95] = [247, 298, 320, 629, 564, 786, 644, 200, 352, 352, 481, 623, 226, 417, 208, 389, 641, 413, 559, 544, 621, 575, 566, 537, 614, 566, 253, 259, 623, 623, 623, 504, 989, 677, 611, 721, 688, 592, 543, 760, 751, 271, 515, 610, 520, 846, 774, 776, 579, 780, 626, 614, 552, 708, 693, 960, 614, 604, 641, 324, 389, 324, 551, 438, 221, 510, 586, 541, 586, 546, 369, 587, 558, 232, 269, 485, 220, 851, 558, 580, 591, 578, 338, 466, 378, 558, 520, 784, 475, 526, 492, 385, 258, 385, 567]
+
+/// How wide words are in Figtree at a size.
+pub fn said_wide(s: str, size: f32) -> f32 {
+    let n: u64 = 0
+    for c in s.chars() { n += if c >= 0x20 && c < 0x7f { ADVANCES[c.to_u64() - 0x20].to_u64() } else if c == 0x2026 { 613 } else if c == 0x2190 || c == 0x2192 || c >= 0x2e80 { 1000 } else { 580 } }
+    n.to_f32() * size / 1000.0
+}
+
+pub fn letters_in(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.is_char_boundary(i) { n += 1 } }
+    n
+}
+
+/// Where letter `letter` starts, or the end of the text.
+pub fn byte_of(s: str, letter: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if !s.is_char_boundary(i) { continue }
+        if n == letter { return i }
+        n += 1
+    }
+    s.len()
+}
+
+priv fn right_to_left(s: str) -> bool {
+    for c in s.chars() {
+        if (c >= 0x590 && c < 0x900) || (c >= 0xfb1d && c < 0xff00) { return true }
+        if c >= 'A' { return false }
+    }
+    false
+}
+
+/// The boxes that cover `r` on page `i`.
+pub fn marks(p: page.Page, i: u64, r: Range) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    if i < r.from.page || i > r.to.page { return out }
+    let first = if i == r.from.page { r.from.span } else { 0 }
+    let last = if i == r.to.page { r.to.span } else { p.spans.len() }
+    for k in first..=last {
+        if k >= p.spans.len() || out.len() >= 2000 { break }
+        let s = p.spans[k]
+        if s.text == "" { continue }
+        let a = if i == r.from.page && k == r.from.span { share_of(s.text, r.from.at) } else { 0.0 }
+        let b = if i == r.to.page && k == r.to.span { share_of(s.text, r.to.at) } else { 1.0 }
+        if b <= a { continue }
+        let left = if right_to_left(s.text) { 1.0 - b } else { a }
+        let m = Mark { x: s.x + left * s.w, y: s.y, w: (b - a) * s.w, h: s.h }
+        if out.len() > 0 && !(p.spans[k - 1].text == "") && !new_line(p.spans[k - 1], s) { if with_gap(out[out.len() - 1], m) is .Some(both) { out[out.len() - 1] = both; continue } }
+        out.push(m)
+    }
+    out
+}
+
+/// Two pieces of a line as one, with the space between them.
+priv fn with_gap(a: Mark, b: Mark) -> Option<Mark> {
+    let apart = std.f64.max(b.x - a.x - a.w, a.x - b.x - b.w)
+    if apart > std.f64.max(a.h, b.h) || (a.h - b.h).abs() > a.h * 0.3 || (a.y - b.y).abs() > a.h * 0.3 { return .None }
+    let (x, y) = (std.f64.min(a.x, b.x), std.f64.min(a.y, b.y))
+    .Some(Mark { x: x, y: y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y })
+}
+
+priv fn share_of(s: str, at: u64) -> f64 { std.f64.min(room_of(s, at) / std.f64.max(room_of(s, s.len()), 0.1), 1.0) }
+
+/// The words in `r`, with a new line wherever the page has one.
+/// With two versions side by side, only what's in the one the range starts in.
+pub fn text_of(doc: page.Doc, r: Range, sides: bool = false) -> str {
+    let side = if sides && r.from.page < doc.pages.len() && r.from.span < doc.pages[r.from.page].spans.len() { (doc.pages[r.from.page].spans[r.from.span].para ?? 0) % 2 } else { 0 }
+    let out = ""
+    for i in r.from.page..=r.to.page {
+        if i >= doc.pages.len() { break }
+        let spans = doc.pages[i].spans
+        let first = if i == r.from.page { r.from.span } else { 0 }
+        let last = if i == r.to.page { r.to.span } else { spans.len() }
+        if i > r.from.page { out.push("\n") }
+        for k in first..=last {
+            if k >= spans.len() { break }
+            let s = spans[k]
+            if sides && (s.para ?? 0) % 2 != side { continue }
+            if k > first && new_line(spans[k - 1], s) {
+                // The lines of a paragraph are one, wherever they broke here.
+                if s.para.is_some() && spans[k - 1].para == s.para { if !out.ends_with(" ") && !goes_on(out, s.text) { out.push(" ") } }
+                else { while out.ends_with(" ") { out = out[0..(out.len() - 1)].clone() }; out.push("\n") }
+            }
+            let a = if i == r.from.page && k == r.from.span { r.from.at } else { 0 }
+            let b = if i == r.to.page && k == r.to.span { r.to.at } else { s.text.len() }
+            if a < b && b <= s.text.len() { out.push(s.text[a..b]) }
+        }
+    }
+    out
+}
+
+priv fn new_line(a: page.Span, b: page.Span) -> bool {
+    let middle = b.y + b.h / 2.0
+    middle < a.y || middle > a.y + a.h
+}
+
+/// `s` in small letters, each as many bytes as it was, so places in one are places in the other. The
+/// few letters that would change their size stay as they are.
+pub fn small(s: str) -> str {
+    if std.text.is_ascii(s) { return s.lower() }
+    let out = ""
+    for c in s.chars() {
+        let own = std.text.from_scalar(c)
+        let low = std.text.from_scalar(std.text.lower_char(c))
+        out.push(if low.len() == own.len() { low } else { own })
+    }
+    out
+}
+
+/// What's looked for, as `Want.all` compares it.
+pub struct Want {
+    priv text: str
+    /// Only signs were typed, so those are looked for.
+    priv signs: bool
+}
+
+pub fn wanted(query: str) -> Want {
+    let at: Vec<u32> = []
+    let plain = alike(query, false, mut at)
+    if plain != "" || query == "" { Want { text: plain, signs: false } } else { Want { text: alike(query, true, mut at), signs: true } }
+}
+
+/// Vowel signs, and the line that stretches a word. People often leave them out.
+priv fn is_sign(c: u32) -> bool { (c >= 0x64b && c <= 0x65f) || c == 0x670 || c == 0x640 }
+
+/// `s` in small letters, with those people write either way made the same. `at` gets where each byte
+/// of it came from, or nothing when that's the same place.
+priv fn alike(s: str, signs: bool, mut at: Vec<u32>) -> str {
+    if std.text.is_ascii(s) { return s.lower() }
+    let out = ""
+    let i: u32 = 0
+    for c in s.chars() {
+        let here = i
+        i += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if !signs && (is_sign(c) || c == 0xad) { continue }
+        let same: u32 = match c {
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا'
+            'ى' | 'ی' => 'ي'
+            'ک' => 'ك'
+            'ة' => 'ه'
+            0x3000 => ' '
+            _ => if c >= 0x660 && c < 0x66a { c - 0x660 + '0' } else if c >= 0x6f0 && c < 0x6fa { c - 0x6f0 + '0' } else if c > 0xff00 && c < 0xff5f { std.text.lower_char(std.text.Char(c - 0xfee0)) } else { std.text.lower_char(c) }
+        }
+        let was = out.len()
+        out.push_scalar(same)
+        for _ in was..out.len() { at.push(here) }
+    }
+    at.push(i)
+    out
+}
+
+/// The places in `s` that say it, from byte `from` on: where each starts and ends.
+pub fn Want.all(w: Want, s: str, from: u64 = 0, most: u64 = MAX_HITS) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if w.text == "" { return out }
+    let back: Vec<u32> = []
+    let text = alike(s[from..s.len()], w.signs, mut back)
+    let at: u64 = 0
+    while out.len() < most {
+        let hit: Option<u64> = try text.find_from(w.text, at)
+        let .Some(k) = hit else { break }
+        at = k + w.text.len()
+        out.push(if back.is_empty() { (from + k, from + at) } else { (from + back[k].to_u64(), from + back[at].to_u64()) })
+    }
+    out
+}
+
+/// Whether all of `s` says it.
+pub fn Want.is(w: Want, s: str) -> bool { w.all(s, 0, 1).contains((0, s.len())) }
+
+pub fn Want.is_in(w: Want, s: str) -> bool { w.all(s, 0, 1).len() > 0 }
+
+/// Adds the places `f.query` is on page `i`, also where it runs over a line's end.
+pub fn search_page(mut f: Find, p: page.Page, i: u64) {
+    for r in found_in(wanted(f.query), p.spans.view_of(), i) { if f.hits.len() < MAX_HITS { f.hits.push(r) } }
+}
+
+/// The places in the text of page `i` that say it. A line that ends in a hyphen is read both ways: the
+/// hyphen can be the word's own, as in well-known, or be there because the word was split.
+fn found_in(want: Want, spans: [page.Span], i: u64) -> Vec<Range> {
+    let out: Vec<Range> = []
+    for whole in [false, true] {
+        let text = ""
+        let starts: Vec<u64> = []
+        let splits: Vec<u64> = []
+        for k in 0..spans.len() {
+            if k > 0 {
+                // A cell or a paragraph and the next stay apart.
+                if spans[k - 1].para != spans[k].para { text.push("\n") }
+                else if new_line(spans[k - 1], spans[k]) {
+                    let cut = hyphen_of(text, spans[k].text)
+                    if cut is .Some(at) { if whole { text = text[0..at].clone(); splits.push(at) } else { text = text.trim_end_view().to_owned() } }
+                    else if !text.ends_with(" ") && !goes_on(text, spans[k].text) { text.push(" ") }
+                }
+            }
+            starts.push(text.len())
+            text.push(spans[k].text)
+        }
+        if whole && splits.is_empty() { break }
+        let s: u64 = 0
+        for (from, to) in want.all(text) {
+            // The rest was found the first time.
+            while whole && s < splits.len() && splits[s] <= from { s += 1 }
+            if whole && (s == splits.len() || splits[s] >= to) { continue }
+            let r = Range { from: spot_in(starts, i, from, false), to: spot_in(starts, i, to, true) }
+            let k = out.len()
+            while whole && k > 0 && before(r.from, out[k - 1].from) { k -= 1 }
+            if k == out.len() { out.push(r) } else { let _: Option<()> = try out.insert(k, r) }
+        }
+    }
+    out
+}
+
+/// Where the hyphen is that `a` ends in, when the word it's in goes on in `b`.
+fn hyphen_of(a: str, b: str) -> Option<u64> {
+    let t = a.trim_end_view()
+    if t.len() < 2 { return .None }
+    let at = t.floor_char_boundary(t.len() - 1)
+    let sign = std.text.decode_char(t, at).c
+    if at == 0 || sign != '-' && sign != 0x2010 && sign != 0xad { return .None }
+    let left = std.text.decode_char(t, t.floor_char_boundary(at - 1)).c
+    let next = std.text.decode_char(if b == "" { " " } else { b }, 0).c
+    if std.text.is_alphanumeric(left) && std.text.is_alphanumeric(next) { .Some(at) } else { .None }
+}
+
+/// Chinese and Japanese have no space where a line ends.
+priv fn goes_on(a: str, b: str) -> bool {
+    if a == "" || b == "" { return false }
+    textpage.goes_unspaced(std.text.decode_char(a, a.floor_char_boundary(a.len() - 1)).c) && textpage.goes_unspaced(std.text.decode_char(b, 0).c)
+}
+
+/// An end that falls between two spans belongs to the first.
+priv fn spot_in(starts: Vec<u64>, page: u64, at: u64, end: bool) -> Spot {
+    let k: u64 = 0
+    for i in 0..starts.len() {
+        if starts[i] < at || (!end && starts[i] == at) { k = i }
+    }
+    Spot { page: page, span: k, at: at - starts[k] }
+}

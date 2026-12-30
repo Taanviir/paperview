@@ -1,0 +1,207 @@
+/// Opening, saving and closing files as the window does it, on a made-up disk and without a window.
+namespace paperview
+
+/// A file of each kind the app shows, by path. The PDF is made with the app's own writer.
+priv fn lay_files() needs { std.sys.Fs, media.MemoryPlayer } fails { std.sys.IoError, image.Error, pdfsave.Error, zip.Error } {
+    std.sys.Fs.make_dir_all("/d")?
+    std.sys.Fs.write("/d/a.txt", std.bytes.of_str("one\ntwo\n"))?
+    std.sys.Fs.write("/d/a.md", std.bytes.of_str("# Plan\n\nSee [the end](#end).\n\n# End\n"))?
+    std.sys.Fs.write("/d/a.py", std.bytes.of_str("if x:\n    y()\n"))?
+    std.sys.Fs.write("/d/a.csv", std.bytes.of_str("Item,Price\nDesk,120\n"))?
+    std.sys.Fs.write("/d/a.svg", std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg' width='40' height='30'><rect width='40' height='30'/></svg>"))?
+    std.sys.Fs.write("/d/a.html", std.bytes.of_str("<h1>Hi</h1>"))?
+    std.sys.Fs.write("/d/a.eml", std.bytes.of_str("Subject: x\n\nHello"))?
+    std.sys.Fs.write_atomic("/d/a.gif", gif(2, 5, .Some(0)).view_of())?
+    std.sys.Fs.write_atomic("/d/a.png", image.png_encode(image.Image { w: 90, h: 60, pixels: Vec.filled<u8>(90 * 60 * 4, 255) })?.view_of())?
+    let z = zip.Archive.new()
+    z.put("in.txt", b"x"[..], .Stored)?
+    std.sys.Fs.write_atomic("/d/a.zip", z.to_bytes().view_of())?
+    let blank = page.Page { w: 600.0, h: 800.0 }
+    std.sys.Fs.write_atomic("/d/a.pdf", pdfsave.from_pages(page.Doc { pages: [blank.clone(), blank.clone()] }, paint.Faces.new(), pdfsave.Extras {}).view_of())?
+    media.MemoryPlayer.add("/d/a.mp3", media.Clip { duration: 60.0 })
+    std.sys.Fs.write("/d/a.mp3", std.bytes.of_str("x"))?
+}
+
+priv fn plain_window() -> State { State { win_w: 1100.0, win_h: 800.0, copies: "/tmp/copies", linux: true } }
+
+/// What of a file is on show, as words, so that anything left over from one before stands out.
+priv fn on_show(s: State) -> str {
+    let out = ""
+    for (name, on) in [("pages", s.doc.pages.len() > 0), ("leaves", s.leaves.len() > 0), ("table", s.table.is_some()), ("web", s.web.is_some()), ("letter", s.letter.is_some()), ("playing", s.playing.is_some()), ("moving", s.moving.is_some()), ("pack", s.pack.is_some()), ("edit", s.edit.is_some()), ("stamps", s.stamps.len() > 0), ("form", s.form.is_some()), ("find", s.find.is_some()), ("heads", s.heads.len() > 0), ("places", s.places.len() > 0), ("code", s.code), ("note", s.note != ""), ("signable", s.signable), ("changed", s.changed), ("compare", s.compare.is_some()), ("turn", s.turn > 0), ("selected", s.selected.is_some())] { if on { out.push("$name ") } }
+    out.trim().clone()
+}
+
+/// Every kind of file, and what shows of it.
+priv const SHOWN: [(str, str); 12] = [
+    ("/d/a.txt", "pages leaves"), ("/d/a.md", "pages leaves heads places"), ("/d/a.py", "pages leaves code"), ("/d/a.csv", "table"), ("/d/a.svg", "pages leaves signable"), ("/d/a.html", "web")
+    ("/d/a.eml", "web letter"), ("/d/a.gif", "pages leaves moving signable"), ("/d/a.png", "pages leaves signable"), ("/d/a.zip", "pack"), ("/d/a.pdf", "pages leaves signable"), ("/d/a.mp3", "playing")
+]
+
+test "every kind of file opens after every other, with nothing left over, and closes clean" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        for (first, _) in SHOWN {
+            for (then, want) in SHOWN {
+                let s = plain_window()
+                let desk = Desk {}
+                open_path(mut s, mut r, mut desk, first, "", How {}, .None)
+                s.changed = true
+                s.turn = 1
+                s.find = .Some(Find {})
+                s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
+                open_path(mut s, mut r, mut desk, then, "", How {}, .None)
+                assert s.path == then && on_show(s) == want
+                s.todo.clear()
+                shut_file(mut s, mut r, mut desk)
+                assert s.path == "" && on_show(s) == "" && s.todo == [Todo.Browse { dir: "/d" }]
+            }
+        }
+    }
+}
+
+test "a file from a zip that came from outside keeps the window to itself, there and back" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        s.tree.root = "/elsewhere"
+        open_path(mut s, mut r, mut desk, "/d/a.zip", "", How { outside: true }, .None)
+        assert s.alone
+        s.came.push(("/tmp/copies/1/in.txt", "/d/a.zip"))
+        std.sys.Fs.make_dir_all("/tmp/copies/1")?
+        std.sys.Fs.write("/tmp/copies/1/in.txt", std.bytes.of_str("x"))?
+        open_path(mut s, mut r, mut desk, "/tmp/copies/1/in.txt", "", How {}, .None)
+        assert s.alone && came_from(s, s.path) == .Some("/d/a.zip")
+        open_path(mut s, mut r, mut desk, "/d/a.zip", "", How {}, .None)
+        assert s.alone && s.path == "/d/a.zip"
+    }
+}
+
+test "a file that's gone or damaged says so, and one that's gone leaves the open one alone" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        open_path(mut s, mut r, mut desk, "/d/gone.pdf", "", How {}, .None)
+        assert s.path == "/d/a.png" && on_show(s) == "pages leaves signable" && s.toast.contains("gone.pdf")
+        for name in ["b.png", "b.pdf", "b.docx", "b.xlsx", "b.pptx", "b.zip", "b.svg", "b.gif", "b.txt"] {
+            std.sys.Fs.write_atomic("/d/$name", b"\x00\x01\x02\x03\x00\xff\x00"[..])?
+            open_path(mut s, mut r, mut desk, "/d/$name", "", How {}, .None)
+            assert s.path == "/d/$name" && on_show(s) == "note" && s.note.contains(name)
+        }
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        assert on_show(s) == "pages leaves signable"
+    }
+}
+
+test "a file opens where it was left, and closing one forgets it as the last" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        std.sys.Fs.write("/d/long.txt", std.bytes.of_str("line\n".repeat(2000)))?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/long.txt", "", How {}, .None)
+        s.scroll = 3000.0
+        settle(mut s)
+        let left = s.scroll
+        keep_spot(mut s)
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        open_path(mut s, mut r, mut desk, "/d/long.txt", "", How {}, .None)
+        back_to_spot(mut s)
+        assert left > 2000.0 && (s.scroll - left).abs() < 2.0
+    }
+}
+
+test "saving asks for a name, writes a copy with what was added, and goes on to it" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        for (path, kind) in [("/d/a.png", "png"), ("/d/a.pdf", "pdf")] {
+            let before = std.sys.Fs.read(path)?
+            let s = plain_window()
+            let desk = Desk {}
+            open_path(mut s, mut r, mut desk, path, "", How {}, .None)
+            save_all(mut s)
+            assert s.toast.contains("Nothing to save") && s.todo.is_empty()
+            s.stamps.push(Stamp { kind: .Signature, page: 0, x: 5.0, y: 5.0, w: 20.0, h: 10.0, picture: page.Picture { w: 2, h: 1, rgba: [255u8, 0, 0, 255, 255, 0, 0, 255] } })
+            s.changed = true
+            let to = "/d/new/b.$kind"
+            // Another file is open by the time the name is chosen.
+            chosen(mut s, desk, jobs, .Copy { of: "/d/other" }, to)
+            assert s.saving.is_none() && s.changed && s.toast.contains("Another file")
+            chosen(mut s, desk, jobs, .Copy { of: path.clone() }, to)
+            assert s.saving.is_some() && !s.changed
+            let why = "no copy"
+            if jobs.try_recv() is .Ok(job) { if job is .Copy { what } { why = write_copy(what, Places {}) } }
+            assert why == "" && std.sys.Fs.read(path)? == before && std.sys.Fs.read(to)? != before
+            copied(mut s, to, true)
+            assert s.todo.contains(Todo.OpenPath { path: to.clone() }) && s.saving.is_none()
+            open_path(mut s, mut r, mut desk, to, "", How {}, .None)
+            assert s.path == to && on_show(s).starts_with("pages leaves") && s.note == ""
+        }
+    }
+}
+
+test "text that's typed is saved, unless the file was changed by something else meanwhile" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/a.txt", "", How {}, .None)
+        start_edit(mut s)
+        type_one(mut s, "x")
+        // Closing asks first, and saving from there goes on to closing.
+        s.over = .Leave(.Close)
+        save_all(mut s)
+        assert std.sys.Fs.read_text("/d/a.txt")? == "xone\ntwo\n" && s.todo == [Todo.CloseFile] && s.over is .None
+        s.todo.clear()
+        type_one(mut s, "y")
+        std.sys.Fs.write("/d/a.txt", std.bytes.of_str("theirs\n"))?
+        s.over = .Leave(.Close)
+        save_all(mut s)
+        // Nothing is written over, nothing is closed, and what was typed is still there.
+        assert std.sys.Fs.read_text("/d/a.txt")? == "theirs\n" && s.todo.is_empty() && typed_now(s) == "xyone\ntwo\n" && s.changed
+        assert match s.edit { .Some(d) => d.conflict, .None => false }
+    }
+}
+
+test "text left unsaved for another file is there on coming back, and quitting saves it" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/a.txt", "", How {}, .None)
+        start_edit(mut s)
+        type_one(mut s, "x")
+        put_aside(mut s)
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        assert std.sys.Fs.read_text("/d/a.txt")? == "one\ntwo\n" && s.drafts.len() == 1 && !s.changed
+        open_path(mut s, mut r, mut desk, "/d/a.txt", "", How {}, .None)
+        assert take_up(mut s) && typed_now(s) == "xone\ntwo\n" && s.changed
+        put_aside(mut s)
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        s.over = .Leave(.Quit)
+        save_all(mut s)
+        assert std.sys.Fs.read_text("/d/a.txt")? == "xone\ntwo\n" && s.todo == [Todo.Quit] && s.drafts.is_empty()
+    }
+}
+
+priv fn type_one(mut s: State, text: str) { let c = ui.Cmds<Msg>.new(); if std.mem.take(mut s.edit) is .Some(d) { d.e.typed(text); s.edit = .Some(move d) }; s.changed = true }
+
+priv fn typed_now(s: State) -> str { match s.edit { .Some(d) => d.e.text(), .None => "" } }

@@ -1,0 +1,47 @@
+namespace paperview
+
+test "a click on a video in slides takes it out to be played, and leads back" {
+    provide { std.sys.MemFs, winshell.Programs.None } {
+        let z = zip.Archive.new()
+        z.put("ppt/media/film.mp4", b"film"[..], .Stored)?
+        z.put("ppt/media/film.wmv", b"old"[..], .Stored)?
+        std.sys.Fs.make_dir_all("/m")?
+        std.sys.Fs.write_atomic("/m/a.pptx", z.to_bytes().view_of())?
+        let s = State { path: "/m/a.pptx", copies: "/tmp/copies" }
+        follow_link(mut s, "#media=ppt/media/film.mp4")
+        assert s.todo == [Todo.Clip { url: "#media=ppt/media/film.mp4", beside: false }]
+        let got = take_clip(mut s, "#media=ppt/media/film.mp4", false)
+        assert s.coming is .Unpack { to: place, .. } && place == "/tmp/copies/1/film.mp4" && s.toast == ""
+        assert take_clip(mut s, "#media=ppt/media/film.mp4", false).is_none()
+        if got is .Some(.Unpack { zip: from, file, to }) {
+            assert from == "/m/a.pptx" && to == "/tmp/copies/1/film.mp4" && inside.take_out(from, file)? == [102u8, 105, 108, 109]
+        } else { assert false }
+        s.coming = .None
+        // Neither what can't be played nor what isn't there is taken out.
+        for name in ["ppt/media/film.wmv", "ppt/slides/slide1.xml", "../../x.mp4", ""] { assert take_clip(mut s, "#media=$name", false).is_none() && s.toast != "" && s.coming is .None }
+        s.looking = true
+        assert take_clip(mut s, "#media=ppt/media/film.mp4", false).is_none()
+    }
+}
+
+test "a video plays where it is on its slide, and opens by itself from the same place" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/tmp/film.mp4", media.Clip { duration: 60.0 })
+        let s = State { win_w: 1100.0, win_h: 800.0, what: .Slides, path: "/d/a.pptx" }
+        s.doc.pages.push(page.Page { w: 720.0, h: 400.0, links: [page.Link { x: 10.0, y: 20.0, w: 300.0, h: 200.0, url: "#media=ppt/media/film.mp4" }] })
+        s.leaves.push(Leaf { w: 960.0, h: 533.0 })
+        for (to, plays) in [("/tmp/gone.mp4", false), ("/tmp/film.mp4", true)] {
+            let .Some((page, at)) = clip_place(s, "#media=ppt/media/film.mp4") else { assert false; return }
+            s.coming = .Unpack { from: "/d/a.pptx", to: to.clone(), put: .Slide { page: page, at: move at } }
+            taken_out(mut s, "/d/a.pptx", to, "")
+            // One the player can't start opens by itself.
+            assert s.clip.is_some() == plays && s.coming is .None && s.todo.len() == 1
+        }
+        s.todo.clear()
+        let .Some(c) = s.clip else { assert false; return }
+        assert c.page == 0 && c.at.w == 300.0
+        whole_clip(mut s)
+        assert s.clip.is_none() && s.todo == [Todo.OpenPath { path: "/tmp/film.mp4", how: How { play: true } }] && s.spots[0].path == "/tmp/film.mp4"
+        assert clip_place(s, "#media=else").is_none()
+    }
+}

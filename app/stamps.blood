@@ -1,0 +1,502 @@
+/// What the user puts on pages: signatures, lines of text, notes and highlights.
+namespace paperview
+
+@derive(Eq, std.Json)
+pub enum StampKind {
+    /// Any picture.
+    Signature
+    Text { text: str, look: Wording }
+    Note { text: str }
+    Highlight { how: MarkHow, boxes: Vec<Mark>, rgb: u32, text: str }
+    Shape { form: Figure, look: Stroke }
+    /// Covers a part of the page, and what's under it goes from the copy.
+    Cover { rgb: u32 }
+    Link { to: str }
+    Field { kind: NewField, name: str, choices: str, needed: bool }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum MarkHow { Highlight, Underline, Strike }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Flush { Start, Left, Center, Right }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum NewField { Line, Lines, Tick, Pick }
+
+/// How words on a page look, and the words of the PDF they're there instead of.
+@derive(Eq, std.Json)
+pub struct Wording {
+    pub size: f64 = TEXT_SIZE
+    pub rgb: u32 = 0x111111
+    /// Empty for the usual one.
+    pub family: str = ""
+    pub bold: bool = false
+    pub italic: bool = false
+    pub side: Flush = .Start
+    /// Lines go on in the next after this much. 0 for no end.
+    pub width: f64 = 0.0
+    pub lead: f64 = 0.0
+    pub gap: f64 = 0.0
+    pub rtl: Option<bool> = .None
+    /// Its place is where the first line stands, or where it ends on the right, until it's been laid out.
+    pub stands: bool = false
+    pub ends: bool = false
+    /// The PDF's own font, as `pdfsave` numbers them, or 0.
+    pub own: u32 = 0
+    /// Where the words of the PDF were that go from the copy, on `of`.
+    pub was: Vec<Mark> = []
+    pub of: u64 = 0
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Dot { pub x: f64, pub y: f64 }
+
+/// Points are parts of the box the shape is in, from 0 to 1.
+@derive(Eq, std.Json)
+pub enum Figure {
+    Pen { strokes: Vec<Vec<Dot>> }
+    Line { from: Dot, to: Dot, arrow: bool }
+    Box
+    Ellipse
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Stroke { pub rgb: u32 = 0xe5242a, pub thick: f64 = 2.0, pub outline: bool = true, pub fill: Option<u32> = .None }
+
+/// In points on its page.
+pub struct Stamp {
+    pub kind: StampKind
+    pub page: u64
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+    pub picture: page.Picture = page.Picture { w: 0, h: 0, rgba: [] }
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// `picture` or its place on the graphics card is out of date.
+    pub stale: bool = true
+    /// How many pixels wide a signature's picture on the graphics card is.
+    pub wide: u64 = 0
+    /// Which one it is, also after another's gone or it's been taken back.
+    pub id: u64 = 0
+    /// Its picture's place among those that were put on a page, from 1.
+    pub ink: u64 = 0
+    /// Where the caret can stand in its words: a byte, left, top and height.
+    pub carets: Vec<(u64, f64, f64, f64)> = []
+    /// Where its picture is, from its top left.
+    pub shown: Mark = Mark { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// What a stamp is held by: itself, its corner, the side of words, or an end of a line.
+@derive(Copy, Eq, Show)
+pub enum Grip { Move, Corner, Side, From, To }
+
+/// A stamp being dragged: which, where it was taken hold of, and by what.
+@derive(Copy)
+pub struct Held { pub index: u64, pub dx: f64, pub dy: f64, pub grip: Grip = .Move }
+
+/// The signature being drawn, in window units from the pad's top left.
+pub struct Pad {
+    pub strokes: Vec<Vec<(f32, f32)>> = []
+    pub down: bool = false
+    /// A picture of a signature, instead of one drawn here.
+    pub loaded: Option<page.Picture> = .None
+    /// Kept for next time.
+    pub keep: bool = true
+    /// The kept one under the mouse.
+    pub over: Option<u64> = .None
+    pub stale: bool = true
+}
+
+pub const PAD_W: f32 = 640.0
+pub const PAD_H: f32 = 213.0
+pub const TEXT_SIZE: f64 = 12.0
+priv const LEAST: f64 = 12.0
+
+/// The second is what signatures are drawn in.
+pub const INKS: [u32; 3] = [0x111111, 0x1a2b6d, 0xc62828]
+pub const INK_NAMES: [str; 3] = ["Black", "Dark blue", "Red"]
+
+pub fn ink_of(rgb: u32) -> svg.Rgba8 { svg.rgba((rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255) }
+pub fn pen() -> svg.Rgba8 { ink_of(INKS[1]) }
+
+/// A signature kept for next time, and its file.
+pub struct KeptInk { pub file: str, pub picture: page.Picture, pub image: ui.ImageId = ui.ImageId.none() }
+
+pub const MOST_KEPT: u64 = 8
+
+/// A scan of a signature without its paper: what's nearly white becomes clear, unless the picture
+/// has clear parts already.
+pub fn off_paper(p: page.Picture) -> page.Picture {
+    let clear = false
+    for i in 0..p.rgba.len() / 4 { if p.rgba[i * 4 + 3] < 200 { clear = true; break } }
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let out = p.rgba.clone()
+    let x0 = w
+    let x1: u64 = 0
+    let y0 = h
+    let y1: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4
+            if !clear {
+                let least = std.num.min(std.num.min(out[i], out[i + 1]), out[i + 2]).to_u32()
+                // From paper at 215 to full ink at 135.
+                let a = if least >= 215 { 0u32 } else if least <= 135 { 255u32 } else { (215 - least) * 255 / 80 }
+                out[i + 3] = a.to_u8()
+            }
+            if out[i + 3] > 8 {
+                x0 = std.num.min(x0, x)
+                x1 = std.num.max(x1, x + 1)
+                y0 = std.num.min(y0, y)
+                y1 = y + 1
+            }
+        }
+    }
+    if x1 == 0 { return p.clone() }
+    let cut: Vec<u8> = Vec.with_capacity<u8>((x1 - x0) * (y1 - y0) * 4)
+    for y in y0..y1 { for k in (y * w + x0) * 4..(y * w + x1) * 4 { cut.push(out[k]) } }
+    page.Picture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), rgba: cut }
+}
+
+/// Turns a picture by quarters clockwise.
+pub fn turn_picture(img: image.Image, quarters: u64) -> image.Image {
+    let q = quarters % 4
+    if q == 0 { return img.clone() }
+    let w = img.w.to_u64()
+    let h = img.h.to_u64()
+    let (tw, th) = if q == 2 { (w, h) } else { (h, w) }
+    let out: Vec<u8> = Vec.with_capacity<u8>(img.pixels.len())
+    for y in 0..th {
+        for x in 0..tw {
+            let (sx, sy) = if q == 1 { (y, h - 1 - x) } else if q == 2 { (w - 1 - x, h - 1 - y) } else { (w - 1 - y, x) }
+            let i = (sy * w + sx) * 4
+            for k in 0..4u64 { out.push(img.pixels[i + k]) }
+        }
+    }
+    image.Image { w: tw.to_u32(), h: th.to_u32(), pixels: out }
+}
+
+/// The stamp under a point, the last one added first.
+pub fn stamp_at(stamps: Vec<Stamp>, page: u64, x: f64, y: f64) -> Option<Held> {
+    for back in 0..stamps.len() {
+        let i = stamps.len() - 1 - back
+        let t = stamps[i]
+        if t.page != page { continue }
+        if t.kind is .Highlight { boxes, .. } {
+            for b in boxes { if x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h { return .Some(Held { index: i, dx: 0.0, dy: 0.0 }) } }
+            continue
+        }
+        let hit = match t.kind {
+            .Shape { form, look } if form is .Pen { .. } || form is .Line { .. } => near_stroke(t, form, x, y, std.f64.max(5.25, look.thick / 2.0 + 3.0))
+            _ => x >= t.x && y >= t.y && x <= t.x + t.w && y <= t.y + t.h
+        }
+        if hit { return .Some(Held { index: i, dx: x - t.x, dy: y - t.y }) }
+    }
+    .None
+}
+
+/// Whether a point is within `reach` of what was drawn. The box around it is mostly empty.
+priv fn near_stroke(t: Stamp, form: Figure, x: f64, y: f64, reach: f64) -> bool {
+    let all: Vec<Vec<Dot>> = match form { .Pen { strokes } => strokes.clone(), .Line { from, to, .. } => [[from, to]], _ => [] }
+    for one in all {
+        for i in 0..one.len() {
+            let (ax, ay) = on_it(t, one[if i == 0 { 0 } else { i - 1 }])
+            let (bx, by) = on_it(t, one[i])
+            let long = (bx - ax) * (bx - ax) + (by - ay) * (by - ay)
+            let k = if long == 0.0 { 0.0 } else { std.f64.clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / long, 0.0, 1.0) }
+            let (dx, dy) = (ax + k * (bx - ax) - x, ay + k * (by - ay) - y)
+            if dx * dx + dy * dy <= reach * reach { return true }
+        }
+    }
+    false
+}
+
+/// How far the handle of words is beside them, clear of the last letter.
+priv const SIDE_OUT: f64 = 3.0
+
+/// The handles of a selected stamp, by their middles.
+pub fn handles_of(t: Stamp) -> Vec<(Grip, f64, f64)> {
+    match t.kind {
+        .Text { .. } => [(.Side, t.x + t.w + SIDE_OUT, t.y + t.h / 2.0)]
+        .Note { .. } | .Highlight { .. } => []
+        .Shape { form: .Line { from, to, .. }, .. } => { let (a, b) = (on_it(t, from), on_it(t, to)); [(.From, a.0, a.1), (.To, b.0, b.1)] }
+        _ => [(.Corner, t.x + t.w, t.y + t.h)]
+    }
+}
+
+/// The handle under a point, `reach` around its middle.
+pub fn handle_at(t: Stamp, x: f64, y: f64, reach: f64) -> Option<Grip> {
+    for h in handles_of(t) { if (x - h.1).abs() <= reach && (y - h.2).abs() <= reach { return .Some(h.0) } }
+    .None
+}
+
+/// Moves or resizes a stamp to follow the mouse. It stays on its page, and keeps its shape.
+pub fn drag_stamp(mut t: Stamp, h: Held, x: f64, y: f64, page_w: f64, page_h: f64) {
+    if t.kind is .Highlight { .. } { return }
+    if h.grip == .Side && t.kind is .Text { text, look } {
+        // Only how long its lines are: their size stays.
+        let words = text.clone()
+        let kept = look.clone()
+        kept.width = std.f64.clamp(x - SIDE_OUT - t.x, 20.0, page_w - t.x)
+        t.kind = .Text { text: words, look: kept }
+        t.stale = true
+        return
+    }
+    if h.grip == .From || h.grip == .To {
+        let .Shape { form, look } = t.kind else { return }
+        let .Line { from, to, arrow } = form else { return }
+        let (a, b) = (on_it(t, from), on_it(t, to))
+        let now = (std.f64.clamp(x, 0.0, page_w), std.f64.clamp(y, 0.0, page_h))
+        if h.grip == .From { a = now } else { b = now }
+        let kept = look
+        t.x = std.f64.min(a.0, b.0)
+        t.y = std.f64.min(a.1, b.1)
+        t.w = std.f64.max((a.0 - b.0).abs(), 1.0)
+        t.h = std.f64.max((a.1 - b.1).abs(), 1.0)
+        t.kind = .Shape { form: .Line { from: Dot { x: (a.0 - t.x) / t.w, y: (a.1 - t.y) / t.h }, to: Dot { x: (b.0 - t.x) / t.w, y: (b.1 - t.y) / t.h }, arrow: arrow }, look: kept }
+        t.stale = true
+        return
+    }
+    let whole = t.kind is .Signature || t.kind is .Shape { form: .Pen { .. }, .. }
+    if h.grip == .Corner && !whole {
+        t.w = std.f64.max(std.f64.min(x, page_w) - t.x, 4.0)
+        t.h = std.f64.max(std.f64.min(y, page_h) - t.y, 4.0)
+        t.stale = true
+        return
+    }
+    if h.grip == .Corner {
+        let shape = t.h / t.w
+        let w = std.f64.max(x - t.x, LEAST)
+        w = std.f64.min(w, page_w - t.x)
+        w = std.f64.min(w, (page_h - t.y) / shape)
+        t.w = w
+        t.h = w * shape
+        if !(t.kind is .Signature) { t.stale = true }
+        return
+    }
+    t.x = std.f64.max(std.f64.min(x - h.dx, page_w - t.w), 0.0)
+    t.y = std.f64.max(std.f64.min(y - h.dy, page_h - t.h), 0.0)
+}
+
+/// What was drawn on the pad as a page the size of the pad.
+pub fn pad_page(p: Pad, ink: svg.Rgba8) -> page.Page {
+    let out = page.Page { w: PAD_W.to_f64(), h: PAD_H.to_f64() }
+    for s in p.strokes {
+        if s.is_empty() { continue }
+        let cmds: Vec<svg.PathCmd> = [.Move { x: s[0].0.to_f64(), y: s[0].1.to_f64() }]
+        if s.len() == 1 { cmds.push(.Line { x: s[0].0.to_f64() + 0.1, y: s[0].1.to_f64() }) }
+        // Through the middles between points, so the line bends instead of having corners.
+        for i in 1..s.len() {
+            let (ax, ay) = s[i - 1]
+            let (bx, by) = s[i]
+            cmds.push(.Quad { cx: ax.to_f64(), cy: ay.to_f64(), x: ((ax + bx) / 2.0).to_f64(), y: ((ay + by) / 2.0).to_f64() })
+        }
+        // And up to the pen itself.
+        if s.len() > 1 { let last = s[s.len() - 1]; cmds.push(.Line { x: last.0.to_f64(), y: last.1.to_f64() }) }
+        out.ops.push(.Stroke {
+            cmds: cmds, style: svg.StrokeStyle { width: 2.6, cap: .Round, join: .Round, miter_limit: 4.0 }
+            dash: [], dash_at: 0.0, paint: .Solid { color: ink }
+        })
+    }
+    out
+}
+
+/// Turns black on white into `ink` on nothing, trimmed to a little around what was drawn. None if that's nothing.
+pub fn cut_out(b: paint.Bitmap, ink: svg.Rgba8, trim: bool) -> Option<page.Picture> {
+    let w = b.w.to_u64()
+    let h = b.h.to_u64()
+    let x0 = w
+    let x1: u64 = 0
+    let y0 = h
+    let y1: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            if b.rgba[(y * w + x) * 4] == 255 { continue }
+            x0 = std.num.min(x0, x)
+            x1 = std.num.max(x1, x + 1)
+            y0 = std.num.min(y0, y)
+            y1 = y + 1
+        }
+    }
+    if x1 == 0 { return .None }
+    let around: u64 = 9
+    if trim { x0 -= std.num.min(x0, around); y0 -= std.num.min(y0, around); x1 = std.num.min(x1 + around, w); y1 = std.num.min(y1 + around, h) } else { x0 = 0; x1 = w; y0 = 0; y1 = h }
+    let out: Vec<u8> = Vec.with_capacity<u8>((x1 - x0) * (y1 - y0) * 4)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            out.push(ink.r)
+            out.push(ink.g)
+            out.push(ink.b)
+            out.push(255 - b.rgba[(y * w + x) * 4])
+        }
+    }
+    .Some(page.Picture { w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), rgba: out })
+}
+
+/// The stamps as `pdfsave` writes them.
+pub fn pdf_items(stamps: Vec<Stamp>) -> Vec<pdfsave.Item> {
+    let out: Vec<pdfsave.Item> = []
+    for t in stamps {
+        // What goes from the page goes before anything is put on it.
+        if t.kind is .Text { look, .. } { if look.was.len() > 0 { out.push(.TakeOut { page: look.of, areas: areas_of(look.was) }) } }
+    }
+    for t in stamps { if pdf_item(t) is .Some(x) { out.push(move x) } }
+    out
+}
+
+fn areas_of(all: Vec<Mark>) -> Vec<pdfsave.Area> { [pdfsave.Area { x: b.x, y: b.y, w: b.w, h: b.h } for b in all] }
+
+/// One stamp, or nothing for words that only go or a link that leads nowhere.
+pub fn pdf_item(t: Stamp) -> Option<pdfsave.Item> {
+    let area = pdfsave.Area { x: t.x, y: t.y, w: t.w, h: t.h }
+    match t.kind {
+        .Signature => .Some(.Picture { page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, picture: t.picture.clone() })
+        .Text { text, look } => if text.trim() == "" { .None } else { .Some(.Text {
+            page: t.page, x: t.x, y: t.y, size: look.size, text: text.clone(), color: ink_of(look.rgb), family: look.family.clone(), bold: look.bold, italic: look.italic
+            align: align_of(look.side), width: look.width, rtl: look.rtl, lead: look.lead, gap: look.gap, own: look.own, stands: look.stands, ends: look.ends
+        }) }
+        .Note { text } => .Some(.Note { page: t.page, x: t.x, y: t.y, text: text.clone() })
+        .Highlight { how, boxes, rgb, text } => {
+            let areas = areas_of(boxes)
+            .Some(match how {
+                .Highlight => .Highlight { page: t.page, boxes: areas, color: ink_of(rgb), text: text.clone() }
+                .Underline => .Underline { page: t.page, boxes: areas, color: ink_of(rgb), text: text.clone() }
+                .Strike => .StrikeOut { page: t.page, boxes: areas, color: ink_of(rgb), text: text.clone() }
+            })
+        }
+        .Shape { form, look } => {
+            let shape: pdfsave.Shape = match form {
+                .Pen { strokes } => .Pen([[on_it(t, p) for p in one] for one in strokes])
+                .Line { from, to, arrow } => if arrow { .Arrow { from: on_it(t, from), to: on_it(t, to) } } else { .Line { from: on_it(t, from), to: on_it(t, to) } }
+                .Box => .Box(area)
+                .Ellipse => .Ellipse(area)
+            }
+            let closed = form is .Box || form is .Ellipse
+            .Some(.Shape {
+                page: t.page, shape: move shape, line: if look.outline || !closed { .Some(ink_of(look.rgb)) } else { .None }, thick: look.thick
+                fill: match look.fill { .Some(c) => if closed { .Some(ink_of(c)) } else { .None }, .None => .None }
+            })
+        }
+        .Cover { rgb } => .Some(.WhiteOut { page: t.page, area: area, color: ink_of(rgb) })
+        .Link { to } => match pdfsave.link_to(to, 1000000) { .Some(x) => .Some(.Link { page: t.page, area: area, to: move x }), .None => .None }
+        .Field { kind, name, choices, needed } => .Some(.Field {
+            page: t.page, area: area, name: name.clone(), needed: needed, lines: kind == .Lines, choices: if kind == .Pick { [c.trim().clone() for c in choices.split(",") if c.trim() != ""] } else { [] }
+            kind: match kind { .Line | .Lines => .Text, .Tick => .Tick, .Pick => .Pick }
+        })
+    }
+}
+
+priv fn on_it(t: Stamp, p: Dot) -> (f64, f64) { (t.x + p.x * t.w, t.y + p.y * t.h) }
+
+fn align_of(f: Flush) -> pdfsave.Align { match f { .Start => .Start, .Left => .Left, .Center => .Center, .Right => .Right } }
+
+/// "Lease.pdf" is offered as "Lease (signed).pdf".
+pub fn copy_name(path: str, word: str, ext: str) -> str {
+    let name = base_name(path)
+    let e = ext_of(path)
+    let stem = if e == "" { name.clone() } else { name[0..(name.len() - e.len() - 1)].clone() }
+    if word == "" { "$stem.$ext" } else { "$stem $word.$ext" }
+}
+
+/// The part of a line of words that a mark covers.
+pub fn marked(how: MarkHow, b: Mark) -> Mark {
+    let thin = std.f64.max(b.h * 0.07, 0.8)
+    match how { .Highlight => b, .Underline => Mark { x: b.x, y: b.y + b.h - thin * 1.5, w: b.w, h: thin }, .Strike => Mark { x: b.x, y: b.y + b.h * 0.55, w: b.w, h: thin } }
+}
+
+/// What white paper turns to under a mark. A marker is see-through, the lines aren't.
+pub fn mark_ink(how: MarkHow, rgb: u32) -> [u64; 3] {
+    let c: [u64; 3] = [(rgb >> 16).to_u64() & 255, (rgb >> 8).to_u64() & 255, rgb.to_u64() & 255]
+    if how == .Highlight { [255 - (255 - c[0]) * 45 / 100, 255 - (255 - c[1]) * 45 / 100, 255 - (255 - c[2]) * 45 / 100] } else { c }
+}
+
+/// Lays page `page`'s stamps over a picture of it, `unit` points to each pixel.
+/// What was see-through stays so where nothing covers it.
+pub fn stamp_picture(mut img: image.Image, stamps: Vec<Stamp>, page: u64, unit: f64) fails { image.Error } {
+    let iw = img.w.to_i64()
+    let ih = img.h.to_i64()
+    for t in stamps {
+        if t.page != page { continue }
+        if t.kind is .Highlight { how, boxes, rgb, .. } {
+            for whole in boxes {
+                let b = marked(how, whole)
+                let ink = mark_ink(how, rgb)
+                for y in std.f64.max(b.y / unit, 0.0).to_u64()..std.num.min(std.f64.max((b.y + b.h) / unit, 0.0).to_u64(), img.h.to_u64()) {
+                    for x in std.f64.max(b.x / unit, 0.0).to_u64()..std.num.min(std.f64.max((b.x + b.w) / unit, 0.0).to_u64(), img.w.to_u64()) {
+                        // As a marker does: white turns yellow, and black stays black.
+                        let at = (y * img.w.to_u64() + x) * 4
+                        for c in 0..3u64 { img.pixels[at + c] = if how == .Highlight { (img.pixels[at + c].to_u64() * ink[c] / 255).to_u8() } else { ink[c].to_u8() } }
+                    }
+                }
+            }
+            continue
+        }
+        if t.picture.w == 0 { continue }
+        // Words and shapes have some room around them in their picture.
+        let at = if t.shown.w > 0.0 { t.shown } else { Mark { x: 0.0, y: 0.0, w: t.w, h: t.h } }
+        let w = std.f64.max((at.w / unit).round(), 1.0).to_u32()
+        let h = std.f64.max((at.h / unit).round(), 1.0).to_u32()
+        let ink = image.resample(image.Image { w: t.picture.w, h: t.picture.h, pixels: t.picture.rgba.clone() }, w, h, .Lanczos)?
+        let x0 = ((t.x + at.x) / unit).round().to_i64()
+        let y0 = ((t.y + at.y) / unit).round().to_i64()
+        for y in 0..h.to_i64() {
+            for x in 0..w.to_i64() {
+                let dx = x0 + x
+                let dy = y0 + y
+                if dx < 0 || dy < 0 || dx >= iw || dy >= ih { continue }
+                let from = ((y * w.to_i64() + x) * 4).to_u64()
+                let to = ((dy * iw + dx) * 4).to_u64()
+                let a = ink.pixels[from + 3].to_u32()
+                if a == 0 { continue }
+                let under = img.pixels[to + 3].to_u32() * (255 - a) / 255
+                let all = a + under
+                for c in 0..3u64 {
+                    let mixed = (ink.pixels[from + c].to_u32() * a + img.pixels[to + c].to_u32() * under + all / 2) / all
+                    img.pixels[to + c] = mixed.to_u8()
+                }
+                img.pixels[to + 3] = all.to_u8()
+            }
+        }
+    }
+}
+
+/// A picture as large as it shows. The graphics card would leave out what lies between the pixels it needs, and
+/// thin lines with it.
+pub fn shrunk(p: page.Picture, wide: u64, tall: u64) -> page.Picture {
+    if wide == 0 || tall == 0 || wide >= p.w.to_u64() { return p.clone() }
+    let (w, h) = (wide.to_f64(), tall.to_f64())
+    let faces = paint.Faces.new()
+    let made: Option<paint.Bitmap> = try paint.render_clear(page.Page { w: w, h: h, ops: [.Image { image: 0, m: page.scale(w, h), alpha: 1.0 }] }, page.Doc { images: [p.clone()] }, mut faces, 1.0)
+    match made { .Some(b) => page.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() }, .None => p.clone() }
+}
+
+/// How many pixels a signature takes on the screen.
+pub fn pixels_of(s: State, t: Stamp) -> (u64, u64) {
+    let k = (shown_zoom(s) * s.scale * 4.0 / 3.0).to_f64()
+    ((t.w * k).round().to_u64(), (t.h * k).round().to_u64())
+}
+
+/// How large a kept signature is in the panel.
+pub fn kept_size(p: page.Picture) -> (f32, f32) {
+    let z = std.f32.min(std.f32.min(136.0 / p.w.to_f32(), 46.0 / p.h.to_f32()), 1.0)
+    (p.w.to_f32() * z, p.h.to_f32() * z)
+}
+
+/// The graphics card blends light, and a page is blended as its colours are written, which leaves the edges of
+/// letters darker. This gives half-clear pixels what they need to look on white paper as they'll be saved.
+pub fn for_screen(rgba: Vec<u8>) -> Vec<u8> {
+    let light: Vec<f32> = [(((i.to_f32() / 255.0) + 0.055) / 1.055).pow(2.4) for i in 0..256u64]
+    let out = rgba.clone()
+    for i in 0..rgba.len() / 4 {
+        let a = rgba[i * 4 + 3]
+        if a == 0 || a == 255 { continue }
+        let ink = std.num.min(std.num.min(rgba[i * 4], rgba[i * 4 + 1]), rgba[i * 4 + 2]).to_u64()
+        if ink > 240 { continue }
+        let want = (255 * (255 - a.to_u64()) + ink * a.to_u64()) / 255
+        out[i * 4 + 3] = ((1.0 - light[want]) / (1.0 - light[ink]) * 255.0 + 0.5).to_u8()
+    }
+    out
+}

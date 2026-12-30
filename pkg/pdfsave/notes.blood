@@ -1,0 +1,139 @@
+/// Highlights and notes, as annotations.
+namespace pdfsave
+
+/// How the names of this package's annotations begin.
+priv const OURS: str = "paperview-"
+
+priv fn put_alpha(mut out: Vec<u8>, a: u8) { put_num(mut out, a.to_f64() / 255.0, 3) }
+
+/// The entries an annotation of either kind has.
+fn Source.put_common(mut s: Source, i: u64, num: u32, area: svg.BBox, color: svg.Rgba8, text: str, when: i64) {
+    let on = s.page_nums[i]
+    if on > 0 {
+        let gen = s.gen(on)
+        s.b.out.push_str("/P $on $gen R")
+    }
+    s.b.out.push_str("/F 4/Rect[")
+    put_nums(mut s.b.out, [area.min_x, area.min_y, area.max_x, area.max_y])
+    s.b.out.push_str("]/C[")
+    put_color(mut s.b.out, color)
+    s.b.out.push(']')
+    if color.a != 255 {
+        s.b.out.push_str("/CA ")
+        put_alpha(mut s.b.out, color.a)
+    }
+    s.b.out.push_str("/Contents")
+    s.b.string(num, 0, text_bytes(text))
+    if when > 0 && when < 250_000_000_000 {
+        let day = std.time.civil_from_days(when / 86_400)
+        let left = when % 86_400
+        let date = std.bytes.of_str("D:")
+        put_padded(mut date, day.year.to_u64(), 4)
+        for n in [day.month.to_i64(), day.day.to_i64(), left / 3600, left / 60 % 60, left % 60] { put_padded(mut date, n.to_u64(), 2) }
+        date.push('Z')
+        s.b.out.push_str("/M")
+        s.b.string(num, 0, date)
+        s.b.out.push_str("/CreationDate")
+        s.b.string(num, 0, date)
+    }
+    let seed = std.bytes.of_str("$i $num $when $text")
+    let name = std.bytes.of_str(OURS)
+    for c in std.crypto.md5(seed) {
+        name.push(hex_digit(c >> 4))
+        name.push(hex_digit(c & 15))
+    }
+    s.b.out.push_str("/NM")
+    s.b.string(num, 0, name)
+}
+
+fn Source.keep_note(mut s: Source, i: u64, num: u32) {
+    let c = s.changes.remove(i) ?? Change {}
+    c.notes.push(num)
+    s.changes.insert(i, move c)
+}
+
+@derive(Copy, Eq)
+enum MarkKind { Highlight, Underline, StrikeOut }
+
+fn Source.add_mark(mut s: Source, i: u64, kind: MarkKind, boxes: [Area], color: svg.Rgba8, text: str, when: i64) {
+    let .Some(back) = inverse(shown_of(s.f.pages[i])) else { return }
+    let area = svg.bbox_empty()
+    let quads: Vec<f64> = []
+    let shape = std.bytes.of_str("/G gs ")
+    put_color(mut shape, color)
+    shape.push_str("rg\n")
+    for a in boxes {
+        if !(a.w > 0.0) || !(a.h > 0.0) || !(a.x + a.y + a.w + a.h).is_finite() || quads.len() > 80_000 { continue }
+        // Top left, top right, bottom left, bottom right: the order readers use, whatever the standard says.
+        for c in corners_of(a) {
+            let (x, y) = page.apply(back, c.0, c.1)
+            quads.push(x)
+            quads.push(y)
+            svg.bbox_include(mut area, x, y)
+        }
+        let c = corners_of(inked_part(kind, a))
+        for k in [(c[0], "m "), (c[1], "l "), (c[3], "l "), (c[2], "l h\n")] {
+            let (x, y) = page.apply(back, k.0.0, k.0.1)
+            put_nums(mut shape, [x, y])
+            shape.push_str(k.1)
+        }
+    }
+    if quads.len() == 0 { return }
+    shape.push_str("f")
+    let (num, form) = (s.b.take(), s.b.take())
+    let name = match kind { .Highlight => "Highlight", .Underline => "Underline", .StrikeOut => "StrikeOut" }
+    s.b.start(num, 0)
+    s.b.out.push_str("<</Type/Annot/Subtype/$name")
+    s.put_common(i, num, area, color, text, when)
+    s.b.out.push_str("/QuadPoints[")
+    put_nums(mut s.b.out, quads)
+    s.b.out.push_str("]/AP<</N $form 0 R>>>>")
+    s.b.end()
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/BBox[")
+    put_nums(mut dict, [area.min_x, area.min_y, area.max_x, area.max_y])
+    dict.push_str("]/Resources<</ExtGState<</G<<${if kind == .Highlight { "/BM/Multiply" } else { "" }}/ca ")
+    put_alpha(mut dict, color.a)
+    dict.push_str(">>>>>>")
+    s.b.stream(form, dict, shape)
+    s.keep_note(i, num)
+}
+
+/// The part of a line of text that gets the colour: a line as thick as the letters' own, under them or through
+/// their middle, or all of it.
+fn inked_part(kind: MarkKind, a: Area) -> Area {
+    match kind {
+        .Highlight => a
+        .Underline => Area { y: a.y + a.h * 0.9, h: a.h * 0.06, ..a }
+        .StrikeOut => Area { y: a.y + a.h * 0.55, h: a.h * 0.06, ..a }
+    }
+}
+
+/// Top left, top right, bottom left, bottom right.
+fn corners_of(a: Area) -> [(f64, f64); 4] { [(a.x, a.y), (a.x + a.w, a.y), (a.x, a.y + a.h), (a.x + a.w, a.y + a.h)] }
+
+/// A speech bubble with lines of writing in it, on a square of `NOTE_SIDE`.
+priv const NOTE_ART: str = "1 0.84 0.2 rg 0.35 0.28 0.05 RG 1 w 1 j\n2.5 16 m 15.5 16 l 15.5 5.5 l 8 5.5 l 4.5 2 l 4.5 5.5 l 2.5 5.5 l h B\n1 J 5 12.7 m 13 12.7 l 5 9 m 10.5 9 l S"
+
+fn Source.add_note(mut s: Source, i: u64, x: f64, y: f64, text: str, when: i64) {
+    let p = s.f.pages[i]
+    let .Some(back) = inverse(shown_of(p)) else { return }
+    if !(x + y).is_finite() { return }
+    let area = svg.bbox_empty()
+    for c in [(x, y), (x + NOTE_SIDE, y + NOTE_SIDE)] {
+        let (px, py) = page.apply(back, c.0, c.1)
+        svg.bbox_include(mut area, px, py)
+    }
+    let (num, form) = (s.b.take(), s.b.take())
+    s.b.start(num, 0)
+    s.b.out.push_str("<</Type/Annot/Subtype/Text/Name/Comment/Open false")
+    s.put_common(i, num, area, svg.rgba(255, 214, 51, 255), text, when)
+    s.b.out.push_str("/AP<</N $form 0 R>>>>")
+    s.b.end()
+    // Turned against the page, so the bubble is upright when the page is.
+    let turn = page.concat(page.Matrix { e: 0.0, f: 0.0, ..back }, page.Matrix { d: -1.0 })
+    let dict = std.bytes.of_str("/Type/XObject/Subtype/Form/BBox[0 0 18 18]/Resources<<>>/Matrix[")
+    put_matrix(mut dict, turn)
+    dict.push(']')
+    s.b.stream(form, dict, std.bytes.of_str(NOTE_ART))
+    s.keep_note(i, num)
+}

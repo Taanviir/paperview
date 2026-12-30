@@ -1,0 +1,302 @@
+/// The text of a page in the pieces that are changed as one: a paragraph whose lines are all alike, else what's
+/// alike on one line, so that a bold word in the middle stays bold.
+namespace pdfsave
+
+pub struct BlockLine {
+    pub x: f64
+    pub w: f64
+    /// Where its letters stand.
+    pub base: f64
+    pub size: f64
+    pub text: str
+}
+
+/// Places are in points on the page as shown.
+pub struct Block {
+    pub area: Area
+    pub lines: Vec<BlockLine>
+    /// All of it. A word broken over two lines is one again.
+    pub text: str
+    pub family: str
+    pub bold: bool
+    pub italic: bool
+    pub size: f64
+    pub color: svg.Rgba8
+    pub align: Align
+    pub rtl: bool
+    /// From one line to the next, 0 for a single line.
+    pub lead: f64
+    /// What its spaces have on top of the font's, as in a line stretched to fill its width.
+    pub gap: f64
+    /// The font's number in the file, for `Item.Text.own`. 0 when it can't be used again.
+    pub own: u32
+    /// What to take out for it to go, for `Item.TakeOut`.
+    pub spots: Vec<Area>
+}
+
+/// Letters of one font and size beside each other.
+priv struct Run {
+    x: f64
+    w: f64
+    base: f64
+    size: f64
+    font: u32
+    /// Each with its place and width.
+    letters: Vec<(str, f64, f64)>
+    colors: Vec<(svg.Rgba8, u64)>
+    rtl: bool = false
+    text: str = ""
+    /// How wide its first word is.
+    first: f64 = 0.0
+    alone: bool = false
+}
+
+priv const MOST_RUNS: u64 = 20_000
+
+/// The blocks of page `i`, from the top.
+pub fn blocks(mut f: pdfpage.File, i: u64) -> Vec<Block> needs { std.tasks.Tasks } {
+    f.near(i)
+    let letters = f.letters(i)
+    for l in mut letters { l.text = f.as_arabic(l.text) }
+    let runs = runs_in(letters)
+    let groups = grouped(mut runs)
+    [block_of(mut f, runs, g) for g in groups]
+}
+
+/// The block a click at (x, y) is on, by its place in the list.
+pub fn block_at(blocks: [Block], x: f64, y: f64) -> Option<u64> {
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        for l in b.lines { if x > l.x - 2.25 && x < l.x + l.w + 2.25 && y > l.base - l.size && y < l.base + l.size * 0.35 { return .Some(i) } }
+        if b.lines.len() > 1 && x > b.area.x && x < b.area.x + b.area.w && y > b.lines[0].base - b.size && y < b.lines[b.lines.len() - 1].base { return .Some(i) }
+    }
+    .None
+}
+
+/// The items that put `text` where a block is, in its place and looks.
+pub fn Block.changed(b: Block, page: u64, text: str) -> Vec<Item> {
+    let gone: Item = .TakeOut { page, areas: b.spots.clone() }
+    if text.trim() == "" { return [move gone] }
+    let many = b.lines.len() > 1
+    let ends = b.rtl && !many
+    [move gone, .Text {
+        page, x: if ends { b.area.x + b.area.w } else { b.area.x }, y: b.lines[0].base, size: b.size, text: text.clone(), color: b.color
+        family: b.family.clone(), bold: b.bold, italic: b.italic, align: .Start, width: if many { b.area.w + 1.0 } else { 0.0 }
+        rtl: if b.rtl { .Some(true) } else { .None }, lead: b.lead, gap: b.gap, stands: true, ends, own: b.own
+    }]
+}
+
+priv fn runs_in(letters: Vec<pdfpage.Letter>) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let open = false
+    let space: Option<(f64, f64)> = .None
+    for l in letters {
+        let text = l.text.replace("\u{200b}", "").replace("\u{ad}", "-")
+        if text == "" { continue }
+        if !l.upright || !l.seen || !(l.size > 0.0) { open = false; space = .None; continue }
+        if text.trim() == "" { if space.is_none() { space = .Some((l.x, l.w)) }; continue }
+        let gap: f64 = 0.0
+        let near = false
+        if open {
+            let r = out[out.len() - 1]
+            let last = r.letters[r.letters.len() - 1]
+            // The same letter again, a bit further, makes it look bold.
+            if last.0 == text && (last.1 - l.x).abs() < l.size * 0.1 && (r.base - l.y).abs() < l.size * 0.1 { continue }
+            let back = l.x < last.1 - l.size * 0.3
+            gap = if back { r.x - l.x - l.w } else { l.x - r.x - r.w }
+            let alike = l.font == r.font && (l.y - r.base).abs() < l.size * 0.1 && (l.size - r.size).abs() < l.size * 0.02
+            near = alike && gap < l.size * 0.9 && gap > (if back { -0.3 } else { -1.0 }) * l.size && (!back || r_to_l(text))
+        }
+        if !near {
+            out.push(Run { x: l.x, w: l.w, base: l.y, size: l.size, font: l.font, letters: [(move text, l.x, l.w)], colors: [(l.color, 1)] })
+            if out.len() >= MOST_RUNS { return out }
+        } else {
+            let n = out.len() - 1
+            let right = std.f64.max(out[n].x + out[n].w, l.x + l.w)
+            let left = std.f64.min(out[n].x, l.x)
+            if space is .Some(s) { out[n].letters.push((" ", s.0, s.1)) }
+            else if gap > l.size * 0.15 { out[n].letters.push((" ", if l.x < out[n].x { l.x + l.w } else { l.x - gap }, gap)) }
+            out[n].letters.push((move text, l.x, l.w))
+            out[n].x = left
+            out[n].w = right - left
+            let at = out[n].colors.find_index({ c => c.0 == l.color })
+            if at is .Some(k) { out[n].colors[k].1 += 1 } else { out[n].colors.push((l.color, 1)) }
+        }
+        open = true
+        space = .None
+    }
+    for r in mut out { r.read() }
+    out
+}
+
+fn r_to_l(s: str) -> bool {
+    for c in s.chars() { if right_to_left(c) { return true } }
+    false
+}
+
+/// Puts its letters in the order they're read. Files have those of Arabic and Hebrew from the left.
+priv fn Run.read(mut r: Run) {
+    let right: u64 = 0
+    for l in r.letters { if r_to_l(l.0) { right += 1 } }
+    r.rtl = right * 2 > r.letters.len()
+    if right > 0 { r.letters.sort_by { (a: (str, f64, f64), b: (str, f64, f64)) -> Ordering => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } } }
+    let order: Vec<u64> = [i for i in 0..r.letters.len()]
+    if r.rtl { order.reverse() }
+    // What runs the other way keeps its own order.
+    if right > 0 {
+        let i: u64 = 0
+        while i < order.len() {
+            let j = i
+            while j < order.len() && other_way(r.letters[order[j]].0, r.rtl) { j += 1 }
+            while j > i && !firmly(r.letters[order[j - 1]].0) { j -= 1 }
+            for h in 0..(j - i) / 2 { order.swap(i + h, j - 1 - h) }
+            i = std.num.max(j, i + 1)
+        }
+    }
+    let first = true
+    let (lo, hi) = (1.0e30f64, -1.0e30f64)
+    for k in order {
+        let l = r.letters[k]
+        if l.0 == " " { if r.text.ends_with(" ") { continue }; first = false }
+        if first { lo = std.f64.min(lo, l.1); hi = std.f64.max(hi, l.1 + l.2) }
+        r.text.push(l.0)
+    }
+    r.text = r.text.trim()
+    r.first = std.f64.max(hi - lo, 0.0)
+}
+
+priv fn other_way(s: str, rtl: bool) -> bool { if rtl { !r_to_l(s) } else { r_to_l(s) || s == " " } }
+priv fn firmly(s: str) -> bool { for c in s.chars() { return way_of(c) != .None }; false }
+
+/// Dots to a page number, or a line to write on.
+priv fn has_leaders(s: str) -> bool { s.contains("....") || s.contains(". . . .") || s.contains("____") }
+
+/// A paragraph being put together: the places of its lines among the runs.
+priv struct Group { lines: Vec<u64>, down: f64 = 0.0 }
+
+/// Lines that go on in the next one become a paragraph.
+priv fn grouped(mut runs: Vec<Run>) -> Vec<Vec<u64>> {
+    let order: Vec<u64> = [i for i in 0..runs.len()]
+    order.sort_by { (a: u64, b: u64) -> Ordering => before(runs[a], runs[b]) }
+    if runs.len() < 6000 { for i in order { runs[i].alone = stands_apart(runs, order, i) } }
+    let groups: Vec<Group> = []
+    for i in order {
+        let found: Option<u64> = .None
+        let k = groups.len()
+        let edge = groups.len() - std.num.min(groups.len(), 400)
+        while k > edge && found.is_none() && runs[i].alone && !has_leaders(runs[i].text) {
+            k -= 1
+            if goes_on(runs, groups[k], i) { found = .Some(k) }
+        }
+        if found is .Some(k) {
+            if groups[k].down == 0.0 { groups[k].down = runs[i].base - runs[groups[k].lines[groups[k].lines.len() - 1]].base }
+            groups[k].lines.push(i)
+        } else { groups.push(Group { lines: [i] }) }
+    }
+    let out: Vec<Vec<u64>> = []
+    for g in groups { if is_whole(runs, g) { out.push(g.lines.clone()) } else { for l in g.lines { out.push([l]) } } }
+    out
+}
+
+priv fn before(a: Run, b: Run) -> Ordering {
+    let (p, q) = if (a.base - b.base).abs() > 0.01 { (a.base, b.base) } else { (a.x, b.x) }
+    if p < q { .Less } else if p > q { .Greater } else { .Equal }
+}
+
+/// Nothing else is on its line beside it.
+priv fn stands_apart(runs: Vec<Run>, order: Vec<u64>, i: u64) -> bool {
+    let r = runs[i]
+    for o in order {
+        if o == i { continue }
+        let q = runs[o]
+        if q.base > r.base + r.size * 0.5 { break }
+        if (q.base - r.base).abs() < r.size * 0.5 && q.x < r.x + r.w + r.size * 2.0 && q.x + q.w > r.x - r.size * 2.0 { return false }
+    }
+    true
+}
+
+priv fn edge_of(r: Run) -> f64 { if r.rtl { r.x + r.w } else { r.x } }
+
+/// Whether a line goes on where a group ends: alike, under it, and with a first word that didn't fit above.
+priv fn goes_on(runs: Vec<Run>, g: Group, i: u64) -> bool {
+    let r = runs[i]
+    let last = runs[g.lines[g.lines.len() - 1]]
+    let down = r.base - last.base
+    if !last.alone || has_leaders(last.text) || last.font != r.font || last.rtl != r.rtl || (last.size - r.size).abs() > r.size * 0.02 || (edge_of(last) - edge_of(r)).abs() > r.size * 0.3 { return false }
+    if down < r.size * 0.9 || down > r.size * 1.9 || (g.down > 0.0 && (g.down - down).abs() > r.size * 0.12) { return false }
+    let wide = r.w
+    for l in g.lines { wide = std.f64.max(wide, runs[l].w) }
+    wide > r.size * 14.0 && last.w + r.size * 0.25 + r.first > wide - r.size * 0.5
+}
+
+/// One that goes on in a line that isn't like it, with a word in italics, can't grow without covering that.
+priv fn is_whole(runs: Vec<Run>, g: Group) -> bool {
+    if g.lines.len() < 2 { return true }
+    let last = runs[g.lines[g.lines.len() - 1]]
+    let (wide, from) = (0.0f64, 1.0e30f64)
+    for l in g.lines { wide = std.f64.max(wide, runs[l].w); from = std.f64.min(from, runs[l].x) }
+    if last.w < wide * 0.85 { return true }
+    for r in runs { if r.base > last.base + last.size * 0.5 && r.base < last.base + g.down * 1.15 && r.x < from + wide && r.x + r.w > from { return false } }
+    true
+}
+
+priv fn block_of(mut f: pdfpage.File, runs: Vec<Run>, lines: Vec<u64>) -> Block {
+    let first = runs[lines[0]]
+    let called = f.font_called(first.font)
+    let (x, right) = (1.0e30f64, -1.0e30f64)
+    let colors: Vec<(svg.Rgba8, u64)> = []
+    let text = ""
+    let out: Vec<BlockLine> = []
+    let spots: Vec<Area> = []
+    for i in lines {
+        let r = runs[i]
+        x = std.f64.min(x, r.x)
+        right = std.f64.max(right, r.x + r.w)
+        for c in r.colors { let at = colors.find_index({ k => k.0 == c.0 }); if at is .Some(k) { colors[k].1 += c.1 } else { colors.push(c) } }
+        text = if text == "" { r.text.clone() } else { joined(text, r.text) }
+        out.push(BlockLine { x: r.x, w: r.w, base: r.base, size: r.size, text: r.text.clone() })
+        // A little inside of the line, so that those above and below aren't touched.
+        spots.push(Area { x: r.x - r.size * 0.03, y: r.base - r.size * 0.62, w: r.w + r.size * 0.02, h: r.size * 0.66 })
+    }
+    colors.sort_by { a, b => b.1.cmp(a.1) }
+    let last = runs[lines[lines.len() - 1]]
+    let lead = if lines.len() > 1 { (last.base - first.base) / (lines.len() - 1).to_f64() } else { 0.0 }
+    let top = first.base - first.size * 0.95
+    Block {
+        area: Area { x, y: top, w: right - x, h: last.base + first.size * 0.3 - top }, lines: out, text, family: called.family.clone(), bold: called.bold, italic: called.italic
+        size: first.size, color: svg.Rgba8 { a: 255, ..colors[0].0 }, align: if first.rtl { .Right } else { .Left }, rtl: first.rtl, lead
+        gap: if lines.len() == 1 { extra_gap(mut f, first) } else { 0.0 }, own: called.num, spots
+    }
+}
+
+/// The text of two lines as one.
+priv fn joined(a: str, b: str) -> str {
+    if a.ends_with("-") && a.len() > 1 {
+        let cut: str = a[..a.len() - 1].clone()
+        let before: u32 = 0
+        for c in cut.chars() { let u: u32 = c; before = u }
+        for c in b.chars() {
+            if is_letter(before) && is_letter(c) && std.text.lower_char(c) == c && std.text.upper_char(c) != c { return "$cut$b" }
+            break
+        }
+    }
+    "$a $b"
+}
+
+fn is_letter(c: u32) -> bool {
+    let one = ""
+    one.push_scalar(c)
+    for x in one.chars() { return std.text.is_alphabetic(x) }
+    false
+}
+
+/// What to add to its spaces for a line to be as wide as it was: justified ones have wider ones.
+priv fn extra_gap(mut f: pdfpage.File, r: Run) -> f64 {
+    let spaces: f64 = 0.0
+    for c in r.text.chars() { if c == ' ' { spaces += 1.0 } }
+    if spaces == 0.0 || r.rtl { return 0.0 }
+    let laid = own_lines(mut f, r.font, r.text, 0.0, 0.0)
+    let .Some(l) = laid else { return 0.0 }
+    let more = (r.w - l[0].w * r.size) / spaces
+    if more.abs() < r.size * 0.6 && more.abs() > 0.001 { more } else { 0.0 }
+}

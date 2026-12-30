@@ -1,0 +1,180 @@
+/// The shapes of boxes in diagrams.
+namespace textpage
+
+@derive(Copy, Eq)
+priv enum Shape {
+    Box, Round, Pill, Circle, Diamond, Hexagon, Store, Double, Start, End, Bar, Paper
+    /// Two circles, a flag, and boxes that lean or narrow.
+    Rings, Flag, Lean, LeanBack, Trap, TrapDown
+    /// The newer ones, which only have names.
+    Card, Page, Pages, Stack, Peak, Dip, Glass, Delay, Tube, Divided, Window, Slope, Bow, Summary, Words, Brace, BraceAfter, Braces, Point, Wave, Lined, Bolt
+    /// Those of mind maps.
+    Bang, Cloud
+    /// Wide arrows, among blocks.
+    BlockRight, BlockLeft, BlockUp, BlockDown
+}
+
+priv const SHAPE_NAMES: [(str, Shape); 38] = [
+    (" rect process proc rectangle ", .Box), (" rounded event ", .Round), (" stadium terminal pill ", .Pill)
+    (" fr-rect framed-rectangle subprocess subproc subroutine ", .Double), (" cyl cylinder database db lin-cyl disk lined-cylinder ", .Store)
+    (" circle circ ", .Circle), (" dbl-circ double-circle ", .Rings), (" diam decision diamond question ", .Diamond), (" hex hexagon prepare ", .Hexagon)
+    (" lean-r lean-right in-out ", .Lean), (" lean-l lean-left out-in ", .LeanBack), (" trap-b priority trapezoid trapezoid-bottom ", .Trap)
+    (" trap-t inv-trapezoid manual trapezoid-top ", .TrapDown), (" odd ", .Flag), (" sm-circ small-circle start ", .Start), (" fr-circ framed-circle stop ", .End)
+    (" f-circ filled-circle junction ", .Point), (" fork join ", .Bar), (" notch-rect card notched-rectangle ", .Card)
+    (" doc document lin-doc lined-document tag-doc tagged-document ", .Page), (" docs documents st-doc stacked-document ", .Pages)
+    (" st-rect processes procs stacked-rectangle ", .Stack), (" tri extract triangle ", .Peak), (" flip-tri flipped-triangle manual-file ", .Dip)
+    (" hourglass collate ", .Glass), (" delay half-rounded-rectangle curv-trap curved-trapezoid display ", .Delay), (" das h-cyl direct-access-storage horizontal-cylinder ", .Tube)
+    (" div-rect div-proc divided-process divided-rectangle ", .Divided), (" win-pane internal-storage window-pane ", .Window), (" sl-rect manual-input sloped-rectangle ", .Slope)
+    (" bow-rect bow-tie-rectangle stored-data ", .Bow), (" cross-circ crossed-circle summary ", .Summary), (" text ", .Words)
+    (" brace brace-l comment ", .Brace), (" brace-r ", .BraceAfter), (" braces ", .Braces), (" flag paper-tape ", .Wave), (" lin-rect lin-proc lined-process lined-rectangle shaded-process tag-rect tag-proc tagged-process tagged-rectangle notch-pent loop-limit notched-pentagon ", .Lined)
+]
+
+priv fn shape_named(name: str) -> Option<Shape> {
+    if name == "bolt" || name == "com-link" || name == "lightning-bolt" { return .Some(.Bolt) }
+    if name == "cloud" { return .Some(.Cloud) }
+    if name == "bang" { return .Some(.Bang) }
+    for (names, shape) in SHAPE_NAMES { if names.contains(" $name ") { return .Some(shape) } }
+    .None
+}
+
+/// How large a shape is around words `w` by `h`.
+priv fn size_of(shape: Shape, w: f64, h: f64, sideways: bool) -> (f64, f64) {
+    let wide = std.f64.max(w + 22.0, 40.0)
+    let tall = h + 15.0
+    match shape {
+        .Diamond => { let side = w * 0.72 + h * 0.9 + 26.0; (side * 1.25, side) }
+        .Circle => { let d = std.f64.max(std.f64.sqrt(w * w + h * h) + 14.0, 32.0); (d, d) }
+        .Rings => { let d = std.f64.max(std.f64.sqrt(w * w + h * h) + 22.0, 38.0); (d, d) }
+        .Hexagon | .Pill | .Flag | .Card | .Delay | .Bow | .Tube => (wide + 12.0, tall)
+        .Lean | .LeanBack | .Trap | .TrapDown => (wide + tall * 0.8, tall)
+        .Store | .Page | .Wave | .Divided | .Slope => (wide, tall + 12.0)
+        .Pages => (wide + 8.0, tall + 20.0)
+        .Stack => (wide + 8.0, tall + 8.0)
+        .Double | .Lined | .Window | .Brace | .BraceAfter | .Braces => (wide + 10.0, tall + (if shape == .Window { 6.0 } else { 0.0 }))
+        .Peak | .Dip => { let side = std.f64.max(w * 1.4 + 26.0, 44.0); (side, side * 0.5 + h + 8.0) }
+        .Start | .End | .Point => (14.0, 14.0)
+        .Summary | .Glass | .Bolt => (30.0, 34.0)
+        .Bar => if sideways { (5.0, 60.0) } else { (60.0, 5.0) }
+        .Words => (w + 8.0, h + 6.0)
+        .Bang | .Cloud => (wide + 24.0, tall + 16.0)
+        .BlockRight | .BlockLeft => (wide + 20.0, tall + 12.0)
+        .BlockUp | .BlockDown => (wide + 20.0, tall + 22.0)
+        _ => (wide, tall)
+    }
+}
+
+/// How far a shape's words stand from the middle of it.
+priv fn middle_of(shape: Shape, w: f64, h: f64) -> (f64, f64) {
+    match shape {
+        .Store | .Divided | .Slope => (0.0, 5.0)
+        .Page | .Wave => (0.0, if shape == .Page { -4.0 } else { 0.0 })
+        .Pages => (-4.0, 0.0)
+        .Stack => (-4.0, 4.0)
+        .Peak => (0.0, h * 0.24)
+        .Dip => (0.0, -h * 0.24)
+        .Flag => (6.0, 0.0)
+        .Tube => (-5.0, 0.0)
+        .Window | .Lined => (3.0, if shape == .Window { 3.0 } else { 0.0 })
+        _ => (0.0, 0.0)
+    }
+}
+
+priv fn corners(all: Vec<(f64, f64)>) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = [.Move { x: all[0].0, y: all[0].1 }]
+    for k in 1..all.len() { out.push(.Line { x: all[k].0, y: all[k].1 }) }
+    out.push(.Close)
+    out
+}
+
+priv fn ellipse_path(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<svg.PathCmd> { let p = svg.path_buf_new(8); svg.build_ellipse_path(mut p, cx, cy, rx, ry); p.cmds.clone() }
+
+/// A point at an angle on an oval, `far` of the way out.
+priv fn around(oval: (f64, f64, f64, f64), angle: f64, far: f64) -> (f64, f64) { (oval.0 + oval.2 * far * std.f64.cos(angle), oval.1 + oval.3 * far * std.f64.sin(angle)) }
+
+priv fn shape_path(shape: Shape, x: f64, y: f64, w: f64, h: f64) -> Vec<svg.PathCmd> {
+    let (r, b) = (x + w, y + h)
+    let lean = std.f64.min(h * 0.4, w * 0.3)
+    match shape {
+        .Diamond => corners([(x + w / 2.0, y), (r, y + h / 2.0), (x + w / 2.0, b), (x, y + h / 2.0)])
+        .Hexagon => corners([(x + 9.0, y), (r - 9.0, y), (r, y + h / 2.0), (r - 9.0, b), (x + 9.0, b), (x, y + h / 2.0)])
+        .Circle | .Rings | .Summary | .Point => ellipse_path(x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0)
+        .Store => [.Move { x: x, y: y + 6.0 }, .Cubic { c1x: x, c1y: y - 2.0, c2x: r, c2y: y - 2.0, x: r, y: y + 6.0 }, .Line { x: r, y: b - 6.0 }, .Cubic { c1x: r, c1y: b + 2.0, c2x: x, c2y: b + 2.0, x: x, y: b - 6.0 }, .Close]
+        .Tube => [.Move { x: x + 6.0, y: y }, .Line { x: r - 6.0, y: y }, .Cubic { c1x: r + 2.0, c1y: y, c2x: r + 2.0, c2y: b, x: r - 6.0, y: b }, .Line { x: x + 6.0, y: b }, .Cubic { c1x: x - 2.0, c1y: b, c2x: x - 2.0, c2y: y, x: x + 6.0, y: y }, .Close]
+        .Pill => rect_path(x, y, w, h, h / 2.0)
+        .Round => rect_path(x, y, w, h, 7.0)
+        .Flag => corners([(x, y), (r, y), (r, b), (x, b), (x + 11.0, y + h / 2.0)])
+        .Lean => corners([(x + lean, y), (r, y), (r - lean, b), (x, b)])
+        .LeanBack => corners([(x, y), (r - lean, y), (r, b), (x + lean, b)])
+        .Trap => corners([(x + lean, y), (r - lean, y), (r, b), (x, b)])
+        .TrapDown => corners([(x, y), (r, y), (r - lean, b), (x + lean, b)])
+        .Card => corners([(x + 10.0, y), (r, y), (r, b), (x, b), (x, y + 10.0)])
+        .Slope => corners([(x, y + 12.0), (r, y), (r, b), (x, b)])
+        .Peak => corners([(x + w / 2.0, y), (r, b), (x, b)])
+        .Dip => corners([(x, y), (r, y), (x + w / 2.0, b)])
+        .Glass => corners([(x, y), (r, y), (x, b), (r, b)])
+        .Bolt => corners([(x + w * 0.6, y), (x + w * 0.15, y + h * 0.58), (x + w * 0.5, y + h * 0.5), (x + w * 0.35, b), (x + w * 0.88, y + h * 0.4), (x + w * 0.5, y + h * 0.46)])
+        .Page => [.Move { x: x, y: y }, .Line { x: r, y: y }, .Line { x: r, y: b - 6.0 }, .Cubic { c1x: r - w * 0.25, c1y: b - 16.0, c2x: x + w * 0.35, c2y: b + 9.0, x: x, y: b - 4.0 }, .Close]
+        .Wave => [.Move { x: x, y: y + 5.0 }, .Cubic { c1x: x + w * 0.35, c1y: y + 17.0, c2x: r - w * 0.35, c2y: y - 7.0, x: r, y: y + 5.0 }, .Line { x: r, y: b - 5.0 }, .Cubic { c1x: r - w * 0.35, c1y: b - 17.0, c2x: x + w * 0.35, c2y: b + 7.0, x: x, y: b - 5.0 }, .Close]
+        .Delay => [.Move { x: x, y: y }, .Line { x: r - h / 2.0, y: y }, .Cubic { c1x: r + h * 0.16, c1y: y, c2x: r + h * 0.16, c2y: b, x: r - h / 2.0, y: b }, .Line { x: x, y: b }, .Close]
+        .Bow => [.Move { x: x + 8.0, y: y }, .Line { x: r, y: y }, .Cubic { c1x: r - 10.0, c1y: y + h * 0.3, c2x: r - 10.0, c2y: y + h * 0.7, x: r, y: b }, .Line { x: x + 8.0, y: b }, .Cubic { c1x: x - 2.0, c1y: y + h * 0.7, c2x: x - 2.0, c2y: y + h * 0.3, x: x + 8.0, y: y }, .Close]
+        .BlockRight => corners([(x, y + h * 0.2), (r - h * 0.5, y + h * 0.2), (r - h * 0.5, y), (r, y + h / 2.0), (r - h * 0.5, b), (r - h * 0.5, b - h * 0.2), (x, b - h * 0.2)])
+        .BlockLeft => corners([(r, y + h * 0.2), (x + h * 0.5, y + h * 0.2), (x + h * 0.5, y), (x, y + h / 2.0), (x + h * 0.5, b), (x + h * 0.5, b - h * 0.2), (r, b - h * 0.2)])
+        .BlockDown => corners([(x + w * 0.2, y), (r - w * 0.2, y), (r - w * 0.2, b - h * 0.4), (r, b - h * 0.4), (x + w / 2.0, b), (x, b - h * 0.4), (x + w * 0.2, b - h * 0.4)])
+        .BlockUp => corners([(x + w * 0.2, b), (r - w * 0.2, b), (r - w * 0.2, y + h * 0.4), (r, y + h * 0.4), (x + w / 2.0, y), (x, y + h * 0.4), (x + w * 0.2, y + h * 0.4)])
+        .Bang | .Cloud => {
+            // Bumps, or points, around an oval.
+            let n: u64 = if shape == .Bang { 16 } else { 9 }
+            let oval = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0)
+            let step = 2.0 * std.f64.PI / n.to_f64()
+            let inner = if shape == .Bang { 0.8f64 } else { 0.86f64 }
+            let start = around(oval, 0.0, inner)
+            let out: Vec<svg.PathCmd> = [.Move { x: start.0, y: start.1 }]
+            for k in 0..n {
+                let to = around(oval, (k.to_f64() + 1.0) * step, inner)
+                if shape == .Bang { let mid = around(oval, (k.to_f64() + 0.5) * step, 1.0); out.push(.Line { x: mid.0, y: mid.1 }); out.push(.Line { x: to.0, y: to.1 }) }
+                else { let (c, d) = (around(oval, (k.to_f64() + 0.1) * step, 1.12), around(oval, (k.to_f64() + 0.9) * step, 1.12)); out.push(.Cubic { c1x: c.0, c1y: c.1, c2x: d.0, c2y: d.1, x: to.0, y: to.1 }) }
+            }
+            out.push(.Close)
+            out
+        }
+        _ => rect_path(x, y, w, h, 2.5)
+    }
+}
+
+priv fn thin(cmds: Vec<svg.PathCmd>, pen: Outline) -> page.Op { stroke_of(cmds.clone(), pen.width, pen.color, pen.dashed) }
+
+/// A shape, filled and with its lines.
+priv fn put_shape(mut p: page.Page, shape: Shape, x: f64, y: f64, w: f64, h: f64, body: svg.Rgba8, pen: Outline) {
+    let (r, b) = (x + w, y + h)
+    if shape == .Words { return }
+    if shape == .Pages || shape == .Stack {
+        // Three, one behind the other.
+        let one: Shape = if shape == .Pages { .Page } else { .Box }
+        for k in 0..3u64 { let off = 4.0 * k.to_f64(); put_shape(mut p, one, r - (w - 8.0) - off, y + off, w - 8.0, h - 8.0, body, pen) }
+        return
+    }
+    if shape == .Brace || shape == .BraceAfter || shape == .Braces {
+        for (left, on) in [(true, shape != .BraceAfter), (false, shape != .Brace)] {
+            if !on { continue }
+            let (a, s) = if left { (x + 6.0, -1.0f64) } else { (r - 6.0, 1.0f64) }
+            let m = y + h / 2.0
+            p.ops.push(thin([.Move { x: a - s * 5.0, y: y }, .Cubic { c1x: a, c1y: y, c2x: a, c2y: y, x: a, y: y + 5.0 }, .Line { x: a, y: m - 4.0 }, .Line { x: a + s * 4.0, y: m }, .Line { x: a, y: m + 4.0 }, .Line { x: a, y: b - 5.0 }, .Cubic { c1x: a, c1y: b, c2x: a, c2y: b, x: a - s * 5.0, y: b }], pen))
+        }
+        return
+    }
+    let edge = shape_path(shape, x, y, w, h)
+    p.ops.push(.Fill { cmds: edge.clone(), rule: .NonZero, paint: .Solid { color: body } })
+    p.ops.push(thin(edge, pen))
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+    match shape {
+        .Double => p.ops.push(thin([.Move { x: x + 5.0, y: y }, .Line { x: x + 5.0, y: b }, .Move { x: r - 5.0, y: y }, .Line { x: r - 5.0, y: b }], pen))
+        .Lined => p.ops.push(thin([.Move { x: x + 7.0, y: y }, .Line { x: x + 7.0, y: b }], pen))
+        .Divided => p.ops.push(thin([.Move { x: x, y: y + 9.0 }, .Line { x: r, y: y + 9.0 }], pen))
+        .Window => p.ops.push(thin([.Move { x: x, y: y + 6.0 }, .Line { x: r, y: y + 6.0 }, .Move { x: x + 6.0, y: y }, .Line { x: x + 6.0, y: b }], pen))
+        .Store => p.ops.push(thin([.Move { x: x, y: y + 6.0 }, .Cubic { c1x: x, c1y: y + 14.0, c2x: r, c2y: y + 14.0, x: r, y: y + 6.0 }], pen))
+        .Tube => p.ops.push(thin([.Move { x: r - 6.0, y: y }, .Cubic { c1x: r - 14.0, c1y: y, c2x: r - 14.0, c2y: b, x: r - 6.0, y: b }], pen))
+        .Rings => p.ops.push(thin(ellipse_path(cx, cy, w / 2.0 - 4.0, h / 2.0 - 4.0), pen))
+        .Summary => { let d = w * 0.354; let e = h * 0.354; p.ops.push(thin([.Move { x: cx - d, y: cy - e }, .Line { x: cx + d, y: cy + e }, .Move { x: cx + d, y: cy - e }, .Line { x: cx - d, y: cy + e }], pen)) }
+        _ => {}
+    }
+}

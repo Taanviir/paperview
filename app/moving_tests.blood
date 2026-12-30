@@ -1,0 +1,44 @@
+namespace paperview
+
+/// A GIF of one white dot, `frames` times, each `delay` hundredths of a second.
+priv fn gif(frames: u64, delay: u8, rounds: Option<u8>) -> Vec<u8> {
+    let d = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00".to_vec()
+    if rounds is .Some(n) { d.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01"); d.push(n); d.push(0); d.push(0) }
+    for _ in 0..frames { d.push_bytes(b"\x21\xf9\x04\x00"); d.push(delay); d.push_bytes(b"\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00") }
+    d.push(0x3b)
+    d
+}
+
+test "a GIF with one picture doesn't move" { assert moving_of(gif(1, 5, .None)).is_none() && moving_of(gif(2, 5, .None)).is_some() && moving_of([1, 2]).is_none() }
+
+test "each frame shows for as long as it says" {
+    let .Some(m) = moving_of(gif(2, 5, .Some(0))) else { assert false; return }
+    assert m.step(1000) && m.wait == 50 && !m.step(1040) && m.wait == 10 && m.step(1050)
+    // It goes round for ever.
+    for i in 0..50u64 { assert m.step(2000 + i * 50) }
+    let .Some(fast) = moving_of(gif(2, 0, .Some(0))) else { assert false; return }
+    assert fast.step(0) && fast.wait == 100
+}
+
+test "frames that show a little late don't slow the picture down" {
+    let .Some(m) = moving_of(gif(2, 4, .Some(0))) else { assert false; return }
+    assert m.step(1000) && m.step(1047) && m.wait == 33 && m.step(1080)
+    // After a long stop it goes on from there, without hurrying.
+    assert m.step(9000) && m.wait == 40
+}
+
+test "one that says how often it plays stops at its last frame" {
+    let .Some(once) = moving_of(gif(2, 5, .None)) else { assert false; return }
+    assert once.step(0) && once.step(50) && !once.step(100) && once.done && !once.step(9000)
+    let .Some(twice) = moving_of(gif(2, 5, .Some(1))) else { assert false; return }
+    let shown: u64 = 0
+    for i in 0..9u64 { if twice.step(i * 50) { shown += 1 } }
+    assert shown == 4
+}
+
+test "a frame that takes long to work out leaves the window time" {
+    let .Some(m) = moving_of(gif(2, 2, .Some(0))) else { assert false; return }
+    assert m.step(0)
+    m.took(80, 80)
+    assert m.wait == 80 && !m.step(150) && m.step(160)
+}

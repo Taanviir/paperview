@@ -1,0 +1,499 @@
+/// What agents ask of the window: to show files, to put comments on them, and to say what's open.
+/// The comments are kept beside the files and never in them. Nothing here changes a file.
+namespace paperview
+
+@derive(Eq, Show, std.Json)
+pub struct By { pub key: str = "", pub name: str = "Agent" }
+
+@derive(Eq, Show, std.Json)
+pub struct Comment { pub id: str = "", pub path: str = "", pub by: By = By {}, pub text: str = "", pub anchor: Anchor = Anchor {} }
+
+/// Files an agent would like to show, in the panel until they're closed there.
+pub struct Showing { pub id: u64, pub by: By, pub message: str = "", pub files: Vec<str>, pub looked: Vec<str> = [], pub place: Option<Anchor> = .None, pub comment: str = "" }
+
+/// A comment on the open file, and where that is now. `lost` means its place isn't there.
+pub struct Remark {
+    pub about: Comment
+    pub lost: bool = false
+    /// Boxes on the pages, in points. None at all for a page as a whole.
+    pub spots: Vec<(u64, Mark)> = []
+    /// A line around the place and no tint on it.
+    pub area: bool = false
+    pub cells: Option<(u64, u64, u64, u64)> = .None
+    /// The place is on this sheet, which isn't the one that shows.
+    pub sheet: Option<u64> = .None
+    pub page: u64 = 0
+    /// Whole lines of code.
+    pub band: bool = false
+}
+
+/// Where to go once the open file's comments have their places: to one of them, or to a place without one.
+pub struct GoTo { pub path: str, pub comment: str = "", pub place: Option<Anchor> = .None }
+
+/// Somebody who waits for an answer: `id` is theirs.
+@derive(Copy)
+pub struct Asker { pub client: u64, pub id: u64 }
+
+/// An answer that waits for comments to be looked for in the open file. `says` is what's in it so far.
+/// With `left`, only the comments that stay are counted.
+pub struct Check { pub to: Asker, pub path: str, pub made: Vec<str>, pub says: str, pub count: Option<u64>, pub left: bool = false, pub until: i64 }
+
+/// A file being opened for an agent, and what was open before.
+pub struct Opening { pub to: Asker, pub offer: Showing, pub path: str, pub was: str, pub made: Vec<str>, pub says: str, pub count: Option<u64>, pub listed: bool, pub until: i64 }
+
+pub struct Agents {
+    pub on: bool = false
+    /// They're being connected or disconnected.
+    pub busy: bool = false
+    /// The agents that were connected, each once.
+    pub places: Vec<str> = []
+    pub all: Vec<Comment> = []
+    /// Goes up when the comments change.
+    pub rev: u64 = 0
+    /// The comments are to be written down.
+    pub unsaved: bool = false
+    /// One of the explanation the user is at.
+    pub walk: str = ""
+    /// What the panel has of `all`, and what that was found for.
+    pub walks: Vec<Tour> = []
+    pub walks_for: str = ""
+    /// What was taken away last.
+    pub dropped: Vec<Comment> = []
+    pub offers: Vec<Showing> = []
+    pub offered: u64 = 0
+    /// Something came that the user hasn't seen.
+    pub fresh: bool = false
+    pub items: Vec<Remark> = []
+    /// What `items` was made for, and the file whose comments the user has had before them.
+    pub placed: str = ""
+    pub known_for: str = ""
+    pub known: Vec<str> = []
+    /// The comment whose place stands out, and the one the mouse is on.
+    pub active: str = ""
+    pub pointed: str = ""
+    /// A place without a comment, marked until the next click.
+    pub passing: Option<Remark> = .None
+    pub go: Option<GoTo> = .None
+    /// The open file's words are wanted, and the pages read for that.
+    pub reading: bool = false
+    pub checks: Vec<Check> = []
+    pub opening: Option<Opening> = .None
+    /// Answers on their way: to which client, and the line.
+    pub out: Vec<(u64, str)> = []
+    /// The taskbar is to say that an agent asks: the colour, the words, and whether it flashes.
+    pub call: Option<(u32, str, bool)> = .None
+}
+
+priv const MOST_COMMENTS: u64 = 2000
+priv const MOST_TEXT: u64 = 4000
+priv const MOST_OFFERS: u64 = 8
+priv const MOST_PICKED: u64 = 20000
+
+priv const KNOWN: [(str, str, str); 7] = [("claude", "claude", "Claude"), ("codex", "codex", "Codex"), ("gemini", "gemini", "Gemini"), ("cursor", "cursor", "Cursor"), ("copilot", "copilot", "Copilot"), ("opencode", "opencode", "OpenCode"), ("openai", "codex", "Codex")]
+
+/// Who an agent is, going by the name it gives. Only for showing: a program can say any name.
+pub fn who_is(name: str, title: str) -> By {
+    let low = name.lower()
+    if low == "pi" { return By { key: "pi", name: "Pi" } }
+    for (word, key, shown) in KNOWN { if low.contains(word) { return By { key: key.clone(), name: shown.clone() } } }
+    let out = ""
+    for c in (if title != "" { title } else { name }).chars() { if std.text.is_alphanumeric(c) || c == ' ' || c == '.' || c == '_' || c == '-' { out.push_scalar(c) } }
+    out = out.trim()
+    By { key: "", name: if out == "" { "Agent" } else { out[0..byte_of(out, 30)].clone() } }
+}
+
+priv const AGENT_HUES: [u32; 8] = [0xbd4b37, 0xbd7a37, 0x7f9a2e, 0x379e5a, 0x37939e, 0x376cbd, 0x7037bd, 0xbd3790]
+
+/// An agent's own colour. Any other one has a colour that stays the same.
+pub fn agent_rgb(by: By) -> u32 {
+    match by.key {
+        "claude" => 0xd97757
+        "codex" => 0x5a6fff
+        "gemini" => 0x3186ff
+        "copilot" => 0x8534f3
+        "cursor" | "opencode" | "pi" => 0x77777f
+        _ => {
+            let n: u32 = 7
+            for c in by.name.chars() { n = (n * 31 + c) % 3600 }
+            AGENT_HUES[n.to_u64() % 8]
+        }
+    }
+}
+
+/// The agents of these places, each once.
+pub fn agents_in(places: Vec<agents.Place>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in places { if !out.contains(p.agent) { out.push(p.agent.clone()) } }
+    out
+}
+
+// ---- the store ----
+
+pub fn comments_file() -> str needs { std.sys.Env } { join(join(home(), "agents"), "comments.json") }
+
+pub fn read_comments() -> Vec<Comment> needs { std.sys.Env, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(comments_file())
+    let got: Option<Vec<Comment>> = try std.json.decode<Vec<Comment>>(text ?? "")
+    match got { .Some(all) => all.clone(), .None => [] }
+}
+
+pub fn write_comments(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    if !s.agents.unsaved { return }
+    s.agents.unsaved = false
+    let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(comments_file()))
+    let _: Option<()> = try std.sys.Fs.write_atomic(comments_file(), std.bytes.of_str(std.json.encode(s.agents.all)).view_of())
+}
+
+/// The comments have changed.
+fn renew(mut s: State) {
+    let extra = if s.agents.all.len() > MOST_COMMENTS { s.agents.all.len() - MOST_COMMENTS } else { 0 }
+    if extra > 0 { s.agents.all = [s.agents.all[i].clone() for i in extra..s.agents.all.len()] }
+    s.agents.rev += 1
+    s.agents.unsaved = true
+}
+
+pub fn drop_comments(mut s: State, ids: Vec<str>) {
+    if ids.is_empty() { return }
+    s.agents.all.retain({ c => !ids.contains(c.id) })
+    renew(mut s)
+}
+
+/// Windows doesn't tell capitals apart, and Linux does. A distribution goes by two addresses.
+priv fn path_key(p: str) -> str { match winshell.in_wsl(p) { .Some(w) => "${w.0.lower()}:${w.1.replace("\\", "/")}", .None => if p.starts_with("/") { p.clone() } else { p.lower().replace("/", "\\") } } }
+
+pub fn same_file(a: str, b: str) -> bool { a == b || path_key(a) == path_key(b) }
+
+pub fn comments_on(s: State, path: str) -> Vec<Comment> { if path == "" { return [] }; [c.clone() for c in s.agents.all if same_file(c.path, path)] }
+
+// ---- what they ask ----
+
+@derive(Eq, std.Json)
+struct AskedArea { x: f64 = 0.0, y: f64 = 0.0, width: f64 = 0.0, height: f64 = 0.0 }
+
+@derive(Eq, std.Json)
+struct AskedComment {
+    path: Option<str> = .None
+    text: Option<str> = .None
+    line: Option<f64> = .None
+    end_line: Option<f64> = .None
+    words: Option<str> = .None
+    until: Option<str> = .None
+    page: Option<f64> = .None
+    cell: Option<str> = .None
+    sheet: Option<str> = .None
+    area: Option<AskedArea> = .None
+    @std.Json(rename: "box")
+    boxed: Option<bool> = .None
+}
+
+@derive(Eq, std.Json)
+struct AskedArgs {
+    comment: Option<str> = .None
+    message: Option<str> = .None
+    files: Vec<str> = []
+    comments: Option<Vec<AskedComment>> = .None
+}
+
+@derive(Eq, std.Json)
+struct AskedClient { name: Option<str> = .None, title: Option<str> = .None }
+
+/// Why something can't be done, in words for the agent.
+pub struct Refused { pub why: str }
+
+priv fn whole_from(n: Option<f64>) -> u64 { match n { .Some(x) => if x >= 1.0 && x < 100000000.0 && x.floor() == x { x.to_u64() } else { 0 }, .None => 0 } }
+
+priv fn clean_text(t: Option<str>) -> str { let s = (t ?? "").trim(); s[0..byte_of(s, MOST_TEXT)].clone() }
+
+/// The rows and columns of `B4` or `B4:D9`.
+pub fn cells_named(ref: str) -> Option<(u64, u64, u64, u64)> {
+    let ends = ref.split(":")
+    if ends.len() > 2 { return .None }
+    let out: Vec<(u64, u64)> = []
+    for e in ends {
+        let (col, row, n) = (0u64, 0u64, 0u64)
+        while n < e.len() && std.text.is_ascii_alpha(e.byte(n)) && n < 4 { col = col * 26 + (std.text.ascii_upper(e.byte(n)) - 'A').to_u64() + 1; n += 1 }
+        let digits = e.len() - n
+        if n == 0 || n > 3 || digits == 0 || digits > 7 || e.byte(n) == '0' { return .None }
+        while n < e.len() { if !std.text.is_ascii_digit(e.byte(n)) { return .None }; row = row * 10 + (e.byte(n) - '0').to_u64(); n += 1 }
+        out.push((row - 1, col - 1))
+    }
+    let (a, b) = (out[0], out[out.len() - 1])
+    .Some((std.num.min(a.0, b.0), std.num.min(a.1, b.1), std.num.max(a.0, b.0), std.num.max(a.1, b.1)))
+}
+
+priv fn share(n: f64) -> f64 { if n > 0.0 { std.f64.min(n, 100.0) } else { 0.0 } }
+
+/// The place an agent gives, checked. None when it gives none.
+fn place_from(q: AskedComment) -> Option<Anchor> fails { Refused } {
+    let a = Anchor { line: whole_from(q.line), words: clean_text(q.words), page: whole_from(q.page), sheet: (q.sheet ?? "").clone() }
+    if a.line > 0 { a.end_line = std.num.max(a.line, whole_from(q.end_line)) }
+    if a.words != "" { a.until = clean_text(q.until) }
+    if q.cell is .Some(cell) && cell != "" {
+        let ref = cell.replace("$$", "")
+        let cut_at: Option<u64> = try ref.rfind("!")
+        if cut_at is .Some(k) {
+            let on = ref[0..k].clone()
+            if on.len() > 1 && on.starts_with("'") && on.ends_with("'") { on = on[1..on.len() - 1].clone() }
+            a.sheet = on.replace("''", "'")
+            ref = ref[k + 1..ref.len()].clone()
+        }
+        if cells_named(ref).is_none() { fail Refused { why: "$cell is not a cell. Write it like B4 or B4:D9." } }
+        a.cell = ref.upper()
+    }
+    if q.area is .Some(r) {
+        let (x, y) = (share(r.x), share(r.y))
+        a.area = .Some(Mark { x: x, y: y, w: std.f64.min(share(r.width), 100.0 - x), h: std.f64.min(share(r.height), 100.0 - y) })
+    }
+    if a.line == 0 && a.words == "" && a.page == 0 && a.cell == "" && a.sheet == "" && a.area.is_none() { return .None }
+    a.boxed = q.boxed == .Some(true)
+    .Some(a)
+}
+
+/// Text as JSON has it.
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+
+/// A place as the agent gave it, for the answer.
+priv fn place_says(a: Anchor) -> str {
+    let out = ""
+    if a.line > 0 { out.push(",\"line\":${a.line},\"endLine\":${a.end_line}") }
+    for (name, v) in [("words", a.words.clone()), ("until", a.until.clone()), ("cell", a.cell.clone()), ("sheet", a.sheet.clone())] { if v != "" { out.push(",\"$name\":${quoted(v)}") } }
+    if a.page > 0 { out.push(",\"page\":${a.page}") }
+    if a.area is .Some(m) { out.push(",\"area\":${std.json.encode(m)}") }
+    if a.boxed { out.push(",\"box\":true") }
+    out
+}
+
+/// What's told of a comment whose place isn't in the file.
+priv fn lost_says(a: Anchor) -> str {
+    if a.words != "" { return "{\"words\":${quoted(if a.until != "" { "${a.words} … ${a.until}" } else { a.words })}}" }
+    "{\"place\":${quoted(if a.cell != "" { a.cell } else if a.sheet != "" { a.sheet } else if a.page > 0 { "page ${a.page}" } else { "line ${a.line}" })}}"
+}
+
+fn tell_agent(mut s: State, to: Asker, value: str) { s.agents.out.push((to.client, agents.answer(to.id, value))) }
+fn refuse(mut s: State, to: Asker, why: str) { s.agents.out.push((to.client, agents.refuse(to.id, why))) }
+
+/// Whether the user has this file's folder in Paperview, or had the file.
+priv fn was_opened(s: State, p: str) -> bool {
+    let key = path_key(p)
+    let roots: Vec<str> = [s.tree.root.clone()]
+    for d in s.pins { roots.push(d.clone()) }
+    for d in s.opened { roots.push(d.clone()) }
+    for d in roots { if d != "" && key.starts_with("${path_key(bare(d))}\\") { return true } }
+    if same_file(p, s.path) { return true }
+    for r in s.recent { if same_file(r, p) { return true } }
+    false
+}
+
+priv fn need_files(s: State, list: Vec<str>) needs { std.sys.Fs } fails { Refused } {
+    for p in list {
+        // On Windows, only looking at a file on a network share sends its server the user's sign-in.
+        if p.len() > 1 && (p.starts_with("\\") || p.starts_with("/")) && (p.byte(1) == '\\' || p.byte(1) == '/') && winshell.in_wsl(p).is_none() && !was_opened(s, p) { fail Refused { why: "That file is on another computer. Ask the user to open its folder in Paperview first." } }
+        let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
+        let .Some(x) = st else { fail Refused { why: "There is no file at $p" } }
+        if x.kind == .Dir { fail Refused { why: "$p is a folder." } }
+    }
+}
+
+/// The user is at something that opening a file would break off.
+pub fn in_the_middle(s: State) -> bool { s.edit.is_some() || s.changed || presenting(s) || in_cinema(s) || s.compare.is_some() || s.arrange.is_some() || s.sheet != .None || is_modal(s) || s.saving.is_some() }
+
+priv fn add_comments(mut s: State, by: By, list: Vec<AskedComment>, now: i64) -> Vec<str> fails { Refused } {
+    let made: Vec<Comment> = []
+    for q in list {
+        let text = clean_text(q.text)
+        if text == "" { fail Refused { why: "A comment has no text." } }
+        made.push(Comment { id: "$now-${s.agents.rev}-${made.len()}", path: (q.path ?? "").clone(), by: by.clone(), text: text, anchor: place_from(q)? ?? Anchor {} })
+    }
+    for c in made { s.agents.all.push(c.clone()) }
+    renew(mut s)
+    [c.id.clone() for c in made]
+}
+
+/// The taskbar says that an agent asks, unless the user is here already.
+priv fn call_user(mut s: State, by: By, flash: bool) { if !s.frame.active { s.agents.call = .Some((agent_rgb(by), "${by.name} is asking", flash)) } }
+
+pub fn offer(mut s: State, move o: Showing, fresh: bool) {
+    s.agents.offered += 1
+    o.id = s.agents.offered
+    let list: Vec<Showing> = [move o]
+    for x in move std.mem.take(mut s.agents.offers) { if list.len() < MOST_OFFERS { list.push(move x) } }
+    s.agents.offers = move list
+    if fresh { s.agents.fresh = true }
+}
+
+priv const PATIENCE: i64 = 20000000000
+priv const LITTLE_PATIENCE: i64 = 5000000000
+
+/// Shows what's asked for, or keeps it in the panel when the user is reading or at work here.
+priv fn show_for(mut s: State, to: Asker, move o: Showing, started: bool, made: Vec<str>, says: str, count: Option<u64>, now: i64) {
+    let by = o.by.clone()
+    let path = o.files[0].clone()
+    let n = o.files.len()
+    if o.comment != "" { s.agents.walk = o.comment.clone(); for c in s.agents.all { if c.id == o.comment { path = c.path.clone() } } }
+    let nothing = s.path == "" && s.folder.is_none()
+    if in_the_middle(s) || s.agents.opening.is_some() || (s.frame.active && !started && !nothing) {
+        let fresh = !panel_shown(s)
+        offer(mut s, move o, fresh)
+        s.toast = "${by.name} has ${if n == 1 { "a file" } else { "$n files" }} to show you."
+        call_user(mut s, by, true)
+        tell_agent(mut s, to, "{${counted(count, says)},\"offered\":true,\"lost\":[]}")
+        return
+    }
+    call_user(mut s, by, false)
+    let listed = count.is_some()
+    s.agents.opening = .Some(Opening { to: to, offer: move o, path: path.clone(), was: s.path.clone(), made: made.clone(), says: says.clone(), count: count, listed: listed, until: now + PATIENCE })
+    open_offered(mut s, path, listed)
+}
+
+priv fn counted(count: Option<u64>, says: str) -> str { match count { .Some(n) => "\"count\":$n", .None => says.clone() } }
+
+/// Opens a file of an offer. One that changed since the last commit shows beside what it was.
+priv fn open_offered(mut s: State, path: str, beside: bool) {
+    if beside && s.git.only == "" { s.git.flip = path.clone() }
+    if same_file(s.path, path) {
+        leave_folder(mut s)
+        if beside && wants_diff(s, s.path) && s.diff.is_none() { s.todo.push(.Reload) }
+        return
+    }
+    s.todo.push(.OpenPath { path: path.clone(), how: How { outside: true } })
+}
+
+/// The first comment on a file of the explanation that `id` is in.
+priv fn first_there(s: State, id: str, path: str) -> str {
+    for w in walks_of(s.agents.all) { if w.steps.any({ i => s.agents.all[i].id == id }) { for i in w.steps { if same_file(s.agents.all[i].path, path) { return s.agents.all[i].id.clone() } } } }
+    ""
+}
+
+/// Opens one of the files in the panel.
+pub fn open_offer(mut s: State, id: u64, file: u64) {
+    if in_the_middle(s) && s.compare.is_none() { s.toast = "Finish what you're doing first."; return }
+    let path = ""
+    let go: Option<GoTo> = .None
+    let beside = false
+    for k in 0..s.agents.offers.len() {
+        if s.agents.offers[k].id != id || file >= s.agents.offers[k].files.len() { continue }
+        path = s.agents.offers[k].files[file].clone()
+        if !s.agents.offers[k].looked.contains(path) { s.agents.offers[k].looked.push(path.clone()) }
+        beside = s.agents.offers[k].message != "" || s.agents.offers[k].files.len() > 1
+        if s.agents.offers[k].comment != "" || s.agents.offers[k].place.is_some() { go = .Some(GoTo { path: path.clone(), comment: first_there(s, s.agents.offers[k].comment, path), place: s.agents.offers[k].place.clone() }) }
+    }
+    if path == "" { return }
+    open_offered(mut s, path, beside)
+    s.agents.go = move go
+}
+
+/// Answers one line from an agent, now or once what it asks for is there.
+pub fn answer(mut s: State, mut d: Desk, client: u64, line: str, now: i64) needs { std.sys.Fs } {
+    let .Some(q) = agents.question_of(line) else { return }
+    let to = Asker { client: client, id: q.id }
+    let who: Option<AskedClient> = try std.json.decode<AskedClient>(q.client)
+    let by = match who { .Some(c) => who_is(c.name ?? "", c.title ?? ""), .None => By {} }
+    try { answer_to(mut s, mut d, to, by, q, now)? } catch { Refused { why } => refuse(mut s, to, why) }
+}
+
+priv fn answer_to(mut s: State, mut d: Desk, to: Asker, by: By, q: agents.Question, now: i64) needs { std.sys.Fs } fails { Refused } {
+    let read: Option<AskedArgs> = try std.json.decode<AskedArgs>(q.args)
+    let one: Option<AskedComment> = try std.json.decode<AskedComment>(q.args)
+    let (.Some(a), .Some(at)) = (read, one) else { fail Refused { why: "Paperview couldn't read that. Check the arguments." } }
+    let started = q.started
+    match q.tool {
+        "show_file" => {
+            let path = (at.path ?? "").clone()
+            need_files(s, [path.clone()])?
+            let place = place_from(at)?
+            let made: Vec<str> = []
+            if a.comment is .Some(text) && text != "" { made = add_comments(mut s, by, [AskedComment { text: .Some(text.clone()), ..at.clone() }], now)? }
+            let says = "\"path\":${quoted(path)}${match place { .Some(p) => place_says(p), .None => "" }}"
+            let first = if made.is_empty() { "" } else { made[0].clone() }
+            show_for(mut s, to, Showing { id: 0, by: by.clone(), files: [path.clone()], place: place.clone(), comment: first }, started, made, says, .None, now)
+        }
+        "show_files" => {
+            if a.files.is_empty() { fail Refused { why: "There are no files to show." } }
+            let (all, files) = (Vec.new<str>(), Vec.new<str>())
+            for f in a.files { if !files.contains(f) { files.push(f.clone()); all.push(f.clone()) } }
+            let list = (a.comments ?? []).clone()
+            for c in list { let p = c.path ?? ""; if !all.contains(p) { all.push(p.clone()) } }
+            need_files(s, all)?
+            let made: Vec<str> = if list.is_empty() { [] } else { add_comments(mut s, by, list, now)? }
+            let message = a.message ?? ""
+            let n = files.len()
+            show_for(mut s, to, Showing { id: 0, by: by.clone(), message: message[0..byte_of(message, 500)].clone(), files: files, comment: if made.is_empty() { "" } else { made[0].clone() } }, started, made, "", .Some(n), now)
+        }
+        "comment" => {
+            let list = (a.comments ?? []).clone()
+            if list.is_empty() { fail Refused { why: "There are no comments." } }
+            let all: Vec<str> = []
+            for c in list { let p = c.path ?? ""; if !all.contains(p) { all.push(p.clone()) } }
+            need_files(s, all)?
+            let made = add_comments(mut s, by, list, now)?
+            call_user(mut s, by, false)
+            s.agents.walk = made[0].clone()
+            s.agents.active = ""
+            if in_the_middle(s) { s.agents.fresh = true } else { open_said(mut s) }
+            s.agents.checks.push(Check { to: to, path: s.path.clone(), made: made, says: "", count: .Some(made.len()), left: true, until: now + LITTLE_PATIENCE })
+        }
+        "whats_open" => {
+            s.toast = "${by.name} looked at what you have open."
+            let says = whats_open(mut s, mut d)
+            tell_agent(mut s, to, says)
+        }
+        _ => fail Refused { why: "Paperview does not know that. It may need an update." }
+    }
+}
+
+priv fn whats_open(mut s: State, mut d: Desk) -> str needs { std.sys.Fs } {
+    if s.folder is .Some(f) { return "{\"folder\":{\"path\":${quoted(f.dir)}}}" }
+    if s.path == "" { return "{}" }
+    let out = "{\"path\":${quoted(s.path)}"
+    if d.lines_in_view(s) is .Some((a, b)) { out.push(",\"from\":$a,\"to\":$b") }
+    else if s.leaves.len() > 1 { out.push(",\"page\":${middle_page(s) + 1},\"pages\":${s.leaves.len()}") }
+    let sheet = match s.table { .Some(t) => t.names[t.active].clone(), .None => "" }
+    if sheet != "" { out.push(",\"sheet\":${quoted(sheet)}") }
+    let (text, at) = ("", "")
+    if s.table is .Some(t) {
+        if t.sel is .Some(b) {
+            text = d.selected_cells(s)
+            let first = "${column_name(b.1)}${b.0 + 1}"
+            let last = "${column_name(b.3)}${b.2 + 1}"
+            at = ",\"cell\":${quoted(if first == last { first } else { "$first:$last" })},\"sheet\":${quoted(sheet)}"
+        }
+    } else if s.selected is .Some(r) {
+        text = text_of(s.doc, r, s.diff.is_some())
+        if d.lines_picked(s, r) is .Some((a, b)) { at = ",\"line\":$a,\"endLine\":$b" } else if s.leaves.len() > 1 { at = ",\"page\":${r.from.page + 1}" }
+    }
+    if text.trim() != "" { out.push(",\"selected\":{\"text\":${quoted(text[0..byte_of(text, MOST_PICKED)])},\"cut\":${letters_in(text) > MOST_PICKED}$at}") }
+    out.push("}")
+    out
+}
+
+/// Sees to what was asked for and couldn't be answered at once. `ready` says that the open file is there.
+pub fn follow_agents(mut s: State, ready: bool, now: i64) {
+    if std.mem.take(mut s.agents.opening) is .Some(o) {
+        let there = ready && s.coming is .None && s.todo.is_empty()
+        let good = there && same_file(s.path, o.path) && s.note == "" && s.password.is_none()
+        if !there && now < o.until { s.agents.opening = .Some(move o); return }
+        if !good {
+            drop_comments(mut s, o.made)
+            refuse(mut s, o.to, if there { "Paperview could not open ${if o.listed { o.path } else { "this file" }}. It may be damaged or need a password." } else { "Paperview did not answer." })
+            // Not worth what the user was looking at.
+            if there && o.was != "" && !same_file(s.path, o.was) { s.todo.push(.OpenPath { path: o.was.clone(), how: How { step: true } }) }
+            return
+        }
+        let (place, comment, path) = (o.offer.place.clone(), o.offer.comment.clone(), o.path.clone())
+        if place.is_some() || comment != "" { s.agents.go = .Some(GoTo { path: path.clone(), comment: comment, place: place }) }
+        s.agents.checks.push(Check { to: o.to, path: s.path.clone(), made: o.made.clone(), says: o.says.clone(), count: o.count, until: now + LITTLE_PATIENCE })
+        if o.listed { let x = Showing { id: 0, by: o.offer.by.clone(), message: o.offer.message.clone(), files: o.offer.files.clone(), looked: [path], comment: o.offer.comment.clone() }; offer(mut s, move x, false); open_said(mut s) }
+    }
+    let left: Vec<Check> = []
+    for c in move std.mem.take(mut s.agents.checks) {
+        if s.path == c.path && !is_placed(s) && now < c.until { left.push(move c); continue }
+        let gone: Vec<str> = []
+        let says: Vec<str> = []
+        if s.path == c.path && is_placed(s) { for m in s.agents.items { if m.lost && c.made.contains(m.about.id) { gone.push(m.about.id.clone()); says.push(lost_says(m.about.anchor)) } } }
+        drop_comments(mut s, gone)
+        let lost = std.text.join(says, ",")
+        let count: Option<u64> = match c.count { .Some(n) => .Some(if c.left { n - gone.len() } else { n }), .None => .None }
+        tell_agent(mut s, c.to, "{${counted(count, c.says)}${if c.left { "" } else { ",\"offered\":false" }},\"lost\":[$lost]}")
+    }
+    s.agents.checks = move left
+}

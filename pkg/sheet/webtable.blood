@@ -1,0 +1,268 @@
+/// Tables of a web page under a spreadsheet's name, which is how banks and other sites export them. Each is a sheet.
+namespace sheet
+
+@derive(Copy)
+priv struct Tag { at: u64, name: u64, stop: u64, end: u64, closing: bool }
+
+/// The next tag. A comment, or anything else in angle brackets, is one without a name.
+priv fn tag_from(s: [u8], from: u64) -> Option<Tag> {
+    let at = from
+    while at + 1 < s.len() {
+        if s[at] != '<' { at += 1; continue }
+        let closing = s[at + 1] == '/'
+        let name = if closing { at + 2 } else { at + 1 }
+        let stop = name
+        while stop < s.len() && (is_alpha(s[stop]) || is_digit(s[stop])) { stop += 1 }
+        if stop == name || is_digit(s[name]) {
+            if s[at + 1] != '!' && s[at + 1] != '?' && !closing { at += 1; continue }
+            let long = word_at(s, at, "<!--")
+            let end = if long { std.bytes.find(s, at + 4, s.len(), b"-->") + 3 } else { std.bytes.find(s, at, s.len(), b">") + 1 }
+            return .Some(Tag { at, name: at, stop: at, end: std.num.min(end, s.len()), closing: false })
+        }
+        let end = stop
+        let quote: u8 = 0
+        let last: u8 = 0
+        while end < s.len() && (quote != 0 || s[end] != '>') {
+            let c = s[end]
+            if quote != 0 { if c == quote { quote = 0 } } else if last == '=' && (c == '"' || c == '\'') { quote = c }
+            if c > ' ' { last = c }
+            end += 1
+        }
+        return .Some(Tag { at, name, stop, end: std.num.min(end + 1, s.len()), closing })
+    }
+    .None
+}
+
+priv fn is_tag(s: [u8], t: Tag, name: str) -> bool { t.stop - t.name == name.len() && word_at(s, t.name, name) }
+
+/// What a tag says about `name`. One without a value says "".
+priv fn tag_says(s: [u8], t: Tag, name: str) -> Option<str> {
+    let i = t.stop
+    let to = t.end - 1
+    while i < to {
+        while i < to && (s[i] <= ' ' || s[i] == '/' || s[i] == '=') { i += 1 }
+        let from = i
+        while i < to && s[i] > ' ' && s[i] != '=' && s[i] != '/' { i += 1 }
+        let found = i - from == name.len() && word_at(s, from, name)
+        while i < to && s[i] <= ' ' { i += 1 }
+        let value: (u64, u64) = (i, i)
+        if i < to && s[i] == '=' {
+            i += 1
+            while i < to && s[i] <= ' ' { i += 1 }
+            let quote: u8 = if i < to && (s[i] == '"' || s[i] == '\'') { s[i] } else { 0 }
+            if quote != 0 { i += 1 }
+            let start = i
+            while i < to && (if quote != 0 { s[i] != quote } else { s[i] > ' ' }) { i += 1 }
+            value = (start, i)
+            if quote != 0 { i += 1 }
+        }
+        if found {
+            let out = std.bytes.Bytes.new()
+            push_words(mut out, s[value.0..value.1])
+            return .Some(out.into_str_lossy())
+        }
+    }
+    .None
+}
+
+/// The names of the letters from 160 on.
+priv const LATIN_NAMES: str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
+priv const OTHER_NAMES: [(str, u32); 22] = [("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("euro", 0x20ac), ("ndash", 0x2013), ("mdash", 0x2014), ("lsquo", 0x2018), ("rsquo", 0x2019), ("sbquo", 0x201a), ("ldquo", 0x201c), ("rdquo", 0x201d), ("bdquo", 0x201e), ("bull", 0x2022), ("hellip", 0x2026), ("trade", 0x2122), ("minus", 0x2212), ("thinsp", 0x2009), ("ensp", 0x2002), ("emsp", 0x2003), ("zwnj", 0x200c)]
+
+priv fn letter_named(name: [u8]) -> Option<u32> {
+    if name.len() > 1 && name[0] == '#' {
+        let hex = low(name[1]) == 'x'
+        let at: u64 = if hex { 2 } else { 1 }
+        let n = std.bytes.parse_u64(name, if hex { 16 } else { 10 }, mut at) ?? 0
+        if at != name.len() || n == 0 || n > 0x10ffff || n >= 0xd800 && n < 0xe000 { return .None }
+        // These numbers mean the letters of Windows' Western set.
+        if n >= 0x80 && n < 0xa0 { for c in std.text.from_windows_1252([n.to_u8()]).chars() { return .Some(c) } }
+        return .Some(n.to_u32())
+    }
+    for (known, c) in OTHER_NAMES { if std.bytes.eq(name, known) { return .Some(c) } }
+    let c: u32 = 160
+    for known in LATIN_NAMES.split(" ") { if std.bytes.eq(name, known) { return .Some(c) }; c += 1 }
+    .None
+}
+
+/// Text with its `&amp;` and such turned into letters.
+priv fn push_words(mut out: std.bytes.Bytes, s: [u8]) {
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '&' {
+            let end = i + 1
+            while end < s.len() && end < i + 12 && (is_alpha(s[end]) || is_digit(s[end]) || s[end] == '#') { end += 1 }
+            if letter_named(s[i + 1..end]) is .Some(c) {
+                let _ = out.push_scalar(c)
+                i = if end < s.len() && s[end] == ';' { end + 1 } else { end }
+                continue
+            }
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+}
+
+priv fn all_blank(s: [u8]) -> bool { for c in s { if c > ' ' { return false } }; true }
+
+/// Letters as the page says, unless they're plainly Unicode.
+priv fn web_text(move raw: Vec<u8>) -> Vec<u8> {
+    let head = raw.view_of()[..std.num.min(raw.len(), 2048)]
+    let wide = std.bytes.find_byte_opt(head, 0).is_some() || std.bytes.starts_with(head, b"\xFF\xFE") || std.bytes.starts_with(head, b"\xFE\xFF")
+    if !wide && !std.bytes.is_valid_utf8(raw) {
+        for word in ["charset", "encoding"] {
+            for i in 0..head.len() {
+                if !word_at(head, i, word) { continue }
+                let from = i + word.len()
+                while from < head.len() && (head[from] <= ' ' || head[from] == '=' || head[from] == '"' || head[from] == '\'') { from += 1 }
+                let to = from
+                while to < head.len() && (is_alpha(head[to]) || is_digit(head[to]) || head[to] == '-' || head[to] == '_') { to += 1 }
+                let page = letters.page_named(std.text.from_utf8_lossy(head[from..to]))
+                if to > from && page != 65001 { if letters.read(raw, page) is .Some(text) { return std.bytes.of_str(text) } }
+                break
+            }
+        }
+    }
+    as_utf8(move raw)
+}
+
+/// Whether the first thing in a file is a tag, whatever its letters are kept in.
+priv fn starts_with_tag(s: [u8]) -> bool {
+    for c in s { if c == '<' { return true }; if c > ' ' && c != 0xef && c != 0xbb && c != 0xbf && c != 0xfe && c != 0xff { return false } }
+    false
+}
+
+/// Whether a file starts with a tag that web pages, or workbooks written as XML, start with.
+priv fn starts_page(s: [u8]) -> bool {
+    if !starts_with_tag(s) { return false }
+    // Without the zeros of UTF-16.
+    let b: Vec<u8> = [c for c in s if c != 0]
+    let at = std.bytes.find_byte(b, 0, b.len(), '<')
+    for word in ["<!doctype", "<html", "<table", "<head", "<meta", "<style", "<script", "<body", "<title", "<div", "<?xml", "<!--"] { if word_at(b, at, word) { return true } }
+    false
+}
+
+/// The tables with something in them, or none when there are none.
+priv fn open_web(move data: Vec<u8>) -> Option<Book> {
+    let tabs: Vec<Tab> = []
+    let filled: Vec<bool> = []
+    // The tables being read, each inside the one before, and whether a cell of it is open.
+    let open: Vec<(u64, bool)> = []
+    let s = data.view_of()
+    let from: u64 = 0
+    let quiet = false
+    while tag_from(s, from) is .Some(t) {
+        if !quiet && open.len() > 0 && open[open.len() - 1].1 && !all_blank(s[from..t.at]) { filled[open[open.len() - 1].0] = true }
+        from = t.end
+        if is_tag(s, t, "script") || is_tag(s, t, "style") { quiet = !t.closing; continue }
+        if quiet { continue }
+        if is_tag(s, t, "table") {
+            if t.closing { let last: Option<(u64, bool)> = try open.pop(); if last is .Some(o) { tabs[o.0].end = t.end } }
+            else if tabs.len() < MAX_SHEETS { open.push((tabs.len(), false)); tabs.push(Tab { name: "", at: t.at, end: s.len() }); filled.push(false) }
+            else { break }
+        } else if (is_tag(s, t, "td") || is_tag(s, t, "th")) && open.len() > 0 { open[open.len() - 1].1 = !t.closing }
+    }
+    let kept: Vec<Tab> = []
+    for i in 0..tabs.len() { if filled[i] { kept.push(Tab { name: "Sheet${kept.len() + 1}", at: tabs[i].at, end: tabs[i].end }) } }
+    if kept.is_empty() { return .None }
+    let b = Book { source: .Web, data, tabs: kept }
+    plain_styles(mut b)
+    .Some(b)
+}
+
+priv struct WebCell { row: u32 = 0, col: u32 = 0, tag: Option<Tag> = .None, text: std.bytes.Bytes = std.bytes.Bytes.new(), gap: bool = false }
+
+priv fn load_web(mut b: Book, i: u64) -> Sheet {
+    let data = std.mem.take(mut b.data)
+    let g = Grid { most_rows: b.most_rows }
+    read_web(mut g, data.view_range(b.tabs[i].at, b.tabs[i].end))
+    b.data = data
+    finish_plain(mut b, move g, false)
+}
+
+priv fn read_web(mut g: Grid, s: [u8]) {
+    let next_row: u32 = 0
+    let col: u32 = 0
+    // For each column, the first row that no cell from above reaches into.
+    let free: Vec<u32> = []
+    let c = WebCell {}
+    let from: u64 = 0
+    let depth: u64 = 0
+    let quiet = false
+    while !g.full {
+        let .Some(t) = tag_from(s, from) else { break }
+        if depth == 1 && !quiet && c.tag.is_some() { push_cell_words(mut c, s[from..t.at]) }
+        from = t.end
+        if is_tag(s, t, "script") || is_tag(s, t, "style") { quiet = !t.closing; continue }
+        if quiet { continue }
+        if is_tag(s, t, "table") {
+            if !t.closing { depth += 1 } else if depth > 0 { depth -= 1 }
+            if depth == 0 { break }
+            continue
+        }
+        if depth != 1 { continue }
+        let cell = is_tag(s, t, "td") || is_tag(s, t, "th")
+        if cell || is_tag(s, t, "tr") { put_web(mut g, s, mut c) }
+        if t.closing { if is_tag(s, t, "p") || is_tag(s, t, "div") || is_tag(s, t, "li") { end_line(mut c) }; continue }
+        if is_tag(s, t, "br") { end_line(mut c) }
+        else if is_tag(s, t, "tr") { next_row += 1; col = 0 }
+        else if cell {
+            if next_row == 0 { next_row = 1 }
+            let row = next_row - 1
+            while col.to_u64() < free.len() && free[col] > row { col += 1 }
+            let across = std.num.clamp(span_of(s, t, "colspan"), 1, 1000)
+            let down = std.num.clamp(span_of(s, t, "rowspan"), 1, 65534)
+            if col.to_u64() + across > MAX_COLS || row.to_u64() + down > MAX_ROWS { g.full = true; break }
+            if down > 1 {
+                while free.len() < col.to_u64() + across { free.push(0) }
+                for k in 0..across { free[col.to_u64() + k] = row + down.to_u32() }
+            }
+            put_merge(mut g, row, col, row + down.to_u32() - 1, col + across.to_u32() - 1)
+            c.row = row
+            c.col = col
+            c.tag = .Some(t)
+            c.text.clear()
+            c.gap = false
+            col += across.to_u32()
+        }
+    }
+    put_web(mut g, s, mut c)
+}
+
+priv fn span_of(s: [u8], t: Tag, name: str) -> u64 { match tag_says(s, t, name) { .Some(v) => digits_of(std.bytes.trim_ascii(v)) ?? 1, .None => 1 } }
+
+/// Runs of spaces and line ends count as one space.
+priv fn push_cell_words(mut c: WebCell, s: [u8]) {
+    let plain = std.bytes.Bytes.new()
+    for b in s {
+        if b <= ' ' { c.gap = true; continue }
+        if c.gap && (c.text.len() + plain.len() > 0) && !(plain.len() == 0 && c.text.byte(c.text.len() - 1) == '\n') { plain.push_byte(' ') }
+        c.gap = false
+        plain.push_byte(b)
+    }
+    push_words(mut c.text, plain.view_of())
+}
+
+priv fn end_line(mut c: WebCell) { if c.text.len() > 0 { c.text.push_byte('\n') }; c.gap = false }
+
+/// Puts the cell being read in its place. Excel and other programs add what the cell is worth to its tag.
+priv fn put_web(mut g: Grid, s: [u8], mut c: WebCell) {
+    let .Some(t) = c.tag else { return }
+    c.tag = .None
+    let text = std.text.from_utf8_lossy(c.text).trim().clone()
+    if text.len() == 0 { return }
+    let out = Cell { row: c.row, col: c.col, text, kind: .Text, style: 0 }
+    let sort = tag_says(s, t, "data-t") ?? ""
+    let worth = if sort == "n" { tag_says(s, t, "data-v") } else { tag_says(s, t, "x:num") }
+    if sort == "s" || tag_says(s, t, "x:str").is_some() || (tag_says(s, t, "style") ?? "").contains("mso-number-format:\"\\@\"") { out.style = AS_TEXT }
+    else if sort == "b" { out.kind = .Bool }
+    else if worth is .Some(w) {
+        let n: Option<f64> = try std.num.parse_f64_bytes(std.bytes.trim_ascii(w))
+        if n is .Some(v) && v.is_finite() {
+            out.kind = .Number
+            out.value = n
+            if is_dated(out.text) { out.style = AS_DATE }
+        }
+    }
+    put_cell(mut g, out, true)
+}

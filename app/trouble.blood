@@ -1,0 +1,106 @@
+/// Why a file can't be shown: in words for the window, and exactly for the problem log.
+namespace paperview
+
+priv const MOST_LOG: u64 = 204800
+
+/// The two ends of a file, which say a lot about one that can't be read.
+priv struct Ends { size: u64, first: std.bytes.Bytes, last: std.bytes.Bytes }
+
+priv fn ends_of(path: str) -> Ends needs { std.sys.Fs } fails { std.sys.IoError } {
+    let e = Ends { size: 0, first: std.bytes.Bytes.new(), last: std.bytes.Bytes.new() }
+    let fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    let got = try {
+        e.size = std.sys.Fs.stat_fd(fd)?.len
+        let _ = std.sys.Fs.read_at(fd, 0, std.num.min(e.size, 4096), mut e.first)?
+        // A zip's own end can be 64 KB before the file's.
+        let n = std.num.min(e.size, 65600)
+        let _ = std.sys.Fs.read_at(fd, e.size - n, n, mut e.last)?
+    }
+    std.sys.Fs.close_quiet(move fd)
+    got?
+    e
+}
+
+/// Says that the file can't be shown: what's plainly wrong with it, or else `say`. `why` goes in the log.
+pub fn State.refuse(mut s: State, path: str, why: str, say: str) needs { std.sys.Fs } {
+    let name = base_name(path)
+    match try ends_of(path) {
+        .Err(e) => { s.note = no_reading(name, e.kind); s.why = "${e.kind}" }
+        .Ok(e) => {
+            let odd = oddity(name, path, e)
+            s.note = if odd == "" { say.clone() } else { odd }
+            s.why = "$why. ${e.size} bytes, starting ${std.enc.hex_str(e.first.view_of()[0..std.num.min(e.first.len(), 16)])}"
+        }
+    }
+}
+
+priv fn no_reading(name: str, kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "$name isn't there any more. It may have been moved or deleted."
+        .Denied | .NotPermitted => "Paperview isn't allowed to read $name."
+        _ => "$name couldn't be read. Its drive may be gone, or another program may be using it."
+    }
+}
+
+priv fn kind_said(kind: Kind) -> str {
+    match kind {
+        .Word => "a Word document"
+        .Slides => "a presentation"
+        .Sheet => "a spreadsheet"
+        .Pdf => "a PDF"
+        .Archive => "a zip file"
+        .Mail => "an email"
+        .Image => "a picture"
+        _ => ""
+    }
+}
+
+priv fn has_in(b: std.bytes.Bytes, what: [u8]) -> bool { std.bytes.find(b, 0, b.len(), what) < b.len() }
+
+/// What the file's ends give away, or "".
+priv fn oddity(name: str, path: str, e: Ends) -> str {
+    if e.size == 0 { return "$name is empty." }
+    let zeros = true
+    for b in e.first.view_of() { if b != 0 { zeros = false; break } }
+    if zeros { return "$name holds nothing but zeros. Copy or download it again." }
+    if e.size > MAX_FILE { return "$name is larger than 1 GB, the most Paperview opens." }
+    let kind = kind_of(path)
+    let want = kind_said(kind)
+    if want == "" { return "" }
+    let first = e.first.view_of()
+    let text = std.text.from_utf8_lossy(first[0..std.num.min(first.len, 512)]).replace("\u{feff}", "").trim().lower()
+    if text.starts_with("<!doctype html") || text.starts_with("<html") {
+        return "$name is a web page, not $want. The download may have failed."
+    }
+    let zipped = std.bytes.starts_with(first, b"PK\x03\x04")
+    let pdf = has_in(e.first, b"%PDF-")
+    let packs = kind == .Word || kind == .Slides || kind == .Sheet || kind == .Archive
+    if zipped && packs && !has_in(e.last, b"PK\x05\x06") || pdf && kind == .Pdf && !has_in(e.last, b"%%EOF") { return "$name is cut short. Copy or download it again." }
+    let is = if pdf { "a PDF" }
+        else if std.bytes.starts_with(first, b"\xff\xd8\xff") || std.bytes.starts_with(first, b"\x89PNG") || std.bytes.starts_with(first, b"GIF8") { "a picture" }
+        else if zipped && !packs { "a zip or Office file" }
+        else if std.bytes.starts_with(first, b"\xd0\xcf\x11\xe0") && packs { "an older Office file" }
+        else { "" }
+    if is == "" || is == want { "" } else { "$name is $is under the wrong name, not $want." }
+}
+
+/// What's plainly wrong with a file, or "".
+pub fn oddity_of(path: str) -> str needs { std.sys.Fs } { match try ends_of(path) { .Ok(e) => oddity(base_name(path), path, e), .Err(_) => "" } }
+
+/// Adds to the log that something couldn't be done to a file, and why.
+pub fn log_trouble(mut s: State, path: str, what: str, why: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let file = log_file()
+    let when: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
+    let at = match when { .Some(d) => std.time.format_civil(d, "%Y-%m-%d %H:%M:%S "), .None => "" }
+    try {
+        std.sys.Fs.make_dir_all(dir_name(file))?
+        // Full, it starts again, and the one before stays beside it.
+        let had: Option<std.sys.Stat> = try std.sys.Fs.stat(file)
+        if had is .Some(x) && x.len > MOST_LOG { std.sys.Fs.rename(file, file.replace(".log", " (older).log"))? }
+        let fd = std.sys.Fs.open(file, .Append)?
+        let done = try std.sys.Fs.write_all(fd, std.bytes.of_str("${at}Paperview $VERSION couldn't $what $path\r\n$why\r\n\r\n").view_of())
+        std.sys.Fs.close_quiet(move fd)
+        done?
+        s.has_log = true
+    } catch { std.sys.IoError { .. } => {} }
+}

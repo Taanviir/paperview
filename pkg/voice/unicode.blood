@@ -1,0 +1,274 @@
+/// What kinds of characters there are, and taking them apart and together.
+namespace voice
+
+const LETTER: u16 = 1
+const CAPITAL: u16 = 2
+const SMALL: u16 = 4
+const DIGIT: u16 = 8
+const NUMBER: u16 = 56
+const OTHER_NUMBER: u16 = 48
+const MARK: u16 = 64
+
+/// Where each run of `KIND_RUNS` starts, times 32, and which of the kinds it is.
+priv const STARTS: [u32; 3498] = find_starts()
+
+priv fn find_starts() -> [u32; 3498] {
+    let out: [u32; 3498] = [0; 3498]
+    let b: [u8] = KIND_RUNS
+    let from: u32 = 0
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let kind = if b[i] < 'a' { b[i] - 'A' } else { b[i] - 'a' + 26 }
+        i += 1
+        let count: u32 = 0
+        while i < b.len() && b[i] <= '9' {
+            count = count * 10 + (b[i] - '0').to_u32()
+            i += 1
+        }
+        out[n] = from * 32 + kind.to_u32()
+        n += 1
+        from += if count == 0 { 1 } else { count }
+    }
+    out
+}
+
+/// What kind of character `c` is.
+fn kind_of(c: u32) -> u16 {
+    if c < 128 { return ASCII_KINDS[c.to_u64()] }
+    find_kind(c)
+}
+
+priv const ASCII_KINDS: [u16; 128] = first_kinds()
+
+priv fn first_kinds() -> [u16; 128] {
+    let out: [u16; 128] = [0; 128]
+    for i in 0u64..128 { out[i] = find_kind(i.to_u32()) }
+    out
+}
+
+priv fn find_kind(c: u32) -> u16 {
+    if c > 0x10ffff { return 0 }
+    let lo: u64 = 0
+    let hi = KIND_COUNT
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if STARTS[mid] >> 5 <= c { lo = mid } else { hi = mid }
+    }
+    KINDS[(STARTS[lo] & 31).to_u64()]
+}
+
+@inline fn is_kind(c: u32, kind: u16) -> bool { kind_of(c) & kind != 0 }
+
+/// Whether all of `s` is letters, and there is at least one.
+fn is_alpha(s: str) -> bool {
+    for c in s.chars() { if !is_kind(c, LETTER) { return false } }
+    !s.is_empty()
+}
+
+fn is_digits(s: str) -> bool {
+    let b: [u8] = s
+    for c in b { if c < '0' || c > '9' { return false } }
+    !s.is_empty()
+}
+
+fn has_word(s: str) -> bool {
+    for c in s.chars() { if is_kind(c, LETTER | NUMBER) { return true } }
+    false
+}
+
+/// White space as JavaScript has it.
+fn is_space(c: u32) -> bool { c == 32 || (c >= 9 && c <= 13) || (c > 127 && (c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff)) }
+
+fn points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let x: u32 = c
+        out.push(x)
+    }
+    out
+}
+
+/// How long JavaScript would say `s` is.
+fn units(s: str) -> u64 {
+    let n: u64 = 0
+    let b: [u8] = s
+    for c in b { n += if c & 0xc0 == 0x80 { 0 } else if c >= 0xf0 { 2 } else { 1 } }
+    n
+}
+
+fn lower(s: str) -> str {
+    let out = s.lower()
+    if !s.contains("Σ") && !s.contains("İ") { return out }
+    // A sigma has another form at the end of a word, and a dotted capital i stays dotted.
+    let all = points(s)
+    let t = ""
+    for i in 0..all.len() {
+        let c = all[i]
+        if c == 0x130 { t.push("i\u{307}") } else if c == 0x3a3 {
+            let before = i > 0 && is_kind(all[i - 1], LETTER)
+            let after = i + 1 < all.len() && is_kind(all[i + 1], LETTER)
+            t.push(if before && !after { "ς" } else { "σ" })
+        } else { t.push(char_str(c).lower()) }
+    }
+    t
+}
+
+fn upper(s: str) -> str { s.upper() }
+
+/// Whether capitals leave `s` as it is.
+fn is_upper(s: str) -> bool {
+    let b: [u8] = s
+    let plain = true
+    for c in b {
+        if c >= 'a' && c <= 'z' { return false }
+        if c > 127 { plain = false }
+    }
+    if plain { return true }
+    for c in s.chars() {
+        if c > 127 && LONG_CAPITALS.contains(char_str(c)) { return false }
+    }
+    s.upper() == s
+}
+
+fn is_lower(s: str) -> bool { lower(s) == s }
+
+fn push_char(mut s: str, c: u32) {
+    let b: Vec<u8> = []
+    if c < 0x80 { b.push(c.to_u8()) } else if c < 0x800 {
+        b.push((0xc0 | (c >> 6)).to_u8())
+        b.push((0x80 | (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        b.push((0xe0 | (c >> 12)).to_u8())
+        b.push((0x80 | ((c >> 6) & 63)).to_u8())
+        b.push((0x80 | (c & 63)).to_u8())
+    } else {
+        b.push((0xf0 | (c >> 18)).to_u8())
+        b.push((0x80 | ((c >> 12) & 63)).to_u8())
+        b.push((0x80 | ((c >> 6) & 63)).to_u8())
+        b.push((0x80 | (c & 63)).to_u8())
+    }
+    s.push(std.text.from_utf8(b) ?? "")
+}
+
+fn char_str(c: u32) -> str {
+    let s = ""
+    push_char(mut s, c)
+    s
+}
+
+/// Characters in their pieces, and pieces in one character.
+struct Pieces { apart: Map<u32, str>, whole: Map<u64, u32> }
+
+fn Pieces.new() -> Pieces {
+    let p = Pieces { apart: Map.new(), whole: Map.new() }
+    for entry in APART.split(" ") {
+        let c: u32 = 0
+        let all: Vec<u32> = []
+        let text = ""
+        let n: u64 = 0
+        for x in points(entry) {
+            if n == 1 { c = x } else if n > 1 {
+                let piece: u32 = if x == 1 { 32 } else { x }
+                all.push(piece)
+                push_char(mut text, piece)
+            }
+            n += 1
+        }
+        p.apart.insert(c, text)
+        if entry.starts_with("+") && all.len() > 1 {
+            // Earlier entries put the front pieces together.
+            let front = all[0]
+            for i in 1..all.len() - 1 { front = p.whole.lookup(pair(front, all[i])) ?? 0 }
+            if front != 0 { p.whole.insert(pair(front, all[all.len() - 1]), c) }
+        }
+    }
+    p
+}
+
+priv fn pair(a: u32, b: u32) -> u64 { (a.to_u64() << 32) | b.to_u64() }
+
+/// In what order marks on one letter are put.
+priv fn mark_class(c: u32) -> u8 {
+    if c < 0x300 || c > 0x36f || c == 0x34f { return 0 }
+    match c {
+        0x334 | 0x335 | 0x336 | 0x337 | 0x338 => 1,
+        0x321 | 0x322 | 0x327 | 0x328 => 202,
+        0x31b => 216,
+        0x345 => 240,
+        0x315 | 0x31a | 0x358 => 232,
+        0x35c | 0x35f | 0x362 => 233,
+        0x35d | 0x35e | 0x360 | 0x361 => 234,
+        _ => {
+            let below = (c >= 0x316 && c <= 0x319) || (c >= 0x31c && c <= 0x320) || (c >= 0x323 && c <= 0x326) || (c >= 0x329 && c <= 0x333) || (c >= 0x339 && c <= 0x33c)
+            let below2 = (c >= 0x347 && c <= 0x349) || c == 0x34d || c == 0x34e || (c >= 0x353 && c <= 0x356) || c == 0x359 || c == 0x35a
+            if below || below2 { 220 } else { 230 }
+        },
+    }
+}
+
+/// All of `s` in its pieces.
+priv fn Pieces.split(p: Pieces, s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in points(s) {
+        let from = out.len()
+        if p.apart.get_view(c) is .Some(d) { for x in points(d) { out.push(x) } } else { out.push(c) }
+        for i in from..out.len() {
+            let class = mark_class(out[i])
+            let at = i
+            while class > 0 && at > 0 && mark_class(out[at - 1]) > class {
+                out.swap(at, at - 1)
+                at -= 1
+            }
+        }
+    }
+    out
+}
+
+/// `s` without its accents.
+fn Pieces.fold(p: Pieces, s: str) -> str {
+    if s.is_ascii() { return s.clone() }
+    let out = ""
+    for c in p.split(s) { if !is_kind(c, MARK) { push_char(mut out, c) } }
+    out
+}
+
+/// `s` in as few characters as can be, with plain ones for those that only look different.
+fn Pieces.join(p: Pieces, s: str) -> str {
+    if s.is_ascii() { return s.clone() }
+    let out: Vec<u32> = []
+    let base: Option<u64> = .None
+    let last: u8 = 0
+    for c in p.split(s) {
+        let class = mark_class(c)
+        if base is .Some(at) {
+            if (last < class || (last == 0 && at + 1 == out.len())) && p.whole.lookup(pair(out[at], c)) is .Some(both) {
+                out[at] = both
+                continue
+            }
+        }
+        if class == 0 { base = .Some(out.len()) }
+        last = class
+        out.push(c)
+    }
+    let t = ""
+    for c in out { push_char(mut t, c) }
+    t
+}
+
+test "kinds of characters" {
+    assert is_kind('A', LETTER) && is_kind('A', CAPITAL) && !is_kind('a', CAPITAL) && is_kind('7', DIGIT)
+    assert is_kind(0xe9, SMALL) && is_kind(0xbd, OTHER_NUMBER) && is_kind(0x301, MARK) && !is_kind(0x2019, LETTER | NUMBER | MARK)
+    assert is_kind(0x10ffff, 0xffff) == false && is_kind(0x4e00, LETTER)
+}
+
+test "ligatures, wide letters and accents" {
+    let p = Pieces.new()
+    assert p.join("ﬁne") == "fine"
+    assert p.join("e\u{301}te\u{301}") == "été"
+    assert p.join("½ Ａ x²") == "1⁄2 A x2"
+    assert p.fold("naïve Ǻ") == "naive A"
+    assert p.join("a\u{302}\u{301}\u{323}") == "ậ\u{301}"
+    assert lower("ΟΔΟΣ İ") == "οδος i\u{307} ".trim()
+    assert !is_upper("STRAßE") && is_upper("ÉTÉ 12") && !is_upper("Été")
+}

@@ -1,0 +1,149 @@
+/// Text read from the right in a font the PDF has already: Hebrew letter by letter, and Arabic in the shapes that the
+/// file's own words show. With words from the left in between.
+namespace pdfsave
+
+/// A letter, or a few drawn as one.
+priv struct Unit { from: u64, len: u64, bytes: Vec<u8> = [], gid: u32 = 0, w: f64 = 0.0, blank: bool = false }
+
+priv fn is_hebrew(c: u32) -> bool { (c >= 0x5d0 && c < 0x5f5) || c == 0x5be || c == 0x5c0 || c == 0x5c3 }
+
+/// Only says how its neighbours look.
+priv fn is_silent(c: u32) -> bool { c >= 0x200b && c < 0x2010 }
+
+fn reads_right(text: str) -> bool {
+    for c in text.chars() { if right_to_left(c) { return true } }
+    false
+}
+
+/// The letters of a line as the font shows them. None when it can't.
+priv fn letter_units(mut f: pdfpage.File, id: u32, line: str, letters: Vec<Letter>, gap: f64) -> Option<Vec<Unit>> needs { std.tasks.Tasks } {
+    let out: Vec<Unit> = []
+    let i: u64 = 0
+    while i < letters.len() {
+        let c = letters[i].c
+        if is_silent(c) { out.push(Unit { from: i, len: 1, blank: true }); i += 1; continue }
+        if c == ' ' || c == 0xa0 {
+            let (bytes, gid, w): (Vec<u8>, u32, f64) = match f.coded(id, c) { .Some(k) => (k.bytes.clone(), k.gid, k.w), .None => ([], 0, SPACE) }
+            out.push(Unit { from: i, len: 1, bytes: move bytes, gid, w: std.f64.max(w + gap, 0.0), blank: true })
+            i += 1
+            continue
+        }
+        if pdfpage.is_arabic(c) && !(c >= 0x660 && c < 0x66e) && !(c >= 0x6f0 && c < 0x6fa) && c != 0x6d4 {
+            let before: Option<u32> = if i > 0 { .Some(letters[i - 1].c) } else { .None }
+            let made: Option<Unit> = .None
+            for back in 0..3u64 {
+                let n = 3 - back
+                if i + n > letters.len() { continue }
+                let whole = true
+                for k in i..i + n { if !pdfpage.is_arabic(letters[k].c) { whole = false } }
+                if !whole { continue }
+                let text: str = line[letters[i].at.to_u64()..letters[i + n - 1].end.to_u64()].clone()
+                let after: Option<u32> = if i + n < letters.len() { .Some(letters[i + n].c) } else { .None }
+                if f.joined(id, text, pdfpage.form_between(before, text, after)) is .Some(k) { made = .Some(Unit { from: i, len: n, bytes: k.bytes.clone(), gid: k.gid, w: k.w }); break }
+            }
+            let .Some(u) = made else { return .None }
+            i += u.len
+            out.push(u)
+            continue
+        }
+        if !stands_alone(c) && !is_hebrew(c) && !(c >= 0x60c && c < 0x66e) && !(c >= 0x6d4 && c < 0x6fa) { return .None }
+        let .Some(k) = f.coded(id, if letters[i].level % 2 == 1 { font.mirrored(c) } else { c }) else { return .None }
+        out.push(Unit { from: i, len: 1, bytes: k.bytes.clone(), gid: k.gid, w: k.w })
+        i += 1
+    }
+    .Some(out)
+}
+
+/// The units each line has, and those it shows: without the spaces at its end.
+priv fn unit_lines(units: Vec<Unit>, width: f64) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let (from, word): (u64, u64) = (0, 0)
+    let pen: f64 = 0.0
+    for i in 0..units.len() {
+        if width > 0.0 && !units[i].blank && pen + units[i].w > width && i > from {
+            let cut = if word > from { word } else { i }
+            out.push((from, cut, cut))
+            from = cut
+            pen = 0.0
+            for k in cut..i { pen += units[k].w }
+        }
+        pen += units[i].w
+        if units[i].blank { word = i + 1 }
+    }
+    out.push((from, units.len(), units.len()))
+    for l in mut out { while l.1 > l.0 && units[l.1 - 1].blank { l.1 -= 1 } }
+    out
+}
+
+/// `text` in font `id`, placed. None when the font can't show all of it.
+fn joined_text(mut f: pdfpage.File, id: u32, text: str, style: Style) -> Option<OwnText> needs { std.tasks.Tasks } {
+    if text.len() > 200_000 { return .None }
+    let size = sound_points(style.size)
+    let reach = f.font_reach(id)
+    let down = if style.lead > 0.0 && style.lead < 100_000.0 { style.lead } else { (reach.0 + reach.1) * size * 1.1 }
+    let high = (reach.0 + reach.1) * size
+    let out = OwnText { lines: [], w: std.f64.max(style.width, 0.0), h: 0.0, base: reach.0 * size, reach, size, color: style.color }
+    // Each line with its direction and its places to type, before it's known how wide all of it is.
+    let made: Vec<(OwnLine, bool, Vec<(u64, f64)>)> = []
+    let (plain, places) = plain_of(text)
+    let start: u64 = 0
+    for para in plain.split("\n") {
+        let letters = letters_of(para, style.rtl)
+        let .Some(units) = letter_units(mut f, id, para, letters, style.gap / size) else { return .None }
+        let rtl = if letters.len() > 0 { letters[0].rtl } else { style.rtl ?? false }
+        let rows = unit_lines(units, std.f64.max(style.width, 0.0) / size)
+        for n in 0..rows.len() {
+            let (a, b, end) = rows[n]
+            let line = OwnLine {}
+            let marks: Vec<(u64, f64)> = []
+            let at = first_of(units, letters, a)
+            let shown = first_of(units, letters, b)
+            let pen: f64 = 0.0
+            for r in runs_of(letters.view_of()[at..shown]) {
+                let back = letters[at + r.0].level % 2 == 1
+                let run: Vec<u64> = [k for k in a..b if units[k].from >= at + r.0 && units[k].from < at + r.1]
+                if back { run.reverse() }
+                for k in run {
+                    let u = units[k]
+                    line.glyphs.push(OwnGlyph { at: line.codes.len().to_u32(), n: u.bytes.len().to_u32(), gid: u.gid, x: pen, w: u.w, blank: u.blank })
+                    line.codes.push_bytes(u.bytes)
+                    for j in 0..u.len {
+                        let part = u.w * j.to_f64() / u.len.to_f64()
+                        marks.push((letters[u.from + j].at.to_u64(), if back { pen + u.w - part } else { pen + part }))
+                    }
+                    pen += u.w
+                }
+            }
+            line.w = pen
+            if shown > at { line.text = para[letters[at].at.to_u64()..letters[shown - 1].end.to_u64()].clone() }
+            // The spaces a line ends in are typed too.
+            let edge = if rtl { 0.0 } else { pen }
+            for k in b..end {
+                marks.push((letters[units[k].from].at.to_u64(), edge))
+                edge += if rtl { 0.0 - units[k].w } else { units[k].w }
+            }
+            if n + 1 == rows.len() {
+                let last = if end == b && shown > at { let l = letters[shown - 1]; let was: f64 = 0.0; for m in marks { if m.0 == l.at.to_u64() { was = m.1 } }; let w = units[b - 1].w / units[b - 1].len.to_f64(); if l.level % 2 == 1 { was - w } else { was + w } } else { edge }
+                marks.push((para.len(), last))
+            }
+            marks.sort_by { a, b => a.0.cmp(b.0) }
+            for m in mut marks { m.0 = places[start + m.0].to_u64() }
+            out.w = std.f64.max(out.w, line.w * size)
+            made.push((move line, rtl, move marks))
+        }
+        start += para.len() + 1
+    }
+    let i: f64 = 0.0
+    for (line, rtl, marks) in move made {
+        let x = side_gap(style.align, rtl, out.w - line.w * size)
+        let y = out.base + i * down
+        for m in marks { add_caret(mut out.places, Caret { at: m.0, x: if style.width > 0.0 { std.f64.clamp(x + m.1 * size, 0.0, out.w) } else { x + m.1 * size }, y: y - reach.0 * size, h: high }) }
+        out.lines.push((move line, x, y))
+        i += 1.0
+    }
+    out.h = out.base + (i - 1.0) * down + reach.1 * size
+    .Some(out)
+}
+
+/// The first letter of unit `k`, or the end of them.
+priv fn first_of(units: Vec<Unit>, letters: Vec<Letter>, k: u64) -> u64 { if k < units.len() { units[k].from } else { letters.len() } }

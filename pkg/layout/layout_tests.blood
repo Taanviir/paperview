@@ -1,0 +1,277 @@
+/// With no fonts at hand every character is half an em wide, which makes widths easy to state.
+namespace layout
+
+priv fn plain(text: str) -> Para {
+    let p = Para {}
+    p.text(text, Style { size: 10.0 })
+    p
+}
+
+priv fn text_of(l: Lines, i: u64) -> str { l.text[l.lines[i].from.to_u64()..l.lines[i].to.to_u64()].clone() }
+
+priv fn rows(p: Para, w: f64) -> str needs { FontFiles } {
+    let b = Book.new(font.Library.new())
+    let l = set(p, w, mut b)
+    let s = ""
+    for i in 0..l.lines.len() {
+        if i > 0 { s.push("|") }
+        s.push(text_of(l, i))
+    }
+    s
+}
+
+priv fn drawn(p: Para, w: f64) -> page.Page needs { FontFiles } {
+    let b = Book.new(font.Library.new())
+    let l = set(p, w, mut b)
+    let out = page.Page { w, h: 1000.0 }
+    let _ = draw(l, 0, l.lines.len(), 0.0, 0.0, mut out, .Some(4))
+    out
+}
+
+test "English breaks at spaces and after hyphens" {
+    provide { FontFiles.None } {
+        assert rows(plain("one two three"), 40.0) == "one two |three"
+        assert rows(plain("one two    three"), 35.0) == "one two    |three"
+        assert rows(plain("well-known fact"), 40.0) == "well-|known |fact"
+        assert rows(plain("a -5 b"), 15.0) == "a |-5 |b"
+        assert rows(plain("and/or (this)"), 40.0) == "and/or |(this)"
+        assert rows(plain("no\u{a0}gap here"), 35.0) == "no\u{a0}gap |here"
+    }
+}
+
+test "words longer than a line are cut" {
+    provide { FontFiles.None } {
+        assert rows(plain("ab abcdefghij"), 20.0) == "ab |abcd|efgh|ij"
+        assert rows(plain("x"), 1.0) == "x"
+        let two = plain("ab abc")
+        two.text("def", Style { size: 10.0, bold: true })
+        assert rows(two, 20.0) == "ab |abcd|ef"
+    }
+}
+
+test "Chinese breaks between characters but not before closing marks" {
+    provide { FontFiles.None } {
+        assert rows(plain("中文字符"), 10.0) == "中文|字符"
+        assert rows(plain("中文，字"), 10.0) == "中|文，|字"
+        assert rows(plain("中（文）"), 15.0) == "中|（文）"
+    }
+}
+
+test "a line feed breaks the line and an empty paragraph has one line" {
+    provide { FontFiles.None } {
+        assert rows(plain("a\nb\n"), 100.0) == "a\n|b\n|"
+        let b = Book.new(font.Library.new())
+        let l = set(Para { mark: .Some(Style { size: 20.0 }) }, 100.0, mut b)
+        assert l.lines.len() == 1
+        assert (l.height() - 23.0).abs() < 0.001
+    }
+}
+
+test "spacing goes under the text when loose and comes off the top when tight" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = plain("a")
+        p.spacing = .Multiple(2.0)
+        let l = set(p, 100.0, mut b)
+        assert (l.lines[0].height - 23.0).abs() < 0.001 && (l.lines[0].ascent - 9.0).abs() < 0.001
+        p.spacing = .Exactly(8.0)
+        l = set(p, 100.0, mut b)
+        assert l.lines[0].height == 8.0 && (l.lines[0].ascent - 5.5).abs() < 0.001
+        p.spacing = .AtLeast(20.0)
+        l = set(p, 100.0, mut b)
+        assert l.lines[0].height == 20.0 && (l.lines[0].ascent - 17.5).abs() < 0.001
+    }
+}
+
+test "alignment moves lines, and justified ones reach both edges but the last" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = plain("aa bb cc")
+        let wants: [(Align, f64); 3] = [(.Start, 0.0), (.Center, 6.0), (.Right, 12.0)]
+        for want in wants {
+            p.align = want.0
+            let l = set(p, 37.0, mut b)
+            assert l.lines[0].x == want.1 && l.lines[0].width == 25.0
+        }
+        p.align = .Justify
+        let l = set(p, 37.0, mut b)
+        assert l.lines[0].width == 37.0 && l.lines[1].width == 10.0
+    }
+}
+
+test "tabs stop where they are told" {
+    provide { FontFiles.None } {
+        let p = plain("a\tb\tcc\t1.25")
+        p.tabs = [TabStop { at: 50.0, kind: .Center }, TabStop { at: 100.0, kind: .Right }, TabStop { at: 150.0, kind: .Decimal }]
+        let xs: Vec<f64> = []
+        for s in drawn(p, 200.0).spans { if s.text != "\t" { xs.push(s.x) } }
+        assert xs == [0.0, 47.5, 90.0, 145.0]
+        let hang = plain("1.\tabc")
+        hang.start = 20.0
+        hang.first = -20.0
+        assert drawn(hang, 200.0).spans[2].x == 20.0
+    }
+}
+
+test "spans hold the whole text in reading order, boxes where it is drawn" {
+    provide { FontFiles.None } {
+        let p = drawn(plain("ab \u{5d0}\u{5d1} 12 cd"), 25.0)
+        let all = ""
+        for s in p.spans {
+            all.push(s.text)
+            assert s.para == .Some(4)
+        }
+        assert all == "ab \u{5d0}\u{5d1} 12 cd"
+        let r = plain("\u{5d0}\u{5d1} 12")
+        r.rtl = true
+        let q = drawn(r, 100.0)
+        assert q.spans.len() == 2
+        assert q.spans[0].x == 85.0 && q.spans[0].w == 15.0
+        assert q.spans[1].text == "12" && q.spans[1].x == 75.0
+    }
+}
+
+test "signs of Symbol and Wingdings have ordinary ones to stand in" {
+    assert sign_of(.Symbol, 0xf0b7) == 0x2022 && sign_of(.Symbol, 'a') == 0x3b1 && sign_of(.Symbol, 0xf0e5) == 0x2211
+    assert sign_of(.Dingbats, 0xf0a7) == 0x25aa && sign_of(.Dingbats, 0xfc) == 0x2713
+    assert sign_of(.None, 0xf0b7) == 0xf0b7 && sign_of(.Symbol, ' ') == ' ' && sign_of(.Symbol, 0x4e2d) == 0x4e2d
+}
+
+test "text flows around what stands in its way" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let l = set_around(plain("aaaa bb cc"), 50.0, mut b) { y, _ => if y < 11.0 { Slot { x: 40.0, w: 10.0 } } else { Slot { x: 0.0, w: 50.0 } } }
+        assert l.lines[0].y > 11.0 && l.lines[0].x == 0.0
+        l = set_around(plain("aa bb cc"), 50.0, mut b) { y, _ => if y < 11.0 { Slot { x: 35.0, w: 15.0 } } else { Slot { x: 0.0, w: 50.0 } } }
+        assert l.lines[0].x == 35.0 && l.lines[1].x == 0.0
+    }
+}
+
+test "links and boxes are found again" {
+    provide { FontFiles.None } {
+        let p = plain("see ")
+        p.text("this page", Style { size: 10.0, link: "x" })
+        p.pieces.push(.Space { id: 9, w: 12.0, h: 30.0, below: 5.0 })
+        let b = Book.new(font.Library.new())
+        let l = set(p, 200.0, mut b)
+        assert l.lines[0].height == 30.0
+        let out = page.Page { w: 200.0, h: 100.0 }
+        let placed = draw(l, 0, 1, 10.0, 0.0, mut out, .None)
+        assert placed.len() == 1 && placed[0] == Placed { id: 9, x: 75.0, y: 0.0, w: 12.0, h: 30.0 }
+        assert out.links.len() == 1 && out.links[0].x == 30.0 && out.links[0].w == 45.0
+    }
+}
+
+test "narrowest and widest" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        assert widths(plain("aaaa bb\ncccccccccc"), mut b) == (50.0, 50.0)
+        assert widths(plain("aaaa bb"), mut b) == (20.0, 35.0)
+    }
+}
+
+test "nonsense sizes do not trap" {
+    provide { FontFiles.None } {
+        let values: [f64; 5] = [std.f64.NAN, 1.0e300, -1.0e300, std.f64.INFINITY, 0.0]
+        for v in values {
+            let b = Book.new(font.Library.new())
+            let p = Para { start: v, end: v, first: v, before: v, tab_every: v, spacing: .Multiple(v), tabs: [TabStop { at: v, kind: .Right, leader: .Dots }] }
+            p.text("ab\tcd \u{5d0}\u{ad}ef", Style { size: v, spacing: v, stretch: v, raise: v, underline: .Wavy, highlight_pad: v })
+            p.pieces.push(.Picture { image: 7, w: v, h: v, below: v })
+            for align in [Align.Justify, Align.Center] {
+                p.align = align
+                let l = set(p, v, mut b)
+                let out = page.Page { w: 100.0, h: 100.0 }
+                let _ = draw(l, 0, 99, v, v, mut out, .None)
+                assert l.lines.len() > 0
+            }
+        }
+    }
+}
+
+test "counting rows agrees with setting them" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        for text in ["one two three-four  five (six) seven", "abcdefghijklmnop q r", "   lead", "a--b -c x-- ------------- y", "https://example.com/a/very-long/path?q=1&r=2", "aaaa bbbb    cccc", "1234567890"] {
+            for columns in 1..20 {
+                let set_rows = set(plain(text), columns.to_f64() * 5.0, mut b).lines.len()
+                assert fixed_rows(b, text, columns) == .Some(set_rows)
+            }
+        }
+    }
+}
+
+/// A small font made for the tests of `font`, as hex.
+priv const SMALL_FONT: str = "01000401000101011054696e79546573742d4974616c69630001010119f81c02f81d037f0c028b8bf856f95005e70f93f74112f0110003010106161f666c65787954696e792054657374204974616c696354696e7920546573740000000001002200ab0187000501010405132640ef160e0eb3959f12a9b313c0bd8b15200a0ec7bd8b15f824f950fc24068bfb5c15efbd050e8b8b15959fa9b3bdc7d10c2290909090909090909090940c250ef7c014f8881593130001010109f824f950fc24060b"
+
+test "a font a document has in one style stands in for its others" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        for name in ["Other", "Foo"] { let _ = try b.add(name, false, false, std.text.from_hex(SMALL_FONT) ?? []) }
+        let own = b.pick("Foo", false, false)
+        let wide = [0.0f64; 4]
+        for (k, bold, italic) in [(0u64, false, false), (1, true, false), (2, false, true), (3, true, true)] {
+            let at = b.pick("Foo", bold, italic)
+            assert (at == own) == (k == 0) && b.pick("Foo", bold, italic) == at
+            let p = Para {}
+            p.text("AAAA", Style { family: "Foo", size: 100.0, bold, italic })
+            wide[k] = set(p, 1000.0, mut b).lines[0].width
+        }
+        assert b.missing.is_empty() && wide[1] > wide[0] && wide[2] == wide[0] && wide[3] == wide[1]
+        assert b.pick("Bar", true, false) == 0 && b.missing == ["Bar"]
+    }
+}
+
+test "a font a document has only in bold is not made bolder" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        for name in ["Other", "Foo"] { let _ = try b.add(name, true, false, std.text.from_hex(SMALL_FONT) ?? []) }
+        assert b.pick("Foo", false, false) == b.pick("Foo", true, false) && b.pick("Foo", true, false) == 1 && b.missing.is_empty()
+    }
+}
+
+test "a font tried for Chinese characters is not one the file asked for" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = Para {}
+        p.text("中", Style { family: "Asked", language: "ja-JP" })
+        let _ = set(p, 100.0, mut b)
+        assert b.missing == ["Asked"]
+        let _ = b.pick("Yu Gothic", false, false)
+        assert b.missing == ["Asked", "Yu Gothic"]
+    }
+}
+
+test "Arabic letters join past the vowel marks between them" {
+    let b = Book.new(font.Library.new())
+    for (text, at, joined) in [("\u{628}\u{62a}", 1u64, true), ("\u{628}\u{64e}\u{62a}", 2, true), ("\u{628}\u{651}\u{64e}\u{62a}", 2, true), ("\u{628}\u{64e}\u{62a}", 1, true), ("\u{627}\u{64e}\u{62a}", 2, false), ("\u{628}\u{64e} \u{62a}", 3, false), ("\u{628}\u{200c}\u{62a}", 2, false), ("\u{64e}\u{62a}", 1, false), ("\u{628}\u{64e}", 1, false)] {
+        let l = Lines {}
+        let t = read_text(plain(text), b, mut l)
+        assert joined_at(t, 0, at, t.cps.len()) == joined
+    }
+}
+
+test "a highlighted word that is cut keeps the room at both ends" {
+    provide { FontFiles.None } {
+        let b = Book.new(font.Library.new())
+        let p = Para {}
+        p.text("abcdefghij", Style { size: 10.0, highlight_pad: 3.0 })
+        let l = set(p, 20.0, mut b)
+        assert l.lines.len() > 1 && l.lines[0].width == 18.0
+        assert l.atoms[0].w == 8.0 && l.atoms[1].w == 5.0 && l.atoms[l.atoms.len() - 1].w == 8.0
+        assert (l.marks[l.atoms[0].glyph.to_u64()].x - 0.3).abs() < 0.001 && l.marks[l.atoms[1].glyph.to_u64()].x == 0.0
+    }
+}
+
+/// A font with weights from 100 to 900.
+priv const MANY_FONT: str = "00010000000e0080000300604856415240d841c00000033c000000384f532f3242c8415900000168000000606176617220061801000003740000001a636d6170000c0095000001d40000003466766172827a69920000039000000034676c796667e64c50000002100000003267766172ecb01cf1000003c4000000506865616430239adc000000ec000000366868656105de01c60000012400000024686d7478057800c8000001c80000000c6c6f6361000d001900000208000000086d6178700009001200000148000000206e616d65acb9663500000244000000d5706f7374000300000000031c00000020000100000001000067bc3fb45f0f3cf5000303e800000000e75aaba000000000e75aaba00064000001f402bc000000030002000000000000000100000384ff06000002580064006401f400010000000000000000000000000000000300010000000300050001000a0002000200000000000000000000000000020001000301d30064000500040000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000003f3f3f3f000000410042000000000000000000000000000000000000000002bc00000020000001f40000012c006402580064000000020000000300000014000300010000001400040020000000040004000100000042ffff00000041ffffffc000010000000000000000000d001900010064000000c802bc00040000331133331164323202bcfd44ffff0064000001f402bc00260001000000070001012c000000000000000a007e00010000000000010009000000010000000000020004000900010000000001000006000d00010000000001010005001300010000000001020005001800030001040900010012001d00030001040900020008002f0003000104090100000c00370003000104090101000a00430003000104090102000a004d54696e79204d616e795468696e576569676874426c61636b4c6967687400540069006e00790020004d0061006e0079005400680069006e0057006500690067006800740042006c00610063006b004c00690067006800740000000003000000000000000000000000000000000000000000000000000000000000000100000000001400000000000000000000000000010000000c000100000016000100010000400040000003000100010000000000c8019000010000000000010004c000c0000000000018002000400040000000000100000010000200010014000200087767687400640000006400000384000000000100010100000384000001020000012c000000010000000100010000001c000300000000001e00000000000f0019400080010008000c0000070600030101010101804100c800c8804000c881860080010008000a000000804000c880400190818500"
+
+test "a font of many weights that comes with a document is as heavy as it's asked for" {
+    let b = Book.new(font.Library.new())
+    b.add("Many", false, false, std.text.from_hex(MANY_FONT) ?? [])?
+    b.add("Many", true, false, std.text.from_hex(MANY_FONT) ?? [])?
+    provide { FontFiles.None } {
+        let (plain, bold) = (b.pick("Many", false, false), b.pick("Many", true, false))
+        assert cell(mut b, plain, 65).advance == 0.4 && cell(mut b, bold, 65).advance > 0.44 && b.missing.is_empty()
+    }
+}

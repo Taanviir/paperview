@@ -1,0 +1,140 @@
+/// What an agent explains in one go: its comments in the order it gave them, also across files. The user goes
+/// through them one by one.
+namespace paperview
+
+/// Comments that belong together, as places in `Agents.all`.
+pub struct Tour { pub by: By, pub steps: Vec<u64>, priv batch: str, priv at: i64, priv single: bool }
+
+/// Agents that comment one at a time do so within this, in nanoseconds.
+priv const SAME_TALK: i64 = 600_000_000_000
+
+/// Which call a comment came with, and when.
+priv fn batch_of(id: str) -> (str, i64) {
+    let end = match (try id.rfind("-")).ok() { .Some(k) => k, .None => return (id.clone(), 0) }
+    let start = match (try id.find("-")).ok() { .Some(k) => k, .None => end }
+    let at: Option<i64> = try std.num.parse_i64(id[0..start])
+    (id[0..end].clone(), at ?? 0)
+}
+
+pub fn walks_of(all: Vec<Comment>) -> Vec<Tour> {
+    let out: Vec<Tour> = []
+    for i in 0..all.len() {
+        let (batch, at) = batch_of(all[i].id)
+        let n = out.len()
+        if n > 0 && out[n - 1].batch == batch { out[n - 1].steps.push(i); continue }
+        let single = i + 1 == all.len() || batch_of(all[i + 1].id).0 != batch
+        if n > 0 && single && out[n - 1].single && out[n - 1].by == all[i].by {
+            let near = if at > 0 { at - out[n - 1].at < SAME_TALK } else { all[out[n - 1].steps[0]].path == all[i].path }
+            if near { out[n - 1].steps.push(i); out[n - 1].batch = batch; out[n - 1].at = at; continue }
+        }
+        out.push(Tour { by: all[i].by.clone(), steps: [i], batch: batch, at: at, single: single })
+    }
+    out
+}
+
+/// Finds what the panel has: the explanations that say something about the open file, and the one the user is at. The
+/// newest is first.
+pub fn find_walks(mut s: State) {
+    let key = "${s.agents.rev} ${s.agents.walk} ${s.path}"
+    if s.agents.walks_for == key { return }
+    if !s.agents.walks_for.ends_with(" ${s.path}") { s.agents.dropped.clear() }
+    s.agents.walks_for = key
+    let out: Vec<Tour> = []
+    for w in move walks_of(s.agents.all) {
+        let mine = false
+        for i in w.steps { let c = s.agents.all[i]; if c.id == s.agents.walk || s.path != "" && same_file(c.path, s.path) { mine = true; break } }
+        if mine { out.push(move w) }
+    }
+    out.reverse()
+    s.agents.walks = move out
+}
+
+/// How many comments the panel has.
+pub fn said_count(s: State) -> u64 { let n: u64 = 0; for w in s.agents.walks { n += w.steps.len() }; n }
+
+/// The explanation that's gone through, and how far.
+pub fn walk_at(s: State) -> Option<(u64, Option<u64>)> {
+    if s.agents.walks.is_empty() { return .None }
+    for on in [s.agents.active.clone(), s.agents.walk.clone()] {
+        if on == "" { continue }
+        for k in 0..s.agents.walks.len() { for i in 0..s.agents.walks[k].steps.len() { if said_id(s, k, i) == on { return .Some((k, if on == s.agents.active { .Some(i) } else { .None })) } } }
+    }
+    .Some((0, .None))
+}
+
+fn said_id(s: State, walk: u64, step: u64) -> str { let i = s.agents.walks[walk].steps[step]; if i < s.agents.all.len() { s.agents.all[i].id.clone() } else { "" } }
+
+/// Goes to the next comment or the one before, in whatever file it is. It stays at either end.
+pub fn step_walk(mut s: State, forward: bool) {
+    find_walks(mut s)
+    let .Some((k, on)) = walk_at(s) else { return }
+    let n = s.agents.walks[k].steps.len()
+    let to = match on { .Some(i) => if forward { std.num.min(i + 1, n - 1) } else if i > 0 { i - 1 } else { 0 }, .None => if forward { 0 } else { n - 1 } }
+    go_said(mut s, said_id(s, k, to))
+}
+
+/// Goes to a comment, and opens its file for that.
+pub fn go_said(mut s: State, id: str) {
+    let path = ""
+    for c in s.agents.all { if c.id == id { path = c.path.clone() } }
+    if path == "" { return }
+    let here = same_file(path, s.path)
+    if here && s.folder.is_none() && s.edit.is_none() { go_to_remark(mut s, id); return }
+    if in_the_middle(s) && s.compare.is_none() { s.toast = "Finish what you're doing first."; return }
+    open_said(mut s)
+    s.agents.active = id.clone()
+    s.agents.walk = id.clone()
+    if here { leave_folder(mut s) } else { s.todo.push(.OpenPath { path: path.clone(), how: How { outside: true } }) }
+    s.agents.go = .Some(GoTo { path: path, comment: id.clone() })
+}
+
+/// Takes a whole explanation away. Ctrl+Z brings it back while the file stays open.
+pub fn clear_walk(mut s: State, id: str) {
+    let gone: Vec<str> = []
+    for w in walks_of(s.agents.all) { let ids: Vec<str> = [s.agents.all[i].id.clone() for i in w.steps]; if ids.contains(id) { gone = move ids } }
+    s.agents.dropped = [c.clone() for c in s.agents.all if gone.contains(c.id)]
+    s.agents.offers.retain({ o => !gone.contains(o.comment) || o.comment == "" })
+    if gone.contains(s.agents.active) { s.agents.active = "" }
+    drop_comments(mut s, gone)
+    find_walks(mut s)
+    s.toast = "${if s.agents.dropped.len() == 1 { "The comment is" } else { "${s.agents.dropped.len()} comments are" }} gone. Ctrl+Z brings ${if s.agents.dropped.len() == 1 { "it" } else { "them" }} back."
+    settle(mut s)
+}
+
+/// False when there's nothing to bring back.
+pub fn bring_walk_back(mut s: State) -> bool {
+    if s.agents.dropped.is_empty() { return false }
+    for c in move std.mem.take(mut s.agents.dropped) { s.agents.all.push(move c) }
+    renew(mut s)
+    s.toast = ""
+    true
+}
+
+/// Where a comment is: its file and the line, page or cells.
+pub fn said_place(c: Comment) -> str {
+    let name = base_name(c.path)
+    let a: view Anchor = c.anchor
+    if a.line > 0 { return if a.end_line > a.line { "$name:${a.line}–${a.end_line}" } else { "$name:${a.line}" } }
+    if a.cell != "" { return "$name, ${a.cell}" }
+    if a.sheet != "" { return "$name, ${a.sheet}" }
+    if a.page > 0 { "$name, page ${a.page}" } else { name }
+}
+
+/// What it says, without the number an agent put before it.
+pub fn without_number(text: str, n: u64) -> str {
+    for lead in ["Step $n", "$n"] {
+        if text.len() <= lead.len() || text[0..lead.len()].lower() != lead.lower() { continue }
+        let rest = text[lead.len()..]
+        for mark in [".", ":", ")", " –", " -"] { if rest.starts_with("$mark ") { return rest[mark.len() + 1..].trim().clone() } }
+    }
+    text.clone()
+}
+
+/// The first words of a text, about `n` letters of it.
+pub fn start_of(text: str, n: u64) -> str {
+    let flat = text.replace("\n", " ")
+    if letters_in(flat) <= n { return flat }
+    let end = byte_of(flat, n)
+    let word = match (try flat[0..end].rfind(" ")).ok() { .Some(k) if k > end / 2 => k, _ => end }
+    "${flat[0..word].trim_end()}…"
+}

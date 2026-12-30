@@ -1,0 +1,138 @@
+namespace textpage
+
+/// Each coloured piece of some code as `letter:text`, with a bar between lines. Pieces that touch
+/// and have the same colour are one.
+priv fn tinted(name: str, code: str) -> str {
+    let coder = coder_for(name)
+    let spans: Vec<syntax.Span> = []
+    let out = ""
+    let row: u64 = 0
+    for line in code.split("\n") {
+        if row > 0 { out.push("| ") }
+        row += 1
+        code_line(mut coder, line, mut spans)
+        let was = ""
+        let end: u64 = 0
+        for x in spans {
+            let sign = match x.tone { .Keyword | .Type => "k", .Function => "f", .Number | .Constant | .Property => "v", .StringLit => "s", .Comment | .Info => "c", .Parameter => "t", _ => "" }
+            if was != "" && (sign != was || x.start != end) { out.push(" ") }
+            if sign != "" {
+                if sign != was || x.start != end { out.push("$sign:") }
+                out.push(line[x.start..x.end])
+            }
+            was = sign
+            end = x.end
+        }
+        if was != "" { out.push(" ") }
+    }
+    out
+}
+
+priv fn check_tint(name: str, code: str, want: str) {
+    let got = tinted(name, code)
+    if got != want { dbg(got.clone()) }
+    assert got == want
+}
+
+test "a page has its tags, script and styles in colour" {
+    check_tint("html", "<!DOCTYPE html>\n<p class=\"a\" id=b>x &amp; y</p>", "v:<!DOCTYPE html> | t:p v:class s:\"a\" v:id s:b v:&amp; t:p ")
+    check_tint("html", "<!-- a\nb --><br/>", "c:<!-- a | c:b --> t:br ")
+    check_tint("html", "<style>\n.a { top: 1px }\n</style>\n<script>\nlet x = 1\n</script><b>", "t:style | v:.a v:top v:1px | t:style | t:script | k:let v:1 | t:script t:b ")
+    check_tint("xml", "<?xml v=\"1\"?><a:b c='d\ne'/>", "v:<?xml v= s:\"1\" v:?> t:a:b v:c s:'d | s:e' ")
+    assert tinted("svg", "<style>a{top:0}</style>").contains("v:top")
+}
+
+test "style sheets tell selectors from settings" {
+    check_tint("css", "a:hover, .b {\n  color: #fff;\n}", "t:a:hover v:.b | v:color v:#fff | ")
+    check_tint("css", "@media (min-width: 1px) and (x: 2) { p { top: 0 } }", "k:@media v:min-width v:1px k:and v:x v:2 t:p v:top v:0 ")
+    check_tint("css", "a { background: url(//x.org/a) } // no", "t:a v:background s://x.org/a t:no ")
+    check_tint("scss", "$$a: 1px; // b\n.c { &:hover { top: $$a } }", "v:$$a v:1px c:// b | v:.c t::hover v:top v:$$a ")
+    assert tinted("less", ".a {\n  .b();\n  @c: red;\n}").contains("v:@c")
+}
+
+test "settings, makefiles and markdown have their colours" {
+    check_tint("ini", "; a\n[b]\nc = 1\nd: x\ne", "c:; a | v:[b] | v:c v:1 | v:d | ")
+    check_tint("makefile", "A = 1 # b\nall: $$(A)\n\tcc $$@\nifeq (1)\n.PHONY: all", "c:# b | v:all v:$$(A) | v:$$@ | k:ifeq | k:.PHONY ")
+    check_tint("md", "# a\n- `b` [c](d)\n> e\n```js\nlet\n```\nf", "v:# a | v:- c:`b` s:c | t:> e | c:```js | c:let | c:``` | ")
+    assert coder_of("C:\\a\\Makefile") == coder_for("makefile") && coder_of("/x/Dockerfile").is_some() && coder_of("/x/readme").is_none() && coder_of("Gemfile") == coder_for("rb")
+}
+
+test "languages have words of their own" {
+    check_tint("java", "public final int f(int a) { throw x; } // b", "k:public k:final k:int f:f k:int k:throw c:// b ")
+    check_tint("go", "func (a *T) Run(b chan int) { defer c(nil) }", "k:func f:Run k:chan k:int k:defer v:nil ")
+    check_tint("cs", "var p = @\"C:\\\"; foreach", "k:var s:@\"C:\\\" k:foreach ")
+    check_tint("cs", "@\"a\"\"b\" using", "s:@\"a\"\"b\" k:using ")
+    check_tint("cpp", "#include <a>\nvirtual int *f();", "v:# k:include v:  s:<a> | k:virtual k:int f:f ")
+    check_tint("rb", "def a?(b)\n  @c = :d if e =~ /it's/\nend # f", "k:def f:a? | v:@c v::d k:if s:/it's/ | k:end c:# f ")
+    check_tint("rb", "x = <<~END\n it's\nEND\nif", "s:<<~END | s: it's | s:END | k:if ")
+    check_tint("lua", "--[[ a\nb ]] local c", "c:--[[ a | c:b ]] k:local ")
+    check_tint("pl", "my $$a = q{it's}; s/a'/b/g;\n=pod\n\n'\n=cut\nif", "k:my v:$$a s:q{it's} s:s/a'/b/g | c:=pod | | c:' | c:=cut | k:if ")
+    check_tint("ps1", "if ($$a -eq 1) { Get-Item } <# b\nc #>", "k:if v:$$a k:-eq v:1 c:<# b | c:c #> ")
+    check_tint("r", "a.b <- TRUE # c", "v:TRUE c:# c ")
+    check_tint("graphql", "query A($$b: ID!) @c", "k:query v:$$b v:@c ")
+    check_tint("dockerfile", "FROM a AS b\nRUN x \\\n  from y", "k:FROM k:AS | k:RUN | ")
+    check_tint("sh", "ls -l \"$$a\"", "v:-l s:\" v:$$a s:\" ")
+    assert tinted("kt", "fun a() = 1").contains("k:fun") && tinted("swift", "guard").contains("k:guard")
+}
+
+test "Kotlin and Swift show the values in a text" {
+    check_tint("kt", "data class P(val n: Int) { f(\"a $$x $${m[\"k\"]} b\") }", "k:data k:class f:P k:val k:Int s:\"a  v:$$x s:  s: b\" ")
+    check_tint("kt", "val a = \"\"\"b\n\" $$c\n\"\"\" // d", "k:val s:\"\"\"b | s:\"  v:$$c | s:\"\"\" c:// d ")
+    check_tint("swift", "func f(_ a: Int) -> String { return \"a \\(g(b)) c\" }", "k:func f:f k:_ k:Int k:String k:return s:\"a  s: c\" ")
+}
+
+test "LaTeX has its commands, names and formulas" {
+    check_tint("tex", "\\documentclass[a4]{book} % b\n50\\% \\textbf{c} $$$$x_2$$$$ d $$y", "t:\\documentclass v:book c:% b | v:50 t:\\% t:\\textbf k:$$$$ v:2 k:$$$$ k:$$ ")
+    check_tint("tex", "\\[ a\n\\alpha = 1 \\]\n$$ a\n\nb $$", "k:\\[ | t:\\alpha v:1 k:\\] | k:$$ | | k:$$ ")
+}
+
+test "Clojure has its words, names and comments" {
+    check_tint("clj", "(defn f [x] (g :a \"b\nc\" \\d 1/2)) ; e", "k:defn f:f v::a s:\"b | s:c\" s:\\d v:1/2 c:; e ")
+    check_tint("clj", "(comment (a \")\"\n b)) (if nil)", "c:comment (a \")\" | c: b) k:if v:nil ")
+}
+
+test "Erlang has its atoms, words and macros" {
+    check_tint("erl", "-module(a).\nf(X) when is_list(X) -> 'b c', ?M, $$a, g(16#ff), \"s\nt\". % u", "v:-module v:a | f:f k:when v:is_list v:'b c' f:?M v:$$a v:16#ff s:\"s | s:t\" c:% u ")
+}
+
+test "Pug has its tags, facts, text and code" {
+    check_tint("pug", "doctype html\nul#a.b(c='d', e) f g\n  li: a= 1", "c:doctype html | t:ul v:#a.b v:c s:'d' v:e s:f g | t:li t:a v:1 ")
+    check_tint("pug", "//- a\n    b\nif x\n  p.\n    if y\n  | z\n+m(1)\nblock n", "c://- a | c:b | k:if | t:p | s:if y | s:| z | f:+m v:1 | k:block ")
+    check_tint("pug", "a(b=c ? d :\n  'e'\n  f=\"g\") h", "t:a v:b | s:'e' | v:f s:\"g\" s:h ")
+}
+
+test "a page with PHP in it goes from one to the other" {
+    check_tint("php", "<p>\n<?php echo $$a; # it's\n?><b>\n<?= 1 ?>", "t:p | v:<?php k:echo v:$$a c:# it's | v:?> t:b | v:<?= v:1 v:?> ")
+    check_tint("php", "echo 'a\nb'; if", "k:echo s:'a | s:b' k:if ")
+}
+
+/// Whatever is cut off or out of place, each piece lies in the line, after the one before.
+test "odd code is taken as it comes" {
+    let odd = "<a b='<?php $$ @ é/* \"x $${ <<A // -- [[ ]] {-#' =>é `~~~ \\\n<style>é{:;#{}@media$$x:'\\é\n<script>`$${\n=begin\nq(é m{ s/a s{b} @\"\" $$@$$ #{ R\"( .5e+ 1..2 0x\n?><!-<!--<![CDATA[&#x;&\n\t$$(é $$\n[é](a `` ` <!-- ]:"
+    for name in ["html", "xml", "css", "scss", "sass", "ini", "md", "mk", "java", "go", "cs", "php", "cpp", "rb", "lua", "r", "pl", "ps1", "graphql", "vb", "dockerfile", "groovy", "proto", "cmake", "hs", "jl", "f90", "dart", "scala", "sh", "kt", "swift", "tex", "clj", "erl", "pug"] {
+        let cut: u64 = 0
+        while cut < odd.len() {
+            let coder = coder_for(name)
+            assert coder.is_some()
+            let spans: Vec<syntax.Span> = []
+            for line in odd[odd.floor_char_boundary(cut)..].clone().split("\n") {
+                code_line(mut coder, line, mut spans)
+                let last: u64 = 0
+                for x in spans { assert x.start >= last && x.end > x.start && x.end <= line.len(); last = x.end }
+            }
+            cut += 3
+        }
+    }
+}
+
+test "a very long line of open quotes and brackets is still quick" {
+    for bit in ["q(", "`", "[a", "/(", "$$(", "<!\"", "url(", "a{b:", "\"$$a", "<<", "$${", "\\(", "a: ", "(a=b  ", "(comment "] {
+        let line = ""
+        while line.len() < 40000 { line.push(bit) }
+        for name in ["html", "css", "md", "pl", "php", "rb", "mk", "sh", "kt", "swift", "tex", "clj", "erl", "pug"] {
+            let coder = coder_for(name)
+            let spans: Vec<syntax.Span> = []
+            code_line(mut coder, line, mut spans)
+        }
+    }
+}

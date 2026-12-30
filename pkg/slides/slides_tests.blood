@@ -1,0 +1,444 @@
+/// Whole decks, built here. With no fonts at hand every letter is half as wide as it is high.
+namespace slides
+
+priv const NAMES: str = "xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart'"
+
+priv fn rel(id: str, kind: str, target: str, more: str) -> str { "<Relationship Id='$id' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/$kind' Target='$target' $more/>" }
+
+priv fn put(mut z: zip.Archive, path: str, text: str) {
+    let b: [u8] = text
+    let _ = try z.put(path, b, .Deflated)
+}
+
+/// A deck of slides with these shape trees and relations of their own.
+priv fn deck_of(trees: Vec<(str, str)>) -> zip.Archive {
+    let z = zip.Archive.new()
+    put(mut z, "_rels/.rels", "<Relationships>${rel("r1", "officeDocument", "ppt/presentation.xml", "")}</Relationships>")
+    let ids = ""
+    let rels = rel("m", "slideMaster", "slideMasters/m.xml", "")
+    for i in 0..trees.len() {
+        ids.push("<p:sldId id='${256 + i}' r:id='s$i'/>")
+        rels.push(rel("s$i", "slide", "slides/s$i.xml", ""))
+        put(mut z, "ppt/slides/s$i.xml", "<p:sld $NAMES><p:cSld><p:spTree>${trees[i].0}</p:spTree></p:cSld></p:sld>")
+        put(mut z, "ppt/slides/_rels/s$i.xml.rels", "<Relationships>${rel("l", "slideLayout", "../slideLayouts/l.xml", "")}${trees[i].1}</Relationships>")
+    }
+    put(mut z, "ppt/presentation.xml", "<p:presentation $NAMES><p:sldIdLst>$ids</p:sldIdLst><p:sldSz cx='9144000' cy='6858000'/><p:defaultTextStyle><a:lvl1pPr><a:defRPr sz='1800'/></a:lvl1pPr></p:defaultTextStyle></p:presentation>")
+    put(mut z, "ppt/_rels/presentation.xml.rels", "<Relationships>$rels</Relationships>")
+    put(mut z, "ppt/slideLayouts/l.xml", "<p:sldLayout $NAMES><p:cSld><p:spTree>${holder("title", "", "<a:xfrm><a:off x='127000' y='254000'/><a:ext cx='2540000' cy='1270000'/></a:xfrm>", "")}</p:spTree></p:cSld></p:sldLayout>")
+    put(mut z, "ppt/slideLayouts/_rels/l.xml.rels", "<Relationships>${rel("m", "slideMaster", "../slideMasters/m.xml", "")}</Relationships>")
+    put(mut z, "ppt/slideMasters/m.xml", "<p:sldMaster $NAMES><p:cSld><p:bg><p:bgPr><a:solidFill><a:schemeClr val='bg1'/></a:solidFill></p:bgPr></p:bg><p:spTree/></p:cSld><p:clrMap bg1='lt1' tx1='dk1' bg2='lt2' tx2='dk2' accent1='accent1' accent2='accent2' accent3='accent3' accent4='accent4' accent5='accent5' accent6='accent6' hlink='hlink' folHlink='folHlink'/><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz='4000'><a:solidFill><a:schemeClr val='accent2'/></a:solidFill></a:defRPr></a:lvl1pPr></p:titleStyle></p:txStyles></p:sldMaster>")
+    put(mut z, "ppt/slideMasters/_rels/m.xml.rels", "<Relationships>${rel("t", "theme", "../theme/t.xml", "")}</Relationships>")
+    put(mut z, "ppt/theme/t.xml", "<a:theme $NAMES><a:themeElements><a:clrScheme><a:dk1><a:srgbClr val='000000'/></a:dk1><a:lt1><a:srgbClr val='FFFFF0'/></a:lt1><a:accent1><a:srgbClr val='0000FF'/></a:accent1><a:accent2><a:srgbClr val='FF0000'/></a:accent2><a:hlink><a:srgbClr val='00FF00'/></a:hlink></a:clrScheme></a:themeElements></a:theme>")
+    z
+}
+
+priv fn holder(kind: str, text: str, look: str, body: str) -> str {
+    let words = if text.len() > 0 { "<a:p><a:r><a:t>$text</a:t></a:r></a:p>" } else { "<a:p/>" }
+    "<p:sp><p:nvSpPr><p:cNvPr id='2' name=''/><p:nvPr>${if kind.len() > 0 { "<p:ph type='$kind'/>" } else { "" }}</p:nvPr></p:nvSpPr><p:spPr>$look</p:spPr><p:txBody><a:bodyPr $body/>$words</p:txBody></p:sp>"
+}
+
+priv fn place_at(x: u64, y: u64, w: u64, h: u64, more: str) -> str { "<a:xfrm><a:off x='${x * 12700}' y='${y * 12700}'/><a:ext cx='${w * 12700}' cy='${h * 12700}'/></a:xfrm>$more" }
+
+priv fn opened(z: zip.Archive) -> Deck fails { Error } { open(zip.Archive.to_bytes(z))? }
+
+priv fn drawn(z: zip.Archive, i: u64, mut doc: page.Doc) -> page.Page needs { layout.FontFiles } fails { Error } {
+    let d = opened(z)?
+    let b = layout.Book.new(font.Library.new())
+    d.page(i, mut doc, mut b)?
+}
+
+priv fn words_of(p: page.Page) -> str {
+    let out = ""
+    for s in p.spans { out.push(s.text) }
+    out
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.01 }
+
+test "a title takes its place from the layout and its look from the master" {
+    provide { layout.FontFiles.None } {
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(holder("title", "Hi", "", ""), "")]), 0, mut doc)?
+        assert p.spans.len() == 1 && near(p.spans[0].x, 17.2) && near(p.spans[0].y, 23.6) && near(p.spans[0].w, 40.0)
+        let red = for op in p.ops { if op is .Glyphs { run } { if run.paint is .Solid { color } { break color == svg.rgba(255, 0, 0, 255) } } } else { false }
+        assert red
+        let back = for op in p.ops { if op is .Fill { paint, .. } { if paint is .Solid { color } { if color == svg.rgba(255, 255, 240, 255) { break true } } } } else { false }
+        assert back
+    }
+}
+
+test "groups stretch what is in them, and turned text keeps its box" {
+    provide { layout.FontFiles.None } {
+        let inner = holder("", "ab", "<a:xfrm rot='5400000'><a:off x='1270000' y='1270000'/><a:ext cx='1270000' cy='1270000'/></a:xfrm>", "lIns='0' tIns='0' rIns='0' bIns='0'")
+        let group = "<p:grpSp><p:nvGrpSpPr/><p:grpSpPr><a:xfrm><a:off x='0' y='0'/><a:ext cx='5080000' cy='5080000'/><a:chOff x='1270000' y='1270000'/><a:chExt cx='2540000' cy='2540000'/></a:xfrm></p:grpSpPr>$inner</p:grpSp>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(group, "")]), 0, mut doc)?
+        assert p.spans.len() == 1
+        // Two letters of 18 points running down from the top right corner of a box 200 wide.
+        assert near(p.spans[0].y, 0.0) && near(p.spans[0].h, 18.0) && near(p.spans[0].x + p.spans[0].w, 200.0)
+    }
+}
+
+test "a picture joins the document once however often it is shown" {
+    provide { layout.FontFiles.None } {
+        let png = image.png_encode(image.Image { w: 2, h: 2, pixels: Vec.filled<u8>(16, 255) })?
+        let pic = "<p:pic><p:nvPicPr/><p:blipFill><a:blip r:embed='i'/><a:srcRect l='50000'/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${place_at(10, 20, 100, 50, "<a:prstGeom prst='ellipse'/>")}</p:spPr></p:pic>"
+        let own = rel("i", "image", "../media/i.png", "")
+        let z = deck_of([("$pic$pic", own.clone()), (pic, own)])
+        let _ = try z.put("ppt/media/i.png", png, .Stored)
+        let d = opened(z)?
+        let b = layout.Book.new(font.Library.new())
+        let doc = page.Doc {}
+        let p = d.page(0, mut doc, mut b)?
+        let _ = d.page(1, mut doc, mut b)?
+        assert doc.images.len() == 1
+        let count: u64 = 0
+        for op in p.ops { if op is .Image { m, .. } {
+            count += 1
+            assert near(m.a, 200.0) && near(m.e, -100.0) && near(m.d, 50.0)
+        } }
+        assert count == 2
+    }
+}
+
+test "links lead out and to other slides" {
+    provide { layout.FontFiles.None } {
+        let run = "<p:sp><p:nvSpPr><p:cNvPr id='1' name=''><a:hlinkClick r:id='x' action='ppaction://hlinksldjump'/></p:cNvPr></p:nvSpPr><p:spPr>${place_at(0, 0, 100, 50, "")}</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr><a:hlinkClick r:id='w'/></a:rPr><a:t>go</a:t></a:r></a:p></p:txBody></p:sp>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(run, "${rel("x", "slide", "s1.xml", "")}${rel("w", "hyperlink", "https://example.com/", "TargetMode='External'")}"), ("", "")]), 0, mut doc)?
+        assert p.links.len() == 2 && p.links[0].url == "#slide=2" && p.links[0].w == 100.0 && p.links[1].url == "https://example.com/"
+    }
+}
+
+test "text shrinks into its box when the file asks but does not say how much" {
+    provide { layout.FontFiles.None } {
+        let words = "<a:p><a:r><a:t>one two three four five six seven eight nine ten</a:t></a:r></a:p>"
+        let box = "<p:sp><p:nvSpPr/><p:spPr>${place_at(0, 0, 100, 60, "")}</p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr>$words</p:txBody></p:sp>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(box, "")]), 0, mut doc)?
+        for s in p.spans { assert s.y + s.h < 66.0 }
+    }
+}
+
+test "tables use the styles PowerPoint has built in, and rows grow with their text" {
+    provide { layout.FontFiles.None } {
+        let cell = "<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>Q</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"
+        let table = "<p:graphicFrame><p:nvGraphicFramePr/><p:xfrm><a:off x='0' y='0'/><a:ext cx='100' cy='100'/></p:xfrm><a:graphic><a:graphicData><a:tbl><a:tblPr firstRow='1' bandRow='1'><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr><a:tblGrid><a:gridCol w='1270000'/></a:tblGrid><a:tr h='0'>$cell</a:tr><a:tr h='0'>$cell</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(table, "")]), 0, mut doc)?
+        assert p.spans.len() == 2 && near(p.spans[1].y - p.spans[0].y, 18.0 * 1.15 + 7.2)
+        let blue = for op in p.ops { if op is .Fill { paint, .. } { if paint is .Solid { color } { if color == svg.rgba(0, 0, 255, 255) { break true } } } } else { false }
+        assert blue
+    }
+}
+
+test "a chart draws its values with their labels" {
+    provide { layout.FontFiles.None } {
+        let frame = "<p:graphicFrame><p:nvGraphicFramePr/><p:xfrm><a:off x='0' y='0'/><a:ext cx='5080000' cy='3810000'/></p:xfrm><a:graphic><a:graphicData><c:chart r:id='c'/></a:graphicData></a:graphic></p:graphicFrame>"
+        let z = deck_of([(frame, rel("c", "chart", "../charts/c.xml", ""))])
+        put(mut z, "ppt/charts/c.xml", "<c:chartSpace $NAMES><c:chart><c:plotArea><c:barChart><c:barDir val='col'/><c:ser><c:idx val='0'/><c:tx><c:v>Sales</c:v></c:tx><c:dLbls><c:numFmt formatCode='0.0' sourceLinked='0'/><c:showVal val='1'/></c:dLbls><c:cat><c:strLit><c:ptCount val='2'/><c:pt idx='0'><c:v>East</c:v></c:pt><c:pt idx='1'><c:v>West</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:ptCount val='2'/><c:pt idx='0'><c:v>3</c:v></c:pt><c:pt idx='1'><c:v>4.5</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val='1'/><c:axId val='2'/></c:barChart><c:catAx><c:axId val='1'/><c:axPos val='b'/><c:crossAx val='2'/></c:catAx><c:valAx><c:axId val='2'/><c:axPos val='l'/><c:crossAx val='1'/></c:valAx></c:plotArea><c:legend><c:legendPos val='r'/></c:legend></c:chart></c:chartSpace>")
+        let doc = page.Doc {}
+        let said = words_of(drawn(z, 0, mut doc)?)
+        for w in ["East", "West", "Sales", "3.0", "4.5"] { assert said.contains(w) }
+    }
+}
+
+test "damaged files fail or lose a part, and never trap" {
+    provide { layout.FontFiles.None } {
+        let whole = zip.Archive.to_bytes(deck_of([(holder("title", "Hi", place_at(1, 1, 90, 90, "<a:prstGeom prst='gear6'/>"), "vert='eaVert' numCol='3'"), ""), ("", "")]))
+        let b = layout.Book.new(font.Library.new())
+        let good: u64 = 0
+        for i in 0..240u64 {
+            let bad = whole.clone()
+            if i % 2 == 0 { bad.truncate(whole.len() * i / 240) } else { for k in 0..20u64 { bad[(i * 7919 + k * 104_729) % whole.len()] = (i * 31 + k * 17).to_u8() } }
+            let .Ok(d) = try open(move bad) else { continue }
+            good += 1
+            let doc = page.Doc {}
+            for n in 0..std.num.min<u64>(d.count() + 1, 5) { let _ = (try d.page(n, mut doc, mut b)).ok() }
+        }
+        assert good > 0
+    }
+}
+
+test "old and foreign files are told apart" {
+    let old: Vec<u8> = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1\x00\x00\x00\x00"
+    assert (try open(move old)).err() is .Some(Error.Unsupported)
+    let text: Vec<u8> = b"just some words, no presentation"
+    assert (try open(move text)).err() is .Some(Error.Malformed)
+}
+
+test "colours change the way PowerPoint changes them" {
+    let half = Color { r: 0.0, g: 0.0, b: 1.0 }
+    let tinted = lin(half) { x => x * 0.2 + 0.8 }
+    assert rgba8(tinted) == svg.rgba(231, 231, 255, 255)
+    let (h, s, l) = to_hsl(of_rgb(0x4472c4))
+    let darker = rgba8(from_hsl(h, s, l * 0.75, 1.0))
+    assert darker.r == 47 && darker.g >= 84 && darker.g <= 85 && darker.b >= 150 && darker.b <= 151
+}
+
+test "text bends between curves" {
+    let q = Bend { kind: "textPlain", a: 0.5, to: Sides { l: 0.0, t: 0.0, r: 200.0, b: 100.0 }, x: 10.0, y: 10.0, w: 50.0, h: 20.0 }
+    assert bent(q, 35.0, 20.0) == (100.0, 50.0)
+    for kind in ["textInflate", "textWave1", "textFadeUp", "textSlantUp"] {
+        assert envelope(kind, usual_adjust(kind), 0.3).is_some()
+    }
+}
+
+/// A slide with only this chart.
+priv fn chart_deck(plot: str) -> zip.Archive {
+    let frame = "<p:graphicFrame><p:nvGraphicFramePr/><p:xfrm><a:off x='0' y='0'/><a:ext cx='5080000' cy='3810000'/></p:xfrm><a:graphic><a:graphicData><c:chart r:id='c'/></a:graphicData></a:graphic></p:graphicFrame>"
+    let z = deck_of([(frame, rel("c", "chart", "../charts/c.xml", ""))])
+    put(mut z, "ppt/charts/c.xml", "<c:chartSpace $NAMES><c:chart><c:plotArea>$plot</c:plotArea></c:chart></c:chartSpace>")
+    z
+}
+
+priv fn chart_words(plot: str) -> str needs { layout.FontFiles } fails { Error } {
+    let doc = page.Doc {}
+    let out = ""
+    for s in drawn(chart_deck(plot), 0, mut doc)?.spans { out.push("${s.text}|") }
+    out
+}
+
+priv fn numbers_xml(code: str, values: Vec<str>) -> str {
+    let out = "<c:numLit><c:formatCode>$code</c:formatCode><c:ptCount val='${values.len()}'/>"
+    for i in 0..values.len() { out.push("<c:pt idx='$i'><c:v>${values[i]}</c:v></c:pt>") }
+    "$out</c:numLit>"
+}
+
+priv const IDS: str = "<c:axId val='1'/><c:axId val='2'/>"
+priv const VALUES_AXIS: str = "<c:valAx><c:axId val='2'/><c:axPos val='l'/><c:crossAx val='1'/></c:valAx>"
+
+test "a scatter chart writes each axis in its own format" {
+    provide { layout.FontFiles.None } {
+        let said = chart_words("<c:scatterChart><c:ser><c:xVal>${numbers_xml("d/m", ["44197", "44198", "44199"])}</c:xVal><c:yVal>${numbers_xml("0.00", ["1", "2", "3"])}</c:yVal></c:ser>$IDS</c:scatterChart><c:valAx><c:axId val='1'/><c:axPos val='b'/><c:numFmt formatCode='General' sourceLinked='1'/><c:crossAx val='2'/></c:valAx>$VALUES_AXIS")?
+        assert said.contains("2/1|") && said.contains("3.00|") && !said.contains("44197")
+    }
+}
+
+test "date labels show in either direction" {
+    provide { layout.FontFiles.None } {
+        for (first, last, way) in [("44197", "44199", "minMax"), ("44199", "44197", "minMax"), ("44197", "44199", "maxMin")] {
+            let said = chart_words("<c:lineChart><c:ser><c:cat>${numbers_xml("d/m", [first.clone(), "44198", last.clone()])}</c:cat><c:val>${numbers_xml("General", ["1", "2", "3"])}</c:val></c:ser>$IDS</c:lineChart><c:dateAx><c:axId val='1'/><c:scaling><c:orientation val='$way'/></c:scaling><c:axPos val='b'/><c:crossAx val='2'/></c:dateAx>$VALUES_AXIS")?
+            for w in ["1/1|", "2/1|", "3/1|"] { assert said.contains(w) }
+        }
+    }
+}
+
+/// Three categories, and values for two of them.
+priv fn short_series() -> str { "<c:ser><c:cat>${numbers_xml("General", ["71", "72", "73"])}</c:cat><c:val>${numbers_xml("General", ["1", "2"])}</c:val></c:ser>" }
+
+priv const PLAIN_AXES: str = "<c:catAx><c:axId val='1'/><c:axPos val='b'/><c:crossAx val='2'/></c:catAx><c:valAx><c:axId val='2'/><c:axPos val='l'/><c:crossAx val='1'/></c:valAx>"
+
+test "whole areas with fewer values than categories are drawn" {
+    provide { layout.FontFiles.None } {
+        assert chart_words("<c:areaChart><c:grouping val='percentStacked'/>${short_series()}$IDS</c:areaChart>$PLAIN_AXES")?.contains("73|")
+    }
+}
+
+test "a line group without series leaves the rest of the chart" {
+    provide { layout.FontFiles.None } {
+        for part in ["hiLowLines", "upDownBars"] {
+            assert chart_words("<c:barChart>${short_series()}$IDS</c:barChart><c:lineChart><c:$part/>$IDS</c:lineChart>$PLAIN_AXES")?.contains("73|")
+        }
+    }
+}
+
+test "an equation on a slide stands as one, and its words are found" {
+    provide { layout.FontFiles.None } {
+        let run = "<m:r><m:rPr><m:sty m:val='i'/></m:rPr><a:rPr sz='2000'><a:latin typeface='Cambria Math'/></a:rPr><m:t>\u{1d465}</m:t></m:r>"
+        let sum = "<a14:m xmlns:a14='a' xmlns:m='m'><m:oMathPara><m:oMath><m:f><m:num>$run</m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath></m:oMathPara></a14:m>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(holder("", "", place_at(10, 10, 200, 100, ""), "").replace("<a:p/>", "<a:p>$sum</a:p>"), "")]), 0, mut doc)?
+        assert words_of(p) == "x/2" && p.spans[0].y < p.spans[2].y
+        assert near(p.spans[0].x + p.spans[0].w / 2.0, 110.0) && near(p.spans[0].w, 10.0)
+    }
+}
+
+test "bulleted text that does not wrap stays on one line" {
+    provide { layout.FontFiles.None } {
+        let look = "<a:pPr marL='342900' indent='-342900' algn='ctr'><a:buChar char='-'/></a:pPr>"
+        let box = "<p:sp><p:nvSpPr/><p:spPr>${place_at(0, 0, 300, 60, "")}</p:spPr><p:txBody><a:bodyPr wrap='none'/><a:p>$look<a:r><a:t>one two three</a:t></a:r></a:p></p:txBody></p:sp>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(box, "")]), 0, mut doc)?
+        assert p.spans.len() > 0
+        for s in p.spans { assert near(s.y, p.spans[0].y) }
+    }
+}
+
+test "a label moved by hand in an area chart stays where it was put" {
+    provide { layout.FontFiles.None } {
+        let at: Vec<(f64, f64)> = []
+        for layout_xml in ["", "<c:layout><c:manualLayout><c:x val='0.1'/><c:y val='0.2'/></c:manualLayout></c:layout>"] {
+            let labels = "<c:dLbls><c:dLbl><c:idx val='1'/>$layout_xml<c:showVal val='1'/></c:dLbl></c:dLbls>"
+            let doc = page.Doc {}
+            let p = drawn(chart_deck("<c:areaChart><c:ser>$labels<c:cat>${numbers_xml("General", ["71", "72", "73"])}</c:cat><c:val>${numbers_xml("General", ["1", "2.25", "3"])}</c:val></c:ser>$IDS</c:areaChart>$PLAIN_AXES"), 0, mut doc)?
+            for s in p.spans { if s.text == "2.25" { at.push((s.x, s.y)) } }
+        }
+        assert at.len() == 2 && near(at[1].0 - at[0].0, 40.0) && near(at[1].1 - at[0].1, 60.0)
+    }
+}
+
+test "a theme's fonts for a script stand in for an empty one" {
+    let z = zip.Archive.new()
+    put(mut z, "t.xml", "<a:theme $NAMES><a:themeElements><a:fontScheme><a:majorFont><a:latin typeface='Aptos'/><a:ea typeface=''/><a:cs typeface=''/><a:font script='Jpan' typeface='Yu'/><a:font script='Hans' typeface='DengXian'/><a:font script='Hant' typeface='Ming'/><a:font script='Arab' typeface='Arial'/></a:majorFont><a:minorFont><a:latin typeface='Aptos'/><a:ea typeface='Own'/><a:cs typeface='Mine'/><a:font script='Hans' typeface='DengXian'/><a:font script='Arab' typeface='Arial'/></a:minorFont></a:fontScheme></a:themeElements></a:theme>")
+    let d = Deck { files: move z }
+    let .Some(part) = load(mut d, "t.xml") else { fail Error.Malformed }
+    let t = Theme {}
+    read_theme(d, part, mut t)
+    assert theme_font(t, "+mj-ea", "zh-CN") == "DengXian" && theme_font(t, "+mj-ea", "") == "DengXian" && theme_font(t, "+mj-cs", "ar-AE") == "Arial"
+    assert theme_font(t, "+mj-ea", "ja-JP") == "Yu" && theme_font(t, "+mj-ea", "zh-TW") == "Ming" && theme_font(t, "+mj-ea", "ko-KR") == ""
+    assert theme_font(t, "+mn-ea", "ja-JP") == "Own" && theme_font(t, "+mn-cs", "") == "Mine" && theme_font(t, "+mj-lt", "ja-JP") == "Aptos"
+}
+
+test "an oval line end is as long as it says, along its line" {
+    for (x, y) in [(100.0f64, 0.0f64), (0.0, 100.0)] {
+        let cmds: Vec<svg.PathCmd> = [.Move { x: 0.0, y: 0.0 }, .Line { x, y }]
+        let heads: Vec<(Vec<svg.PathCmd>, bool)> = []
+        arrow(mut cmds, false, End { head: .Oval, w: 2.0, l: 5.0 }, 4.0, mut heads)
+        let b = svg.path_bbox(svg.PathBuf { cmds: heads[0].0.clone() })
+        let (long, wide) = if x > 0.0 { (b.max_x - b.min_x, b.max_y - b.min_y) } else { (b.max_y - b.min_y, b.max_x - b.min_x) }
+        assert near(long, 20.0) && near(wide, 8.0) && near((b.min_x + b.max_x) / 2.0, x) && near((b.min_y + b.max_y) / 2.0, y)
+    }
+}
+
+test "a shadow turns with its shape unless told not to" {
+    let z = zip.Archive.new()
+    for (name, more) in [("a", ""), ("b", "rotWithShape='0'")] { put(mut z, name, "<a:effectLst $NAMES><a:outerShdw dist='127000' dir='0' $more><a:srgbClr val='000000'/></a:outerShdw></a:effectLst>") }
+    let d = Deck { files: move z }
+    for (name, dx, dy) in [("a", 10.0f64, 0.0f64), ("b", 0.0, -10.0)] {
+        let .Some(part) = load(mut d, name) else { fail Error.Malformed }
+        let .Some(s) = shadow_at(d, Theme {}, root(d, part), .None, PI / 2.0) else { fail Error.Malformed }
+        assert near(s.dx, dx) && near(s.dy, dy)
+    }
+}
+
+test "white is white in a bitmap of 16 bits" {
+    for (green, white) in [(0u32, 0x7fffu16), (0x7e0, 0xffff)] {
+        let head = std.bytes.Bytes.zeroed(52)
+        head.put_u32_le(0, 40)
+        head.put_u32_le(4, 2)
+        head.put_u32_le(8, 1)
+        head.put_u16_le(14, 16)
+        head.put_u32_le(16, if green > 0 { 3 } else { 0 })
+        head.put_u32_le(44, green)
+        let bits = std.bytes.Bytes.zeroed(4)
+        bits.put_u16_le(0, white)
+        let .Some(p) = dib(head, bits) else { fail Error.Malformed }
+        assert p.rgba == [255, 255, 255, 255, 0, 0, 0, 255]
+    }
+}
+
+test "large TIFF pictures are made smaller too" {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"II\x2A\x00\x08\x00\x00\x00")
+    b.push_u16_le(7)
+    for (tag, value) in [(256u16, 40u32), (257, 20), (258, 8), (262, 1), (273, 98), (277, 1), (279, 800)] {
+        b.push_u16_le(tag)
+        b.push_u16_le(4)
+        b.push_u32_le(1)
+        b.push_u32_le(value)
+    }
+    for _ in 0..804 { b.push_byte(200) }
+    let .Some(p) = decode(b, 200) else { fail Error.Malformed }
+    assert p.0.w == 20 && p.0.h == 10 && p.0.rgba.len() == 800 && p.0.rgba[0] == 200
+    assert p.1.0 == 40.0 && p.1.1 == 20.0 && p.2 == 20.0 && p.3 == 10.0
+}
+
+priv fn box_of(w: u64, h: u64, body: str, runs: str) -> str {
+    "<p:sp><p:nvSpPr/><p:spPr>${place_at(0, 0, w, h, "")}</p:spPr><p:txBody><a:bodyPr lIns='0' tIns='0' rIns='0' bIns='0' $body/><a:p>$runs</a:p></p:txBody></p:sp>"
+}
+
+test "vertical Chinese text goes on in the second column" {
+    provide { layout.FontFiles.None } {
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(box_of(40, 100, "vert='eaVert' numCol='2'", "<a:r><a:t>一二三四五六七八九十</a:t></a:r>"), "")]), 0, mut doc)?
+        let said = words_of(p)
+        for c in ["一", "五", "十"] { assert said.contains(c) }
+    }
+}
+
+test "stacked letters go down over a change of formatting" {
+    provide { layout.FontFiles.None } {
+        let places: Vec<Vec<(f64, f64)>> = []
+        for runs in ["<a:r><a:t>ABC</a:t></a:r>", "<a:r><a:t>A</a:t></a:r><a:r><a:rPr b='1'/><a:t>BC</a:t></a:r>", "<a:r><a:t>A</a:t></a:r><a:br/><a:r><a:t>BC</a:t></a:r>"] {
+            let doc = page.Doc {}
+            let p = drawn(deck_of([(box_of(100, 200, "vert='wordArtVert'", runs), "")]), 0, mut doc)?
+            let own: Vec<(f64, f64)> = []
+            for s in p.spans { for c in ["A", "B", "C"] { if s.text.contains(c) { own.push((s.x, s.y)) } } }
+            places.push(own)
+        }
+        assert places[0].len() == 3 && places[0][1].1 > places[0][0].1 + 10.0
+        assert places[1] == places[0] && places[2] == places[0]
+    }
+}
+
+test "a deck tells what its slides are called" {
+    let z = deck_of([(holder("title", "First &amp; last", "", ""), ""), ("${holder("sldNum", "7", "", "")}${holder("", "Plain", place_at(0, 0, 100, 50, ""), "")}", ""), ("", "")])
+    assert opened(z)?.titles() == ["First & last", "Plain", ""]
+}
+
+/// The middle and the top of the last words that are `s`.
+priv fn middle_of(p: page.Page, s: str) -> (f64, f64) {
+    let out: (f64, f64) = (-1.0, -1.0)
+    for x in p.spans { if x.text == s { out = (x.x + x.w / 2.0, x.y) } }
+    out
+}
+
+test "a chart's table has the figures under their categories" {
+    provide { layout.FontFiles.None } {
+        let table = "<c:dTable><c:showHorzBorder val='1'/><c:showOutline val='1'/><c:showKeys val='1'/></c:dTable>"
+        for way in ["col", "bar"] {
+            let doc = page.Doc {}
+            let p = drawn(chart_deck("<c:barChart><c:barDir val='$way'/><c:ser><c:tx><c:v>Sales</c:v></c:tx><c:cat>${numbers_xml("General", ["71", "72", "73"])}</c:cat><c:val>${numbers_xml("0.00", ["1", "2.25", "3"])}</c:val></c:ser>$IDS</c:barChart>$PLAIN_AXES$table"), 0, mut doc)?
+            let (x, y) = middle_of(p, "2.25")
+            assert x > 0.0 && middle_of(p, "1.00").0 < x && middle_of(p, "3.00").0 > x && middle_of(p, "Sales").0 < middle_of(p, "1.00").0
+            if way == "col" { assert near(middle_of(p, "72").0, x) && middle_of(p, "72").1 < y }
+        }
+    }
+}
+
+test "a soft edge and a reflection fade" {
+    provide { layout.FontFiles.None } {
+        let fill = "<a:prstGeom prst='rect'/><a:solidFill><a:srgbClr val='000000'/></a:solidFill>"
+        let look = "<a:effectLst><a:reflection stA='50000' endPos='50000' dist='127000' dir='5400000' sy='-100000' algn='bl'/><a:softEdge rad='127000'/></a:effectLst>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(holder("", "", place_at(100, 100, 100, 100, "$fill$look"), ""), "")]), 0, mut doc)?
+        let masks: u64 = 0
+        for op in p.ops { if op is .Mask { masks += 1 } }
+        assert masks == 3
+    }
+}
+
+test "a click on a video leads to its part" {
+    provide { layout.FontFiles.None } {
+        let look = "<p:blipFill><a:blip r:embed='i'/></p:blipFill><p:spPr>${place_at(100, 50, 200, 100, "<a:prstGeom prst='rect'/>")}</p:spPr>"
+        let film = "<p:pic><p:nvPicPr><p:cNvPr id='4' name=''><a:hlinkClick r:id='' action='ppaction://media'/></p:cNvPr><p:nvPr><a:videoFile r:link='v'/></p:nvPr></p:nvPicPr>$look</p:pic>"
+        let near_by = rel("v", "video", "../media/film.mp4", "")
+        for want in [(near_by, "#media=ppt/media/film.mp4"), (rel("v", "video", "https://example.com/film", "TargetMode='External'"), "https://example.com/film")] {
+            let doc = page.Doc {}
+            let p = drawn(deck_of([(film.clone(), want.0.clone())]), 0, mut doc)?
+            assert p.links.len() == 1 && p.links[0].url == want.1
+            assert near(p.links[0].x, 100.0) && near(p.links[0].h, 100.0)
+        }
+    }
+}
+
+/// A small bold font as PowerPoint puts it in a deck, made with fontTools.
+priv const CARRIED: str = "fa010000d601000002000200040000100000000000000000000000000000000000004c50535050505051865051865051a65894d67f6124979cd8c08240c232d142ed5ecc58b2f3b7721650c6463c60c88747402d5ede5271adf8f3430347f6fe0e52721e6dbcdf062b7f66e49c0b0ab4a41341b436f858110890687d077165fe1b609c9a1394400a8806592d16dbd574194b67b7a2cc0c798d5b7ba5b83e0d81657d53db8933c1e2832b8771613100f279e1f866322e52392a80f66a31f58ad32e1f834430e8b4c1376ce6764930e7ce4b3cb64f958e1995f041e6ad7846903fc76cae89dc5d7b2d9082bc5b7df2ed344e70f2f39598284a34058c3f57ea9d56655bdcda3cf0336288d102fea3601d92dffb7c2f7e56551855c28a7ff53f92d5d4926c6c9567b78b26df3b53323eabf41cdfe5564b35e817f849b9cff21b2b2c2f7fb833b1681a6f909167b40849a442daa6b2b07195f019da30146b76a2a722a6f5a690d1cceaf3da414764e182305668406720751d9f3304825e82126204564eca573144c04899731bb2189006a96020b2f8aea570c67a9cc0aae0746f79395fba15e6552dc64529d29de1c366cfe080f16cd554949f0888ca6d76e60911fa5b3c7f1f6b7a4815085d62ea695eaad24e3672cb53cedfc31e1ce05f557d1e6f28126f016f8b6a6f1348a94f31e8397d9373f0360712bee366fc"
+
+test "a deck's own fonts are used, and a damaged one is passed over" {
+    provide { layout.FontFiles.None } {
+        let z = deck_of([(holder("", "A", place_at(0, 0, 100, 100, ""), ""), "")])
+        let _ = z.remove("ppt/presentation.xml")
+        put(mut z, "ppt/presentation.xml", "<p:presentation $NAMES><p:sldIdLst><p:sldId id='256' r:id='s0'/></p:sldIdLst><p:embeddedFontLst><p:embeddedFont><p:font typeface='Tiny'/><p:regular r:id='f'/><p:bold r:id='g'/></p:embeddedFont></p:embeddedFontLst></p:presentation>")
+        let _ = z.remove("ppt/_rels/presentation.xml.rels")
+        put(mut z, "ppt/_rels/presentation.xml.rels", "<Relationships>${rel("s0", "slide", "slides/s0.xml", "")}${rel("f", "font", "fonts/1.fntdata", "")}${rel("g", "font", "fonts/2.fntdata", "")}</Relationships>")
+        z.put("ppt/fonts/1.fntdata", std.text.from_hex(CARRIED) ?? [], .Stored)?
+        z.put("ppt/fonts/2.fntdata", (std.text.from_hex(CARRIED) ?? []).view_of()[0..200], .Stored)?
+        let d = opened(z)?
+        let b = layout.Book.new(font.Library.new())
+        let doc = page.Doc {}
+        assert d.page(0, mut doc, mut b)?.spans.len() == 1
+        assert b.carries("Tiny", false, false) && !b.carries("Tiny", true, false)
+    }
+}

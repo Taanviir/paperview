@@ -1,0 +1,342 @@
+/// Files that hold others: zips, which are listed, and emails, shown as a page with what's attached.
+/// One that's opened is copied to a folder of Paperview's own, which goes when Paperview closes.
+namespace paperview
+
+/// A row of an open zip: a folder's name or other words, or a file by its place in `files`.
+pub enum PackRow { Folder { name: str }, File { i: u64 } }
+
+/// `on` is the row the keyboard is on, once it's used.
+pub struct Pack { pub files: Vec<inside.Packed> = [], pub rows: Vec<PackRow> = [], pub on: Option<u64> = .None, pub scroll: f32 = 0.0 }
+
+/// An open email: the page made of it, and its files, each with the name it's kept by.
+pub struct Letter { pub page: str, pub sent: Option<i64> = .None, pub no_zone: bool = false, pub parts: Vec<inside.Part> = [], pub names: Vec<str> = [], pub dir: str = "" }
+
+/// Whether a file is a copy out of a zip or an email.
+pub fn is_copy(s: State, path: str) -> bool { s.copies != "" && is_inside(path, s.copies) }
+
+/// The file a copy came out of.
+pub fn came_from(s: State, path: str) -> Option<str> {
+    for c in s.came { if c.0 == path { return .Some(c.1.clone()) } }
+    .None
+}
+
+/// Whether the open file is a web page of the user's own. One out of an email or a zip never gets the
+/// internet: it could send off what another file says.
+pub fn may_go_online(s: State) -> bool { kind_of(s.path) == .Web && !is_copy(s, s.path) && !s.looking }
+
+/// Text and pages can be edited, but not a copy that's about to go.
+pub fn can_edit(s: State) -> bool { (shows(s) is .File | .Editor | .Comparison && s.what == .Text || shows(s) is .Web | .Editor && kind_of(s.path) == .Web) && !is_copy(s, s.path) }
+
+/// A name as Windows takes it. What it came with may hold a path, or be a device's.
+pub fn safe_name(given: str) -> str {
+    let name = base_name(given)
+    let out = ""
+    for c in name.chars() {
+        let x = std.text.from_scalar(c)
+        out.push(if x.len() == 1 && (x.byte(0) < 32 || "<>:\"|?*".contains(x)) { "_" } else { x })
+    }
+    while out.ends_with(".") || out.ends_with(" ") { out = out[0..out.len() - 1].clone() }
+    let ext = ext_of(out)
+    if ext.len() > 20 { ext = "" }
+    // The end says what it is, so a long name is cut before it. Linux counts in bytes, up to 255.
+    let stem = if ext == "" { out.clone() } else { out[0..out.len() - ext.len() - 1].clone() }
+    if letters_in(stem) > 120 { stem = stem[0..byte_of(stem, 120)].clone() }
+    if stem.len() > 200 { stem = stem[0..stem.floor_char_boundary(200)].clone() }
+    while stem.ends_with(" ") || ext == "" && stem.ends_with(".") { stem = stem[0..stem.len() - 1].clone() }
+    let first: Option<u64> = try stem.find(".")
+    let low = stem[0..first ?? stem.len()].lower().trim().clone()
+    let device = " con prn aux nul ".contains(" $low ") || low.len() == 4 && (low.starts_with("com") || low.starts_with("lpt")) && low.byte(3) >= '0' && low.byte(3) <= '9'
+    if stem == "" || device { stem = "_$stem" }
+    if ext == "" { stem } else { "$stem.${out[out.len() - ext.len()..out.len()]}" }
+}
+
+/// Reads what's in a zip, by folder.
+pub fn read_pack(path: str) -> Pack needs { std.sys.Fs } fails { inside.Error, std.sys.IoError } {
+    let l = inside.list_zip(path)?
+    let p = Pack { files: std.mem.take(mut l.files) }
+    let order: Vec<(str, str, u64)> = []
+    for i in 0..p.files.len() { let name = p.files[i].name; let base = base_name(name); order.push((name[0..name.len() - base.len()].clone(), base, i)) }
+    order.sort_by({ a, b => let o = name_order(a.0, b.0); if o == .Equal { name_order(a.1, b.1) } else { o } })
+    let last = ""
+    for (folder, _, i) in order {
+        if folder != last { p.rows.push(.Folder { name: bare(folder).replace("/", " › ") }); last = folder.clone() }
+        p.rows.push(.File { i: i })
+    }
+    if l.cut { p.rows.push(.Folder { name: "Showing the first ${grouped(p.files.len().to_f64(), 0, 0)} files." }) }
+    p
+}
+
+priv fn no_html(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Text as part of a page's address.
+priv fn in_url(s: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(s).view_of() {
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '.' || b == '-' || b == '_' { out.push(std.text.from_scalar(b.to_u32())) }
+        else { out.push("%${"0123456789ABCDEF"[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${"0123456789ABCDEF"[(b & 15).to_u64()..(b & 15).to_u64() + 1]}") }
+    }
+    out
+}
+
+/// `text` with every `from`, in any capitals, as `to`.
+priv fn swapped(text: str, from: str, to: str) -> str {
+    let low = small(text)
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let k: Option<u64> = try low.find_from(from, at)
+        let .Some(i) = k else { break }
+        out.push(text[at..i]); out.push(to)
+        at = i + from.len()
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+/// The email's own page, with its pictures where they're kept. It goes in a tree of its own, so its
+/// styles stay in it, and nothing in it may end that tree. The policy stops scripts and the internet.
+priv fn body_of(m: inside.Mail, names: Vec<str>, mut shown: Vec<bool>) -> str {
+    if m.html == "" { return "<div style=\"white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext\">${no_html(m.text.trim())}</div>" }
+    let h = m.html.clone()
+    for (from, to) in [("<template", "<x-template"), ("</template", "</x-template"), ("<plaintext", "<x-plaintext"), ("<body", "<div"), ("</body", "</div"), ("\"cid:", "\"cid:"), ("'cid:", "'cid:")] { h = swapped(h, from, to) }
+    // The longest first, as one may begin with another.
+    let order: Vec<u64> = [i for i in 0..m.parts.len()]
+    order.sort_by({ a, b => m.parts[b].id.len().cmp(m.parts[a].id.len()) })
+    for i in order {
+        let id = m.parts[i].id
+        if id == "" || m.parts[i].in_pieces || picture_kind(m.parts[i]) == "" { continue }
+        for form in ["cid:$id", "cid:${in_url(id)}"] { if h.contains(form) { h = h.replace(form, "file-$i/${in_url(names[i])}"); shown[i] = true } }
+    }
+    h
+}
+
+/// What can't work in here: pictures from the internet, which would say that the email was read, and forms.
+priv const LEFT_OUT: str = "<style>img[src^='http' i],img[src^='//'],input,button,select,textarea,iframe,object,embed,video,audio{display:none!important}</style>"
+
+priv fn letter_font(weight: str, held: str) -> str { "@font-face{font-family:Figtree;font-weight:$weight;src:url(data:font/ttf;base64,$held)}" }
+
+/// How wide an email's page is, as its style has it.
+pub const LETTER_W: f32 = 820.0
+/// The original's own look. In the dark a page of the email's own keeps its white paper.
+priv const LETTER_STYLE: str = ":root{--desk:#e8e8ea;--paper:#fff;--text:#1f1f23;--muted:#6b6b73;--line:#d4d4d8;--soft:#f0f0f3}.dark{--desk:#1c1c20;--paper:#232328;--text:#e4e4e9;--muted:#9b9ba5;--line:#3a3a42;--soft:#303037;color-scheme:dark}html{background:var(--desk)}body{box-sizing:border-box;width:820px;min-height:200px;margin:24px auto 40px;padding:40px 56px;background:var(--paper);color:var(--text);font:13px/1.5 Figtree,'Segoe UI',sans-serif;box-shadow:0 1px 4px rgb(0 0 0/.18)}header{margin-bottom:18px;overflow-wrap:anywhere}h1{margin:0 0 10px;font-size:22px;line-height:1.3}header h1,header p{unicode-bidi:plaintext}header p{margin:0;color:var(--muted)}header p.from{color:var(--text);font-weight:600}ul{list-style:none;margin:0 -10px 18px;padding:0}li a,li span{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:7px;color:inherit;text-decoration:none;font-size:14px}li a:hover{background:var(--soft)}li svg{width:20px;height:20px;flex:none}li b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}li small{flex:none;color:var(--muted);font-size:12px}.frame{contain:layout paint;overflow-x:auto;border-top:1px solid var(--line)}.dark .frame{border-radius:8px}.body{padding-top:18px;font-size:14px}.dark .own{padding:18px;background:#fff;color:#1f1f23;color-scheme:light}@media print{html{background:none}body{box-shadow:none;margin:0;width:auto;padding:0}.frame{overflow:visible}}"
+
+/// What kind of picture a part is, or "". Not every program says it's one.
+priv fn picture_kind(p: inside.Part) -> str {
+    if p.kind.starts_with("image/") { return p.kind.clone() }
+    let d = p.data.view_of()
+    if std.bytes.starts_with(d, b"\x89PNG") { "image/png" } else if std.bytes.starts_with(d, b"\xff\xd8\xff") { "image/jpeg" } else if std.bytes.starts_with(d, b"GIF8") { "image/gif" }
+    else if d.len > 12 && std.bytes.starts_with(d, b"RIFF") && std.bytes.eq(d[8..12], b"WEBP") { "image/webp" } else { "" }
+}
+
+/// The browser goes by a picture's name, which some programs leave out.
+priv fn part_name(p: inside.Part) -> str {
+    let name = safe_name(p.name)
+    let kind = picture_kind(p)
+    if kind == "" || kind_of(name) == .Image { return name }
+    let ext = match kind { "image/jpeg" | "image/jpg" => "jpg", "image/svg+xml" => "svg", "image/gif" => "gif", "image/webp" => "webp", "image/bmp" => "bmp", _ => "png" }
+    "$name.$ext"
+}
+
+/// Where the time goes once it's known in the user's own part of the world.
+priv const WHEN: str = "<p class=\"when\"></p>"
+
+/// Everything of an email on one page.
+pub fn letter_of(m: inside.Mail) -> Letter {
+    let names = [part_name(p) for p in m.parts]
+    let shown = Vec.filled<bool>(m.parts.len(), false)
+    let body = body_of(m, names, mut shown)
+    let head = "<h1>${no_html(if m.subject.trim() == "" { "No subject" } else { m.subject })}</h1><p class=\"from\">${no_html(m.from)}</p>"
+    if m.to != "" { head.push("<p>To ${no_html(m.to)}</p>") }
+    if m.cc != "" { head.push("<p>Cc ${no_html(m.cc)}</p>") }
+    if m.date.is_some() { head.push(WHEN) }
+    let list = ""
+    for i in 0..m.parts.len() { if m.parts[i].in_pieces { list.push("<li><span>${file_svg(file_art(names[i]))}<b>${no_html(names[i])}</b><small>Can't be opened here</small></span></li>") } else if !shown[i] { list.push("<li><a href=\"file-$i/${in_url(names[i])}\">${file_svg(file_art(names[i]))}<b>${no_html(names[i])}</b><small>${size_text(m.parts[i].data.len())}</small></a></li>") } }
+    if list != "" { head.push("<ul>$list</ul>") }
+    let policy = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
+    let page = "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\"><title>${no_html(m.subject)}</title><style>${letter_font("400", FIGTREE)}${letter_font("600 900", FIGTREE_STRONG)}$LETTER_STYLE</style></head><body><header>$head</header><div class=\"frame\"><div class=\"body${if m.html == "" { "" } else { " own" }}\"><template shadowrootmode=\"open\">$LEFT_OUT$body</template></div></div></body></html>"
+    Letter { page: page, sent: m.date, no_zone: m.no_zone, parts: [p.clone() for p in m.parts], names: names }
+}
+
+/// Reads an email for the window to show.
+pub fn read_letter(path: str, move b: Vec<u8>) -> Letter fails { inside.Error } {
+    letter_of(if ext_of(path) == "msg" { inside.read_msg(move b)? } else { inside.read_eml(b)? })
+}
+
+/// Windows marks what came from the internet, and Word opens that with care. The mark goes along.
+priv const INTERNET: str = "[ZoneTransfer]\r\nZoneId=3\r\n"
+
+pub fn mark_of(path: str) -> str needs { std.sys.Fs } { let got: Option<str> = try std.sys.Fs.read_text("$path:Zone.Identifier"); got ?? "" }
+
+pub fn write_copy_at(to: str, b: [u8], mark: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir_name(to))?
+    std.sys.Fs.write_atomic(to, b)?
+    if mark != "" { let _: Option<()> = try std.sys.Fs.write("$to:Zone.Identifier", std.bytes.of_str(mark)) }
+}
+
+/// A folder of its own for the next copy.
+pub fn copy_place(mut s: State, name: str) -> str { s.copied_n += 1; join(join(s.copies, "${s.copied_n}"), name) }
+
+/// A file's name as a link has it: "my%20file.md" is "my file.md".
+pub fn from_url(s: str) -> str {
+    if !s.contains("%") { return s.clone() }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() {
+            let (a, b) = (hex_of(s.byte(i + 1)), hex_of(s.byte(i + 2)))
+            if a < 16 && b < 16 { out.push_byte(a * 16 + b); i += 3; continue }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn hex_of(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 16 } }
+
+priv fn sent_text(t: std.time.Timestamp, no_zone: bool) -> str needs { std.sys.Clock } {
+    let got: Option<std.time.DateTime> = if no_zone { .Some(std.time.utc(t)) } else { try std.time.local(t) }
+    let .Some(d) = got else { return "" }
+    std.time.format_civil(d, "%A, %d %B %Y at %H:%M").replace(", 0", ", ")
+}
+
+/// Puts an email's page and the pictures in it where the browser finds them.
+pub fn lay_letter(mut s: State) -> Option<str> needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(l) = std.mem.take(mut s.letter) else { return .None }
+    let to = copy_place(mut s, "message.html")
+    l.dir = dir_name(to)
+    let when = match l.sent { .Some(d) => sent_text(std.time.Timestamp { ns: std.num.clamp(d, -8000000000, 8000000000) * 1000000000 }, l.no_zone), .None => "" }
+    let ok: Option<()> = try write_copy_at(to, std.bytes.of_str(l.page.replace("<html>", if s.dark { "<html class=\"dark\">" } else { "<html>" }).replace(WHEN, if when == "" { "" } else { "<p>$when</p>" })).view_of(), "")
+    // The browser only follows a link to a file that's there, so what isn't shown is there without what's in it.
+    for i in 0..l.parts.len() {
+        if !l.page.contains("file-$i/") { continue }
+        let shown = picture_kind(l.parts[i]) != "" && l.parts[i].id != ""
+        let _: Option<()> = try write_copy_at(part_path(l, i), l.parts[i].data.view_of()[..if shown { l.parts[i].data.len() } else { 0 }], INTERNET)
+    }
+    s.letter = .Some(move l)
+    if ok.is_some() { .Some(to) } else { .None }
+}
+
+priv fn part_path(l: Letter, i: u64) -> str { join(join(l.dir, "file-$i"), l.names[i]) }
+
+/// Takes a file out of the open email when its name is clicked.
+pub fn take_part(mut s: State, path: str) needs { std.sys.Fs } {
+    if s.looking { return }
+    let from = s.path.clone()
+    let .Some(l) = s.letter else { return }
+    for i in 0..l.parts.len() {
+        if part_path(l, i) != path { continue }
+        let ok: Option<()> = try write_copy_at(path, l.parts[i].data.view_of(), INTERNET)
+        if ok.is_none() { s.toast = "${l.names[i]} couldn't be taken out."; return }
+        s.came.retain({ c => c.0 != path })
+        s.came.push((path.clone(), from))
+        s.todo.push(.OpenPath { path: path.clone() })
+        return
+    }
+}
+
+pub fn unpack_trouble(e: inside.Error, name: str) -> str {
+    match e {
+        .Locked => "$name is locked with a password, which Paperview can't open."
+        .TooLarge => "$name is too big to open from inside a zip."
+        .Unsupported => "$name is packed in a way Paperview can't read."
+        .Malformed => "$name is damaged."
+    }
+}
+
+/// The page a zip's files are on, as the original has it: how wide, the room around it and in it, and its rows.
+const PACK_W: f32 = 820.0
+priv const PACK_AROUND: f32 = 24.0
+priv const PACK_INSIDE: f32 = 40.0
+const PACK_ROW: f32 = 36.0
+priv const PACK_HEAD: f32 = 37.0
+
+priv fn row_high(p: Pack, k: u64) -> f32 { if p.rows[k] is .Folder { .. } { PACK_HEAD } else { PACK_ROW } }
+
+/// Where row `k` starts, from the top of the page.
+fn row_top(p: Pack, k: u64) -> f32 {
+    let y = PACK_INSIDE
+    for i in 0..k { y += row_high(p, i) }
+    y
+}
+
+pub fn pack_h(s: State, p: Pack) -> f32 { 2.0 * PACK_AROUND + PACK_INSIDE + row_top(p, p.rows.len()) }
+
+pub fn pack_scroll(mut s: State, dy: f32) {
+    let .Some(p) = std.mem.take(mut s.pack) else { return }
+    p.scroll = std.f32.max(std.f32.min(p.scroll + dy, pack_h(s, p) - viewer_h(s)), 0.0)
+    s.pack = .Some(move p)
+}
+
+/// Goes `by` files on in the list, or back, past the folders' names.
+pub fn pack_step(mut s: State, by: i64) {
+    let .Some(p) = std.mem.take(mut s.pack) else { return }
+    let files: Vec<u64> = [k for k in 0..p.rows.len() if p.rows[k] is .File { .. }]
+    if files.len() > 0 {
+        let at: i64 = -1
+        if p.on is .Some(on) { for i in 0..files.len() { if files[i] == on { at = i.to_i64() } } }
+        let k = files[std.num.clamp(if at < 0 && by < 0 { 0 } else { at + by }, 0, files.len().to_i64() - 1).to_u64()]
+        p.on = .Some(k)
+        let y = PACK_AROUND + row_top(p, k)
+        if y - PACK_HEAD < p.scroll { p.scroll = std.f32.max(y - PACK_HEAD - 12.0, 0.0) }
+        if y + PACK_ROW + 12.0 > p.scroll + viewer_h(s) { p.scroll = y + PACK_ROW + 12.0 - viewer_h(s) }
+        if k == files[0] { p.scroll = 0.0 }
+    }
+    s.pack = .Some(move p)
+    pack_scroll(mut s, 0.0)
+}
+
+/// Cut in the middle to fit, however wide its letters are.
+fn within(name: str, size: f32, w: f32) -> str {
+    let n = letters_in(name)
+    let out = name.clone()
+    while n > 8 && said_wide(out, size) > w { n -= 1; out = cut(name, n) }
+    from_left(out)
+}
+
+pub fn pack_view(s: State, p: Pack, mut v: ui.View<Msg>, l: Look) {
+    v.stack("pack", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
+        if p.rows.is_empty() {
+            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                icon(mut v, "i", LARGE, l.art, .Large, file_art(s.path))
+                v.text("say", "This zip file is empty", text_of_size(mut v, 14.0, l.muted))
+            }
+            return
+        }
+        let w = snap(s, std.f32.min(PACK_W, viewer_w(s) - 2.0 * PACK_AROUND))
+        let left = snap(s, (viewer_w(s) - w) / 2.0)
+        let pad: f32 = if w < PACK_W { 24.0 } else { 56.0 }
+        let long = w - 2.0 * pad + 20.0
+        // Of the page only what's in view, as it can be very long.
+        let top = std.f32.max(PACK_AROUND - p.scroll, -20.0)
+        let bottom = std.f32.min(pack_h(s, p) - PACK_AROUND - p.scroll, viewer_h(s) + 20.0)
+        v.row("page", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left, top: snap(s, top) } }) { mut v => v.rect("paper", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: std.f32.max(bottom - top, 0.0) }, style: v.style(ui.Style { bg: .Some(if s.dark { ui.Color.from_rgb(0x232328, 1.0) } else { ui.Color.from_rgb(0xffffff, 1.0) }), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: 0.18 }) }) }
+        let first: u64 = 0
+        let y = PACK_AROUND + PACK_INSIDE - p.scroll
+        while first + 1 < p.rows.len() && y + row_high(p, first) <= 0.0 { y += row_high(p, first); first += 1 }
+        let end = std.num.min(first + (viewer_h(s) / PACK_ROW).to_u64() + 2, p.rows.len())
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, y), sticky: .None, count: p.rows.len() }
+        v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
+            for k in first..end {
+                v.row_ix(k, ui.Box { h: .Fixed { pt: row_high(p, k) }, pad: ui.Insets { left: snap(s, left + pad - 10.0) } }) { mut v =>
+                    match p.rows[k] {
+                        .Folder { name } => v.col("f", ui.Box { w: .Fixed { pt: long }, h: .Fill, justify: .End, pad: ui.Insets.xy(10.0, 4.0) }) { mut v => v.text("n", within(name, 13.0, long - 20.0), strong_of(mut v, 13.0, l.muted)) }
+                        .File { i } => {
+                            let f = p.files[i]
+                            let on = p.on == .Some(k)
+                            let size = if f.locked { "Locked with a password" } else { size_text(f.size) }
+                            act(mut v, "b", .None, base_name(f.name), .One { on: on }, false, ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: PACK_ROW }, gap: 10.0, align: .Center }, ui.Style { radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.soft) } else { .None }, hover_bg: .Some(l.soft), clip_children: true }, .PackOpen { row: k }) { mut v =>
+                                v.row("k", ui.Box { w: .Fixed { pt: 20.0 }, h: .Hug, justify: .Center }) { mut v => file_icon(mut v, "i", file_art(f.name), l) }
+                                v.text("n", within(base_name(f.name), 14.0, long - 60.0 - said_wide(size, 12.0)), text_of_size(mut v, 14.0, l.text))
+                                v.space()
+                                v.text("s", size, text_of_size(mut v, 12.0, l.muted))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        thumb(mut v, .Pack, viewer_w(s), 0.0, viewer_h(s), pack_h(s, p), p.scroll, l)
+    }
+    v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.Scroll { dy: dy * WHEEL }) } else { .Pass } }
+}

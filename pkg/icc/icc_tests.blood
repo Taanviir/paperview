@@ -1,0 +1,163 @@
+namespace icc
+
+priv fn put(mut out: Vec<u8>, v: u64, n: u64) { for i in 0..n { out.push((v >> (8 * (n - 1 - i)) & 255).to_u8()) } }
+
+priv fn profile(space: str, pcs: str, tags: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    let out = Vec.zeroed_u8(128)
+    for i in 0..4 { out[16 + i] = std.bytes.of_str(space)[i]; out[20 + i] = std.bytes.of_str(pcs)[i]; out[36 + i] = b"acsp"[i] }
+    put(mut out, tags.len(), 4)
+    let at = 132 + tags.len() * 12
+    for t in tags {
+        out.push_bytes(std.bytes.of_str(t.0))
+        put(mut out, at, 4)
+        put(mut out, t.1.len(), 4)
+        at += t.1.len()
+    }
+    for t in tags { out.push_bytes(t.1) }
+    out
+}
+
+priv fn gamma(g: f64) -> Vec<u8> {
+    let out: Vec<u8> = std.slice.to_vec(b"curv\x00\x00\x00\x00\x00\x00\x00\x01")
+    put(mut out, (g * 256.0).to_u64(), 2)
+    out
+}
+
+priv fn point(x: f64, y: f64, z: f64) -> Vec<u8> {
+    let out: Vec<u8> = std.slice.to_vec(b"XYZ \x00\x00\x00\x00")
+    for v in [x, y, z] { put(mut out, (v * 65536.0 + 0.5).to_u64(), 4) }
+    out
+}
+
+/// As cameras write it.
+fn adobe() -> Vec<u8> {
+    profile("RGB ", "XYZ ", [
+        ("rXYZ", point(0.60974, 0.31111, 0.01947)), ("gXYZ", point(0.20528, 0.62567, 0.06087)), ("bXYZ", point(0.14919, 0.06322, 0.74457))
+        ("rTRC", gamma(2.19921875)), ("gTRC", gamma(2.19921875)), ("bTRC", gamma(2.19921875))
+    ])
+}
+
+priv const SRGB_CURVE: [u8; 32] = b"para\x00\x00\x00\x00\x00\x03\x00\x00\x00\x02\x66\x66\x00\x00\xf2\xa7\x00\x00\x0d\x59\x00\x00\x13\xd0\x00\x00\x0a\x5b"
+
+/// Display P3 with sRGB's curve, as in phones' photos, or sRGB itself.
+priv fn screen(wide: bool) -> Vec<u8> {
+    let c: Vec<u8> = std.slice.to_vec(SRGB_CURVE)
+    let (r, g, b) = if wide { (point(0.51512, 0.2412, 0.0), point(0.29198, 0.69225, 0.04189), point(0.1571, 0.06657, 0.78407)) } else { (point(0.43607, 0.22249, 0.01392), point(0.38515, 0.71687, 0.09708), point(0.14307, 0.06061, 0.7141)) }
+    profile("RGB ", "XYZ ", [("rXYZ", r), ("gXYZ", g), ("bXYZ", b), ("rTRC", c.clone()), ("gTRC", c.clone()), ("bTRC", c.clone())])
+}
+
+priv fn close(a: [u8; 3], b: [u8; 3]) -> bool {
+    for k in 0..3 { if (a[k].to_i32() - b[k].to_i32()).abs() > 1 { return false } }
+    true
+}
+
+test "Adobe RGB and Display P3 come out as brighter sRGB, and sRGB as it was" {
+    let .Some(a) = read(adobe()) else { assert false; return }
+    assert close(a.color([204, 51, 51, 0]), [237, 48, 47]) && close(a.color([51, 204, 51, 0]), [0, 205, 13]) && close(a.color([128, 128, 128, 0]), [129, 129, 129])
+    let .Some(p) = read(screen(true)) else { assert false; return }
+    assert close(p.color([200, 60, 60, 0]), [217, 42, 52]) && !p.is_plain()
+    let .Some(s) = read(screen(false)) else { assert false; return }
+    assert s.is_plain()
+}
+
+test "grey goes by its own curve" {
+    let .Some(p) = read(profile("GRAY", "XYZ ", [("kTRC", gamma(1.0))])) else { assert false; return }
+    assert p.n == 1 && close(p.color([128, 0, 0, 0]), [188, 188, 188])
+    let px: Vec<u8> = [128, 128, 128, 7, 1, 2, 3, 4]
+    p.over(mut px)
+    assert px[0] == px[1] && px[0] > 180 && px[3] == 7 && px[4] == 1
+}
+
+test "a press profile is a table of colours in Lab" {
+    let t: Vec<u8> = std.slice.to_vec(b"mft2\x00\x00\x00\x00\x04\x03\x02\x00")
+    t.push_bytes(Vec.zeroed_u8(36))
+    put(mut t, 2, 2)
+    put(mut t, 2, 2)
+    for _ in 0..4 { put(mut t, 65535, 4) }
+    // Every ink takes light, black all of it.
+    for i in 0..16u64 { put(mut t, if i & 1 == 1 { 0 } else { 65280 - i / 2 * 5000 }, 2); put(mut t, 32768, 2); put(mut t, 32768, 2) }
+    for _ in 0..3 { put(mut t, 65535, 4) }
+    let whole = profile("CMYK", "Lab ", [("A2B0", t)])
+    let .Some(p) = read(whole) else { assert false; return }
+    assert p.n == 4 && close(p.color([0, 0, 0, 0]), [255, 255, 255]) && close(p.color([0, 0, 0, 255]), [0, 0, 0])
+    let half = p.color([0, 0, 0, 128])
+    assert half[0] > 120 && half[0] < 135
+    assert p.color([255, 0, 0, 0])[0] < p.color([0, 0, 255, 0])[0]
+    for n in 0..whole.len() / 7 { let _ = read(whole.view_of()[..n * 7]) }
+}
+
+/// Curves, a table of `sides`, and more curves, where the table gives Lab.
+priv fn newer(sides: Vec<u64>, wide: u64) -> Vec<u8> {
+    let t: Vec<u8> = std.slice.to_vec(b"mAB \x00\x00\x00\x00")
+    t.push(sides.len().to_u8())
+    t.push_bytes(b"\x03\x00\x00")
+    let flat: Vec<u8> = std.slice.to_vec(b"curv\x00\x00\x00\x00\x00\x00\x00\x00")
+    let grid: Vec<u8> = []
+    for k in 0..16 { grid.push(if k < sides.len() { sides[k].to_u8() } else { 0 }) }
+    grid.push(wide.to_u8())
+    grid.push_bytes(b"\x00\x00\x00")
+    let count: u64 = 1
+    for x in sides { count *= x }
+    // Only the last channel counts: it takes light.
+    let last = sides[sides.len() - 1]
+    let full: u64 = if wide == 1 { 255 } else { 65535 }
+    for i in 0..count { put(mut grid, full - i % last * full / (last - 1), wide); put(mut grid, full * 128 / 255, wide); put(mut grid, full * 128 / 255, wide) }
+    while grid.len() % 4 != 0 { grid.push(0) }
+    for at in [32u64, 0, 0, 68, 68 + grid.len()] { put(mut t, at, 4) }
+    for _ in 0..3 { t.push_bytes(flat) }
+    t.push_bytes(grid)
+    for _ in sides { t.push_bytes(flat) }
+    t
+}
+
+test "a profile of version 4 can have a table with sides of its own, or none at all" {
+    for (space, sides, wide) in [("CMYK", [2u64, 2, 3, 5].to_vec(), 2u64), ("CMYK", [3u64, 3, 3, 3].to_vec(), 1), ("RGB ", [2u64, 4, 3].to_vec(), 2), ("GRAY", [9u64].to_vec(), 1)] {
+        let whole = profile(space, "Lab ", [("A2B0", newer(sides, wide))])
+        let .Some(p) = read(whole) else { assert false; return }
+        let ink: [u8; 4] = if p.n == 4 { [0, 0, 0, 255] } else if p.n == 3 { [0, 0, 255, 0] } else { [255, 0, 0, 0] }
+        let half: [u8; 4] = if p.n == 4 { [9, 200, 0, 128] } else if p.n == 3 { [9, 200, 128, 0] } else { [128, 0, 0, 0] }
+        assert close(p.color([0, 0, 0, 0]), [255, 255, 255]) && close(p.color(ink), [0, 0, 0])
+        let grey = p.color(half)[1]
+        assert grey > 114 && grey < 124
+        for n in 0..whole.len() / 5 { let _ = read(whole.view_of()[..n * 5]) }
+        for n in 0..60u64 { let odd = whole.clone(); odd[140 + n] = 255; let _ = read(odd) }
+    }
+    // A matrix and curves alone, to XYZ: sRGB's own.
+    let t: Vec<u8> = std.slice.to_vec(b"mAB \x00\x00\x00\x00\x03\x03\x00\x00")
+    for at in [32u64, 68, 116, 0, 0] { put(mut t, at, 4) }
+    for _ in 0..3 { t.push_bytes(b"curv\x00\x00\x00\x00\x00\x00\x00\x00") }
+    for v in [0.43607f64, 0.38515, 0.14307, 0.22249, 0.71687, 0.06061, 0.01392, 0.09708, 0.7141, 0.0, 0.0, 0.0] { put(mut t, (v * 32768.0 + 0.5).to_u64(), 4) }
+    for _ in 0..3 { t.push_bytes(SRGB_CURVE) }
+    let .Some(p) = read(profile("RGB ", "XYZ ", [("A2B0", t)])) else { assert false; return }
+    for c in [[200u8, 60, 30], [255, 255, 255], [10, 10, 10]] { let o = p.color([c[0], c[1], c[2], 0]); for k in 0..3 { assert (o[k].to_i32() - c[k].to_i32()).abs() < 3 } }
+}
+
+test "numbers in the file itself do as well as a profile" {
+    let .Some(p) = of_numbers([2.2, 2.2, 2.2], [0.4124, 0.3576, 0.1805, 0.2126, 0.7152, 0.0722, 0.0193, 0.1192, 0.9505], [0.9505, 1.0, 1.089]) else { assert false; return }
+    assert close(p.color([255, 255, 255, 0]), [255, 255, 255]) && close(p.color([200, 100, 50, 0]), [201, 100, 46])
+    assert of_numbers([1.0, 1.0, 1.0], [0.0; 9], [0.0, 1.0, 1.0]).is_none()
+}
+
+test "a profile is found in a JPEG in two parts, and in a WebP" {
+    let a = adobe()
+    let jpg: Vec<u8> = std.slice.to_vec(b"\xff\xd8\xff\xe0\x00\x04ab")
+    for i in 0..2 {
+        let part: Vec<u8> = if i == 0 { std.slice.to_vec(a.view_of()[..200]) } else { std.slice.to_vec(a.view_of()[200..]) }
+        jpg.push_bytes(b"\xff\xe2")
+        put(mut jpg, part.len() + 16, 2)
+        jpg.push_bytes(b"ICC_PROFILE\x00")
+        jpg.push((i + 1).to_u8())
+        jpg.push(2)
+        jpg.push_bytes(part)
+    }
+    jpg.push_bytes(b"\xff\xda\x00\x02")
+    assert in_picture(jpg).is_some()
+    for n in 0..jpg.len() / 5 { let _ = in_picture(jpg.view_of()[..n * 5]) }
+    let webp: Vec<u8> = std.slice.to_vec(b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x20\x00\x00\x00\x00\x00\x00\x00\x00\x00ICCP")
+    webp.push((a.len() & 255).to_u8())
+    webp.push((a.len() >> 8).to_u8())
+    webp.push_bytes([0, 0])
+    webp.push_bytes(a)
+    assert in_picture(webp).is_some()
+    assert in_picture(b"\x89PNG").is_none() && in_picture([]).is_none()
+}

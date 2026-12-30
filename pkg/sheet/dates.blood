@@ -1,0 +1,89 @@
+/// Dates and times in plain text, by how they look. Which day `1/2/2024` is depends on where the file is from, so they
+/// have no worth.
+namespace sheet
+
+/// The number of up to `most` digits at `at`, which moves past them.
+priv fn count_at(s: [u8], mut at: u64, most: u64) -> Option<(u64, u64)> {
+    let from = at
+    while at < s.len() && at < from + most && is_digit(s[at]) { at += 1 }
+    match digits_of(s[from..at]) { .Some(n) => .Some((n, at - from)), .None => .None }
+}
+
+priv fn skip_spaces(s: [u8], mut at: u64) { while at < s.len() && s[at] == ' ' { at += 1 } }
+
+/// Moves past a month's name, whole or its first three letters.
+priv fn past_month(s: [u8], mut at: u64) -> bool {
+    let end = at
+    while end < s.len() && is_alpha(s[end]) { end += 1 }
+    for m in ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"] {
+        if word_at(s, at, m[..std.num.min(end - at, m.len())]) && (end - at == 3 || end - at == m.len()) { at = end; return true }
+    }
+    false
+}
+
+priv fn past_date(s: [u8], mut at: u64) -> bool {
+    if at < s.len() && is_alpha(s[at]) {
+        // Jan 5, 2024
+        if !past_month(s, mut at) || at >= s.len() || s[at] != ' ' { return false }
+        skip_spaces(s, mut at)
+        let .Some((day, _)) = count_at(s, mut at, 2) else { return false }
+        if at < s.len() && s[at] == ',' { at += 1 }
+        skip_spaces(s, mut at)
+        let .Some((_, wide)) = count_at(s, mut at, 4) else { return false }
+        return day >= 1 && day <= 31 && wide == 4
+    }
+    let .Some((a, first)) = count_at(s, mut at, 4) else { return false }
+    if at >= s.len() || first == 3 { return false }
+    let mark = s[at]
+    if mark != '-' && mark != '/' && mark != '.' && mark != ' ' { return false }
+    at += 1
+    if at < s.len() && is_alpha(s[at]) {
+        // 5 Jan 2024 and 05-Jan-24
+        if first > 2 || a < 1 || a > 31 || !past_month(s, mut at) || at >= s.len() || s[at] != mark { return false }
+        at += 1
+        let .Some((_, wide)) = count_at(s, mut at, 4) else { return false }
+        return wide == 4 || wide == 2 && mark == '-'
+    }
+    if mark == ' ' { return false }
+    let .Some((b, second)) = count_at(s, mut at, 2) else { return false }
+    if at >= s.len() || s[at] != mark { return false }
+    at += 1
+    let .Some((c, third)) = count_at(s, mut at, if first == 4 { 2 } else { 4 }) else { return false }
+    if first == 4 { return b >= 1 && b <= 12 && c >= 1 && c <= 31 }
+    // 1.2.24 is as likely a version of something.
+    let year = third == 4 || third == 2 && (mark == '/' || first == 2 && second == 2)
+    year && a >= 1 && b >= 1 && a <= 31 && b <= 31 && (a <= 12 || b <= 12)
+}
+
+priv fn past_time(s: [u8], mut at: u64) -> bool {
+    let .Some((hour, _)) = count_at(s, mut at, 2) else { return false }
+    if hour > 24 { return false }
+    for k in 0..2u64 {
+        if at >= s.len() || s[at] != ':' { if k == 0 { return false }; break }
+        at += 1
+        let .Some((n, wide)) = count_at(s, mut at, 2) else { return false }
+        if wide != 2 || n > 59 { return false }
+    }
+    if at + 1 < s.len() && s[at] == '.' && is_digit(s[at + 1]) { at += 1; let _ = count_at(s, mut at, 9) }
+    let end = at
+    skip_spaces(s, mut end)
+    if word_at(s, end, "am") || word_at(s, end, "pm") { at = end + 2 }
+    true
+}
+
+priv fn is_dated(text: str) -> bool {
+    let s = std.bytes.trim_ascii(text)
+    if s.len() < 4 || s.len() > 40 { return false }
+    let at: u64 = 0
+    if past_time(s, mut at) && at == s.len() { return true }
+    at = 0
+    if !past_date(s, mut at) { return false }
+    if at == s.len() { return true }
+    if s[at] == ',' { at += 1 }
+    if at >= s.len() || s[at] != ' ' && s[at] != 'T' { return false }
+    at += 1
+    if !past_time(s, mut at) { return false }
+    // The zone at the end: Z, +04:00 or +0400.
+    let rest = s[at..]
+    rest.len() == 0 || rest.len() == 1 && rest[0] == 'Z' || (rest.len() == 5 || rest.len() == 6) && (rest[0] == '+' || rest[0] == '-')
+}

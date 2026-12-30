@@ -1,0 +1,91 @@
+/// The line under the tools while a file is beside another one, an earlier version, or what Git has: what it's
+/// beside, and the changes to step through.
+namespace paperview
+
+priv const BAR_START: f32 = 14.0
+priv const BAR_END: f32 = 8.0
+
+priv fn beside_git(s: State) -> bool { match s.compare { .Some(c) => c.before, .None => s.diff.is_some() } }
+
+pub fn file_bar_h(s: State) -> f32 {
+    if s.compare.is_none() && s.diff.is_none() || s.looking || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 40.0) }
+}
+
+/// A file's name beside another, with its folder when they're in two.
+fn named_over(path: str, other: str) -> str { if dir_name(path) == dir_name(other) { base_name(path) } else { "${base_name(dir_name(path))} › ${base_name(path)}" } }
+
+/// The name over each of two files that are compared.
+priv const NAME_H: f32 = 34.0
+pub fn head_h(s: State) -> f32 { if s.head == "" { 0.0 } else { snap(s, NAME_H) } }
+
+pub fn says_beside(s: State) -> str {
+    if beside_git(s) { return if gone_file(s) { "Deleted since the last commit" } else { "Changed since the last commit" } }
+    let .Some(c) = s.compare else { return "" }
+    if c.version.is_some() { "Compared with the version from" } else { "Compared with ${shorten(base_name(c.path), std.num.clamp((pane_w(s) / 12.0).to_u64(), 12, 60))}" }
+}
+
+fn bar_start(s: State) -> Vec<Part> {
+    let out: Vec<Part> = []
+    if s.compare is .Some(c) { if c.version is .Some(at) {
+        let when = ""
+        for x in s.versions { if x.0 == at { when = x.1.clone() } }
+        out.push(if s.versions.len() > 1 { Part.Both { key: "when", art: "date", text: when, msg: .History { ask: .Pick }, on: false } } else { said("when", when, wide_of_word(when)) })
+        out.push(named("restore", "Restore", .History { ask: .Restore }))
+        out.push(button("forget", "bin", .History { ask: .Forget { path: s.path.clone() } }))
+    } }
+    if !gone_file(s) { out.push(button("close", "close", if s.compare.is_some() { .CompareEnd } else { .FlipDiff })) }
+    out
+}
+
+/// Only words and cells are compared, so pictures have no changes to count.
+fn bar_end(s: State) -> Vec<Part> {
+    let (n, on) = match s.compare { .Some(c) => (c.hunks.len(), Option<u64>.Some(c.on)), .None => match s.diff { .Some(d) => (d.steps.len(), d.on), .None => (0u64, Option<u64>.None) } }
+    if s.compare is .Some(c) { if s.what == .Picture { return [] }; if c.busy { return [said("n", "Comparing…", 118.0)] } }
+    let text = if n == 0 { "No changes" } else { match on { .Some(k) => "${k + 1} of $n", .None => if n == 1 { "1 change" } else { "$n changes" } } }
+    let count = said("n", text, wide_of_word(text))
+    if n == 0 { [move count] } else { [move count, button("up", "above", .CompareStep { forward: false }), button("down", "below", .CompareStep { forward: true })] }
+}
+
+/// Where a menu under the version's date goes.
+pub fn when_place(s: State) -> (f32, f32) { (side_room(s) + BAR_START + wide_as(says_beside(s)) * 0.85, bar_h(s) + tools_h(s) + file_bar_h(s) - 2.0) }
+
+pub fn file_bar_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let h = file_bar_h(s)
+    if h <= 0.0 { return }
+    v.stack("filebar", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.pop), clip_children: true }) }) { mut v =>
+        let line = ui.Box { w: .Hug, h: .Fixed { pt: h - 1.0 }, gap: PART_GAP, align: .Center }
+        let start = bar_start(s)
+        let end = bar_end(s)
+        v.row("start", ui.Box { pad: ui.Insets { left: BAR_START }, ..line }) { mut v =>
+            v.text("says", says_beside(s), text_of_size(mut v, 13.0, l.text))
+            for i in 0..start.len() { part(s, start[i], i, mut v, l) }
+        }
+        v.row("end", ui.Box { pad: ui.Insets { left: snap(s, pane_w(s) - parts_w(end) + 2.0 * DOCK_PAD - BAR_END) }, ..line }) { mut v => for i in 0..end.len() { part(s, end[i], i, mut v, l) } }
+        v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+    }
+}
+
+pub fn head_view(s: State, down: f32, mut v: ui.View<Msg>, l: Look) {
+    let h = head_h(s)
+    if h <= 0.0 || down >= h { return }
+    v.col("head", ui.Box { h: .Fixed { pt: h - down }, justify: .End, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("t", shorten(s.head, std.num.max((viewer_w(s) / 8.0).to_u64(), 8)), text_of_size(mut v, 13.0, l.muted)) }
+}
+
+/// Goes to the next or the last change of a file beside what Git has.
+pub fn step_diff(mut s: State, forward: bool) {
+    let .Some(d) = std.mem.take(mut s.diff) else { return }
+    let n = d.steps.len()
+    let at: Option<(u64, f64, f64)> = .None
+    if n > 0 {
+        let to = match d.on { .Some(k) => if forward { (k + 1) % n } else { (k + n - 1) % n }, .None => if forward { 0 } else { n - 1 } }
+        d.on = .Some(to)
+        at = .Some(d.steps[to][0])
+    }
+    s.diff = .Some(move d)
+    let .Some((page, y, h)) = at else { return }
+    let unit = shown_zoom(s) * 4.0 / 3.0
+    let top = top_of(s, page) + y.to_f32() * unit
+    if top > s.scroll + 20.0 && top + h.to_f32() * unit < s.scroll + viewer_h(s) - 20.0 { return }
+    s.scroll = top - viewer_h(s) / 3.0
+    settle(mut s)
+}

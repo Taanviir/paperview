@@ -1,0 +1,54 @@
+namespace scancodec
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Nothing in the data could be decoded.
+    Malformed
+    Unsupported
+    /// The picture is past what this package will allocate.
+    TooLarge
+}
+
+/// The most pixels a one bit picture may have: 128 MB of rows.
+pub const MAX_BITS: u64 = 1 << 30
+
+/// One bit a pixel, most significant bit first. Rows are padded to a byte with zeros.
+///
+/// Both filters answer in the polarity PDF defines for them: 0 is black and 1 is white. Fax with
+/// `black_is_1` is the other way round.
+pub struct Bits {
+    pub w: u32
+    pub h: u32
+    pub stride: u64
+    pub data: Vec<u8>
+}
+
+/// Bitmaps inside the decoders hold ink as 1.
+fn Bits.blank(w: u64, h: u64) -> Bits fails { Error } {
+    if w > 0xffff_ffff || h > 0xffff_ffff { fail .TooLarge }
+    let stride = (w + 7) / 8
+    if h != 0 && stride > MAX_BITS / 8 / h { fail .TooLarge }
+    Bits { w: w.to_u32(), h: h.to_u32(), stride, data: Vec.zeroed_u8(stride * h) }
+}
+
+/// Turns ink as 1 into ink as 0 and clears the padding.
+fn flip(mut data: [u8], w: u64, stride: u64) {
+    if stride == 0 { return }
+    let at: u64 = 0
+    while at + 32 <= data.len() {
+        std.simd.u8x32.store_slice(~std.simd.u8x32.load_slice(data, at), mut data, at)
+        at += 32
+    }
+    while at < data.len() {
+        data[at] = ~data[at]
+        at += 1
+    }
+    let spare = stride * 8 - w
+    if spare == 0 { return }
+    let keep: u8 = 0xff << spare.to_u8()
+    let last = stride - 1
+    while last < data.len() {
+        data[last] &= keep
+        last += stride
+    }
+}

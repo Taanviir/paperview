@@ -1,0 +1,73 @@
+/// What Paperview answered, as text for the agent.
+namespace agents
+
+pub const CLOSED: str = "Paperview is closed. show_file and show_files open it."
+pub const STUCK: str = "Paperview is open but does not answer. Ask the user to close it and open it again."
+pub const OFF: str = "Agents are switched off in Paperview. Ask the user to switch on Agents in its Settings (Ctrl+,)."
+
+/// `value` is what came through the pipe, with paths Paperview's way.
+pub fn says(tool: str, value: str, side: Side) -> str {
+    let got: Option<std.json.Doc> = try std.json.Doc.parse(value)
+    let .Some(raw_doc) = got else { return "" }
+    let out = std.bytes.Bytes.new()
+    let _: Option<()> = try push_mapped(mut out, raw_doc.root(), side, false)
+    let mapped: Option<std.json.Doc> = try std.json.Doc.parse(out.to_str() ?? "")
+    let .Some(doc) = mapped else { return "" }
+    let r = doc.root()
+    let offered = truth(r, "offered")
+    let count = number_at(r, "count")
+    match tool {
+        "show_file" => "${if offered { "Paperview offers the file to the user instead of opening it over what they are doing. They open it when they like." } else { "Paperview shows ${text_at(.Some(r), "path")}${lines(r)}." }}${lost_said(r)}"
+        "comment" => "${if count == 0 { "" } else if count == 1 { "The comment is in Paperview." } else { "$count comments are in Paperview." }}${lost_said(r)}"
+        "show_files" => "${if offered { "Paperview offers the files to the user instead of opening them over what they are doing." } else { "Paperview shows ${if count == 1 { "the file" } else { "the $count files" }}." }} The user answers in the chat.${lost_said(r)}"
+        "whats_open" => {
+            let path = text_at(.Some(r), "path")
+            if path == "" {
+                let folder = text_at(r.get("folder"), "path")
+                return if folder == "" { "No file is open." } else { "The user is browsing the folder $folder. No file is open." }
+            }
+            let all: Vec<str> = ["Open: $path"]
+            if number_at(r, "from") > 0 { all.push("Lines in view: ${number_at(r, "from")}-${number_at(r, "to")}") }
+            if number_at(r, "page") > 0 { all.push("Page in view: ${number_at(r, "page")} of ${number_at(r, "pages")}") }
+            let sheet = text_at(.Some(r), "sheet")
+            if sheet != "" { all.push("Sheet in view: $sheet") }
+            if r.get("selected") is .Some(s) { if s.is_object() { all.push("Selected${lines(s)}${if truth(s, "cut") { " (the start of it)" } else { "" }}, from the file:\n\"\"\"\n${text_at(.Some(s), "text")}\n\"\"\"") } }
+            std.text.join(all, "\n")
+        }
+        _ => ""
+    }
+}
+
+priv fn truth(n: std.json.DocNode, key: str) -> bool { if n.get(key) is .Some(v) { v.as_bool() ?? false } else { false } }
+priv fn number_at(n: std.json.DocNode, key: str) -> u64 { if n.get(key) is .Some(v) { v.as_u64() ?? 0 } else { 0 } }
+
+priv fn whole(n: std.json.DocNode, key: str) -> i64 { std.f64.floor((match n.get(key) { .Some(v) => v.as_f64() ?? 0.0, .None => 0.0 }) + 0.5).to_i64() }
+
+priv fn lines(n: std.json.DocNode) -> str {
+    let out = ""
+    let line = number_at(n, "line")
+    let end = number_at(n, "endLine")
+    if line > 0 { out.push(":$line"); if end > line { out.push("-$end") } }
+    let cell = text_at(.Some(n), "cell")
+    let sheet = text_at(.Some(n), "sheet")
+    if cell != "" { out.push(" ${if sheet == "" { "" } else { "$sheet!" }}$cell") }
+    let page = number_at(n, "page")
+    if page > 0 { out.push(", page $page") }
+    if n.get("area") is .Some(a) { if a.is_object() {
+        out.push(", area x ${whole(a, "x")}% y ${whole(a, "y")}% width ${whole(a, "w")}% height ${whole(a, "h")}%")
+    } }
+    out
+}
+
+priv fn lost_said(r: std.json.DocNode) -> str {
+    let .Some(list) = r.get("lost") else { return "" }
+    let all: Vec<str> = []
+    let quoted = false
+    let it = list.elems()
+    while it.next(list) is .Some(l) {
+        let words = text_at(.Some(l), "words")
+        if words != "" { quoted = true; all.push("\"$words\"") } else { all.push(text_at(.Some(l), "place")) }
+    }
+    if all.is_empty() { return "" }
+    " Not added, because it isn't in the file: ${std.text.join(all, ", ")}.${if quoted { " Quote the words exactly as they are in the file, and comment again." } else { "" }}"
+}

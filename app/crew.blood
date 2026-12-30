@@ -1,0 +1,299 @@
+/// Work done beside the window's own thread, so the window never waits for it.
+namespace paperview
+
+/// The computer's font files, and where a list of what's in them is kept.
+@derive(Eq)
+pub struct Places { pub files: Vec<str> = [], pub index: str = "" }
+
+/// One kind of icon, drawn. No pixels when that failed.
+pub struct IconRun { pub which: Strip, pub look: str, pub w: u64 = 0, pub h: u64 = 0, pub pixels: Vec<u8> = [] }
+
+pub enum Job {
+    /// Connects the agents on this computer, or lets go of them.
+    Agents { setup: AgentSetup, on: bool }
+    Icons { which: Strip, scale: f32, dark: bool }
+    Preview { path: str, dark: bool }
+    Open { s: State, path: str }
+    /// Lists every file under a folder.
+    Walk { run: u64, root: str, rules: Rules }
+    /// Says which files are worth searching inside, the first of which is number `from`.
+    Sort { run: u64, query: str, from: u64, files: Vec<str> }
+    /// Lists the user's folders, for opening one by its name.
+    Known { known: Known }
+    /// Lays out text that's being edited as it reads. `s` is what it goes in.
+    Draft { s: State, text: str, library: font.Library }
+    /// Searches inside some files, each with its number.
+    Dig { run: u64, query: str, files: Vec<(u64, str)> }
+    /// Reads a file that may be next, and `Keep` then makes it the open one.
+    Ahead { s: State, path: str }
+    Keep { file: Opened }
+    /// A picture at a share of its own size, for zooming in.
+    Whole { path: str, turn: u64, share: f32 }
+    /// Writes a copy of a file.
+    Copy { what: Copying }
+    /// Asks Git what changed under a folder, and in the repository `place` is in.
+    Git { run: u64, exe: str, user: str, root: str, place: str, rules: Rules }
+    /// The words of every page of the open PDF, for searching it.
+    Words { path: str, password: str, turn: u64 }
+    /// What differs between two documents.
+    Compare { run: u64, mine: Side, theirs: Side, mine_old: bool }
+    /// Page `i` of the open PDF or slides.
+    Page { path: str, i: u64, sharp: f32, turn: u64 }
+    /// A page as a small picture. `which` is its place in `Pages.all`.
+    Sheet { path: str, i: u64, which: u64, sharp: f32, turn: u64 }
+    /// Puts pages of some PDFs together, each with its size and time from when its pages were shown.
+    Arrange { files: Vec<(str, str)>, takes: Vec<pdfsave.Take>, whole: bool, to: str }
+    /// Takes a file out of a zip.
+    Unpack { zip: str, file: inside.Packed, to: str }
+}
+
+/// The one file a job is about.
+fn Job.path(j: Job) -> str {
+    match j {
+        .Preview { path, .. } | .Open { path, .. } | .Ahead { path, .. } | .Whole { path, .. } | .Page { path, .. } | .Sheet { path, .. } => path.clone()
+        _ => ""
+    }
+}
+
+pub enum Done {
+    Agents { places: Vec<agents.Place> }
+    Icons { run: IconRun }
+    Preview { path: str, picture: Option<image.Image> }
+    Open { file: Opened }
+    Whole { path: str, turn: u64, picture: Option<image.Image> }
+    Page { page: Painted }
+    /// The words of some pages, the first of which is `from`. None when the file couldn't be read.
+    Words { path: str, turn: u64, from: u64, pages: Vec<(Vec<page.Span>, Vec<page.Link>)> }
+    Compared { what: Compared }
+    Sheet { path: str, which: u64, turn: u64, bits: Option<paint.Bitmap> }
+    Copied { to: str, why: str }
+    Changed { news: News }
+    Said { said: Said }
+    Found { run: u64, files: Vec<str>, last: bool }
+    Known { found: Vec<str> }
+    Draft { s: State, desk: Desk }
+    Sorted { run: u64, worth: Vec<u64> }
+    Dug { run: u64, hits: Vec<(u64, DeepHit)> }
+    Ahead { file: Opened }
+    Git { run: u64, here: str, repos: Vec<Repo> }
+    Unpacked { zip: str, to: str, wrong: str }
+    History { said: HistorySaid }
+}
+
+/// What icons are drawn for. Others are needed when this changes.
+pub fn icon_look(scale: f32, dark: bool) -> str { "$scale $dark" }
+
+pub const STRIPS: [Strip; 5] = [.Large, .Tools, .Fine, .White, .Small]
+
+pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
+    let run = IconRun { which: which, look: icon_look(scale, dark) }
+    let got: Option<svg.Surface> = try draw_strip(which, scale, dark)
+    if got is .Some(x) { run.w = x.width; run.h = x.height; run.pixels = if dark || which == .White || which == .Small || which == .Large { x.pixels.clone() } else { for_screen(x.pixels) } }
+    run
+}
+
+/// Takes jobs until there are no more to come.
+/// `walk` and `dig` say which listing and which search are still wanted.
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>, made: std.sync.Mutex<Made>) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
+    let desk = Desk { places: places.clone() }
+    let paper: Option<Paper> = .None
+    // Another PDF, whose pages are being added.
+    let other: Option<Paper> = .None
+    loop {
+        winshell.Guard.on("")
+        let .Ok(job) = try jobs.recv() else { return }
+        winshell.Guard.on(job.path())
+        let out: Done = match move job {
+            .Agents { setup, on } => .Agents { places: switch_agents(setup, on) }
+            .Icons { which, scale, dark } => .Icons { run: draw_icons(which, scale, dark) }
+            .Preview { path, dark } => .Preview { path: path.clone(), picture: card_picture(made, mut desk, path, dark) }
+            .Open { s, path } => {
+                let o = open_file(move s, Desk { places: places.clone() }, path, "")
+                paper = kept_now(mut o)
+                .Open { file: move o }
+            }
+            .Walk { run, root, rules } => {
+                if files_below(root, rules) is .Some(all) { let _ = done.try_send(.Found { run: run, files: all.clone(), last: true }); continue }
+                let q = start_quick(root, rules)
+                let more = true
+                let sent: u64 = 0
+                while more && walk.load(.Relaxed) == run {
+                    more = q.walk_on()
+                    if more && q.files.len() < sent + 200 { continue }
+                    let part: Vec<str> = []
+                    for i in sent..q.files.len() { part.push(q.files[i].clone()) }
+                    sent = q.files.len()
+                    if more { let _ = done.try_send(.Found { run: run, files: part, last: false }) } else { more = false; q.files = part; break }
+                }
+                .Found { run: run, files: if walk.load(.Relaxed) == run { q.files.clone() } else { [] }, last: true }
+            }
+            .Sort { run, query, from, files } => {
+                let worth: Vec<u64> = []
+                if dig.load(.Relaxed) == run { for i in worth_reading(files, query) { worth.push(from + i) } }
+                .Sorted { run: run, worth: worth }
+            }
+            .Known { known } => {
+                let k = move known
+                while k.read_on(300) && !made.with({ mut m => m.closing }) { let _ = done.try_send(.Known { found: k.found.clone() }) }
+                .Known { found: std.mem.take(mut k.found) }
+            }
+            .Draft { s, text, library } => {
+                let o = move s
+                let d = Desk { places: places.clone(), library: move library }
+                d.open_text(mut o, std.bytes.of_str(text).view_of(), o.path.clone())
+                .Draft { s: move o, desk: move d }
+            }
+            .Dig { run, query, files } => {
+                let hits: Vec<(u64, DeepHit)> = []
+                let all = std.tasks.par_map_dynamic(files, 1) { f =>
+                    if dig.load(.Relaxed) == run { winshell.Guard.on(f.1) }
+                    let d = Deep { query: query.clone(), files: [f.1.clone()] }
+                    let w = DeepWork {}
+                    let stamp = if kind_of(f.1) == .Pdf { stamp_of(f.1) } else { "" }
+                    if stamp != "" { w.known = words_made(made, f.1, stamp) }
+                    while dig.load(.Relaxed) == run && d.step(mut w) {}
+                    if w.whole { keep_words(made, f.1, stamp, w.words) }
+                    let own: Vec<(u64, DeepHit)> = [(f.0, h.clone()) for h in d.hits]
+                    own
+                }
+                for found in all { for h in found { hits.push(h.clone()) } }
+                .Dug { run: run, hits: hits }
+            }
+            .Ahead { s, path } => {
+                let fits = fit_of(s)
+                let seen = stamp_of(path)
+                let o = open_file(move s, Desk { places: places.clone() }, path, "")
+                o.fits = move fits
+                o.seen = move seen
+                .Ahead { file: move o }
+            }
+            .Keep { file } => {
+                let o = move file
+                paper = kept_now(mut o)
+                .Open { file: move o }
+            }
+            .Git { run, exe, user, root, place, rules } => {
+                let here = repo_of(place) ?? ""
+                let roots: Vec<str> = if here == "" { [] } else { [here.clone()] }
+                if root != "" { for r in repos_below(root, rules) { if !roots.contains(r) && roots.len() < MOST_REPOS { roots.push(r.clone()) } } }
+                let said = std.tasks.par_map_dynamic(roots, 1) { r => ask_repo(exe, r, user) }
+                let repos: Vec<Repo> = []
+                for r in said { if r is .Some(x) { repos.push(x.clone()) } }
+                .Git { run: run, here: here, repos: repos }
+            }
+            .Unpack { zip, file, to } => .Unpacked { zip: zip.clone(), to: to.clone(), wrong: unpack(zip, file, to) }
+            .Copy { what } => .Copied { to: what.to.clone(), why: write_copy(what, places) }
+            .Words { path, password, turn } => { read_words(path, password, turn, done, made); continue }
+            .Compare { run, mine, theirs, mine_old } => { let .Some(x) = compare_sides(run, mine, theirs, mine_old, made) else { continue }; .Compared { what: move x } }
+            .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
+            .Sheet { path, i, which, sharp, turn } => { let same = match paper { .Some(q) => q.path == path, .None => false }; let p = if same { paint_page(mut paper, places, path, i, sharp, turn) } else { paint_page(mut other, places, path, i, sharp, turn) }; .Sheet { path: path.clone(), which: which, turn: turn, bits: std.mem.take(mut p.bits) } }
+            .Arrange { files, takes, whole, to } => .Copied { to: to.clone(), why: put_together(files, takes, whole, to) }
+            .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, places, turn, share) }
+        }
+        let _ = done.try_send(move out)
+    }
+}
+
+/// Parts of the PDF are read side by side, each with a copy of the file.
+priv fn read_words(path: str, password: str, turn: u64, done: std.sync.Channel<Done>, made: std.sync.Mutex<Made>, run: u64 = 0) needs { std.sys.Fs, std.tasks.Tasks } {
+    let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(b) = got else { let _ = done.try_send(.Words { path: path.clone(), turn: turn, from: 0, pages: [] }); return }
+    let next = std.sync.Atomic.new(0u64)
+    let hands: Vec<u64> = [k for k in 0..std.num.clamp(100000000 / std.num.max(b.len(), 1), 1, 8)]
+    let _ = std.tasks.par_map_dynamic(hands, 1) { _k =>
+        let f: Option<pdfpage.File> = try pdfpage.File.open(b.clone(), password)
+        if std.mem.take(mut f) is .Some(f) {
+            if turn != 0 { f.turn_all(turn) }
+            f.words_only = true
+            loop {
+                let from = next.fetch_add(16, .Relaxed)
+                if from >= f.count() || !made.with({ mut m => if run > 0 { m.comparing == run } else { m.reading == path } }) { break }
+                let pages: Vec<(Vec<page.Span>, Vec<page.Link>)> = []
+                let scrap = page.Doc {}
+                for i in from..std.num.min(from + 16, f.count()) {
+                    let p: Option<page.Page> = try f.page(i, mut scrap)
+                    pages.push(match p { .Some(x) => (x.spans.clone(), x.links.clone()), .None => ([], []) })
+                }
+                f.forget()
+                let _ = done.try_send(.Words { path: path.clone(), turn: turn, from: from, pages: move pages })
+            }
+        }
+        true
+    }
+}
+
+/// What went wrong, or "". A file that was changed since its pages were shown isn't what the user arranged.
+priv fn put_together(files: Vec<(str, str)>, takes: Vec<pdfsave.Take>, whole: bool, to: str) -> str needs { std.sys.Fs } {
+    let all: Vec<Vec<u8>> = []
+    try {
+        for f in files {
+            if f.1 != "" && stamp_of(f.0) != f.1 { return "${f.0} was changed meanwhile" }
+            all.push(std.sys.Fs.read(f.0)?)
+        }
+        std.sys.Fs.write_atomic(to, pdfsave.arrange(all, takes, whole)?.view_of())?
+        ""
+    } catch { std.sys.IoError { kind, path } => "$kind: $path", e => "$e" }
+}
+
+/// What went wrong, or nothing.
+priv fn unpack(zip: str, file: inside.Packed, to: str) -> str needs { std.sys.Fs } {
+    let name = base_name(file.name)
+    try {
+        let b = inside.take_out(zip, file)?
+        write_copy_at(to, b.view_of(), mark_of(zip))?
+        ""
+    } catch {
+        std.sys.IoError { .. } => "$name couldn't be taken out."
+        e => unpack_trouble(e, name)
+    }
+}
+
+/// The computer's fonts by name. Reading that out of every font file takes up to a second, so it's
+/// kept for next time, for as long as the files are the same ones.
+pub fn read_library(places: Places) -> font.Library needs { std.sys.Fs } {
+    let stamp: u64 = 14695981039346656037
+    for p in places.files { for b in std.bytes.of_str(p).view_of() { stamp = (stamp ^ b.to_u64()).wrapping_mul(1099511628211) } }
+    let kept: Option<str> = try std.sys.Fs.read_text(places.index)
+    if kept is .Some(t) { if font.Library.read(t, "$stamp") is .Some(l) { return l.clone() } }
+    let l = font.Library.new()
+    for path in places.files {
+        try {
+            let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+            l.add(path, map.view_of())
+            let _: Option<()> = try std.ReadMap.close(move map)
+        } catch { _ => {} }
+    }
+    if places.files.len() > 0 && places.index != "" {
+        let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(places.index))
+        let _: Option<()> = try std.sys.Fs.write_atomic(places.index, std.bytes.of_str(l.write("$stamp")).view_of())
+    }
+    l
+}
+
+priv fn closer(path: str, places: Places, turn: u64, share: f32) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let .Some(f) = picture_at(path, places, { _w, _h => share }) else { return .None }
+    if turn % 4 == 0 { .Some(move f.img) } else { .Some(turn_picture(f.img, turn)) }
+}
+
+priv fn kept_now(mut o: Opened) -> Option<Paper> needs { std.sys.Fs } {
+    let p = keep_paper(mut o)
+    if std.mem.take(mut p) is .Some(x) { x.seen = stamp_of(x.path); return .Some(move x) }
+    .None
+}
+
+priv fn paint_page(mut paper: Option<Paper>, places: Places, path: str, i: u64, sharp: f32, turn: u64) -> Painted needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs } {
+    let now = stamp_of(path)
+    let had = match paper { .Some(p) => p.path == path && p.seen == now, .None => false }
+    if !had {
+        // Another file was opened and left again since.
+        let o = open_file(State { path: path.clone() }, Desk { places: places.clone() }, path, "")
+        paper = keep_paper(mut o)
+    }
+    if std.mem.take(mut paper) is .Some(p) {
+        p.seen = now
+        let out = p.paint(i, sharp, turn)
+        paper = .Some(move p)
+        return out
+    }
+    Painted { path: path.clone(), turn: turn, i: i, sharp: sharp, page: page.Page { w: 0.0, h: 0.0 } }
+}

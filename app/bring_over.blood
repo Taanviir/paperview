@@ -1,0 +1,107 @@
+/// Takes over from the Paperview before 0.11, which was another program: its settings, signatures, earlier versions
+/// of files, unsaved text and agents' comments. It happens once. What was there stays as it was, for whoever goes back.
+namespace paperview
+
+/// Where that one keeps its things.
+pub fn old_home() -> str needs { std.sys.Env } {
+    for name in ["APPDATA", "XDG_CONFIG_HOME"] { if std.sys.Env.var(name) is .Some(dir) { if dir != "" { return join(dir, app_name()) } } }
+    join(join(std.sys.Env.var("HOME") ?? "", ".config"), app_name())
+}
+
+priv fn old_text(name: str) -> str needs { std.sys.Env, std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text(join(old_home(), name)); t ?? "" }
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { let there: Option<bool> = try std.sys.Fs.exists(path); there == .Some(true) }
+priv fn old_list(name: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } { let got: Option<Vec<str>> = try std.json.decode<Vec<str>>(old_text(name)); match got { .Some(all) => all.clone(), .None => [] } }
+
+/// Adds what it had to these settings. They're written by the caller.
+pub fn bring_over(mut kept: Settings) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    if kept.brought { return }
+    kept.brought = true
+    let from = old_home()
+    if from == home() || !is_there(join(from, "Preferences")) { return }
+    let theme: Option<str> = try std.json.decode<str>(old_text("theme.json"))
+    if kept.theme == "" && (theme == .Some("dark") || theme == .Some("light")) { kept.theme = theme ?? "" }
+    for p in old_list("pins.json") { if !kept.pins.contains(p) { kept.pins.push(p.clone()) } }
+    // The one opened last comes last.
+    let opened = old_list("access.json")
+    while opened.try_pop() is .Some(p) {
+        if kept.opened.len() < 12 && !kept.opened.contains(p) { kept.opened.push(p.clone()) }
+        if kept.folder == "" && kept.file == "" && winshell.in_wsl(p).is_none() && is_there(p) { kept.folder = p.clone() }
+    }
+    if is_there(join(from, "updates-on")) { kept.auto_update = true }
+    if is_there(join(join(from, "quick-look"), "on")) { kept.quick_look = true }
+    kept.set_up = true
+    share_all("signatures", "signatures")
+    // Edits are written over in place, so these are copies.
+    share_all("unsaved", "edits", true)
+    for part in ["", "frontend", "onnx"] { share_all(join("voice", part), join("voice", part)) }
+    bring_comments()
+    bring_history()
+}
+
+/// The files of one of its folders, those with a name that isn't taken here.
+priv fn share_all(of: str, to: str, copies: bool = false) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    let (from, into) = (join(old_home(), of), join(home(), to))
+    let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(from)
+    let .Some(all) = got else { return }
+    let _: Option<()> = try std.sys.Fs.make_dir_all(into)
+    for e in all { if e.kind == .File { let _ = give(join(from, e.name), join(into, e.name), copies) } }
+}
+
+/// Neither program writes into these files once they're there, so one can have both names.
+priv fn give(from: str, to: str, copies: bool) -> bool needs { std.sys.Fs, winshell.Host } {
+    if is_there(to) { return true }
+    let shared: Option<()> = if copies { .None } else { try winshell.Host.share_file(from, to) }
+    if shared.is_some() { return true }
+    let copied: Option<u64> = try std.sys.Fs.copy_file(from, to)
+    copied.is_some()
+}
+
+@derive(std.Json)
+priv struct OldAnchor { line: u64 = 0, @std.Json(rename: "endLine") end_line: u64 = 0, words: str = "", until: str = "", page: u64 = 0, cell: str = "", sheet: str = "", area: Option<Mark> = .None, @std.Json(rename: "box") boxed: bool = false, quote: Vec<str> = [], before: Vec<str> = [], after: Vec<str> = [] }
+@derive(std.Json)
+priv struct OldComment { id: str = "", path: str = "", by: By = By {}, text: str = "", anchor: Option<OldAnchor> = .None }
+@derive(std.Json)
+priv struct OldAgents { on: bool = false, places: Vec<agents.Place> = [] }
+
+priv fn bring_comments() needs { std.sys.Env, std.sys.Fs } {
+    let got: Option<Vec<OldComment>> = try std.json.decode<Vec<OldComment>>(old_text(join("agents", "comments.json")))
+    if got is .Some(all) && all.len() > 0 {
+        let out = read_comments()
+        for c in all {
+            if out.any({ x => x.id == c.id }) { continue }
+            let a = match c.anchor { .Some(o) => Anchor { line: o.line, end_line: o.end_line, words: o.words.clone(), until: o.until.clone(), page: o.page, cell: o.cell.clone(), sheet: o.sheet.clone(), area: o.area, boxed: o.boxed, quote: o.quote.clone(), before: o.before.clone(), after: o.after.clone() }, .None => Anchor {} }
+            out.push(Comment { id: c.id.clone(), path: c.path.clone(), by: c.by.clone(), text: c.text.clone(), anchor: move a })
+        }
+        let _: Option<()> = try std.sys.Fs.make_dir_all(dir_name(comments_file()))
+        let _: Option<()> = try std.sys.Fs.write_atomic(comments_file(), std.bytes.of_str(std.json.encode(out)).view_of())
+    }
+    let was: Option<OldAgents> = try std.json.decode<OldAgents>(old_text(join("agents", "settings.json")))
+    // They're connected again at the start, since what they were given is the older program.
+    if was is .Some(w) && w.on { take_agents(w.places) }
+}
+
+@derive(std.Json)
+priv struct OldVersion { time: f64 = 0.0, seen: f64 = 0.0, size: u64 = 0, blob: str = "" }
+
+/// The versions kept of files go by their hashes in both. Only when history isn't on here already.
+priv fn bring_history() needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    let to = join(home(), "history")
+    if is_there(join(to, "index.json")) { return }
+    let got: Option<std.Map<str, Vec<OldVersion>>> = try std.json.decode<std.Map<str, Vec<OldVersion>>>(old_text(join("history", "index.json")))
+    let .Some(files) = got else { return }
+    share_all(join("history", "blobs"), join("history", "blobs"))
+    let index = Index {}
+    for (path, all) in files.entries() {
+        let kept: Vec<Version> = []
+        for v in all { if is_there(join(join(to, "blobs"), v.blob)) { kept.push(Version { time: v.time.to_i64(), seen: v.seen.to_i64(), size: v.size, blob: v.blob.clone() }) } }
+        if kept.len() > 0 { index.files.push(Tracked { path: path.clone(), all: move kept }) }
+    }
+    let _: Option<()> = try std.sys.Fs.make_dir_all(join(to, "blobs"))
+    let _: Option<()> = try std.sys.Fs.write_atomic(join(to, "index.json"), std.bytes.of_str(std.json.encode(index)).view_of())
+}
+
+/// The installers it had downloaded, which nothing else takes away. One is still in use while it starts this.
+pub fn drop_old_updates() needs { std.sys.Env, std.sys.Fs } {
+    let at = join(std.sys.Env.var("LOCALAPPDATA") ?? "", "${app_name().lower().replace(" ", "-")}-updater")
+    if std.sys.Env.var("LOCALAPPDATA").is_some() && is_there(at) { let _: Option<()> = try std.sys.Fs.remove_tree(at) }
+}

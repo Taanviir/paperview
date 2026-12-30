@@ -1,0 +1,163 @@
+/// The bar over everything, which stands in for Windows' title bar. It has the
+/// sidebar's button, and in the middle a panel that says what's open and opens the search. The empty
+/// parts move the window.
+namespace paperview
+
+/// Windows' own three buttons, which we draw and Windows presses.
+pub const FRAME_W: f32 = 138.0
+priv const TOOL_W: f32 = 30.0
+priv const TOOL_GAP: f32 = 2.0
+priv const EDGE: f32 = 7.0
+priv fn frame_w(s: State) -> f32 { if s.frame.bare { 0.0 } else { FRAME_W } }
+
+pub fn findable(s: State) -> bool { match shows(s) { .Editor | .Web | .Sheet => true, .File | .Comparison => s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some(), _ => false } }
+
+/// Whether there are words that can be read out.
+pub fn readable(s: State) -> bool { shows(s) is .File | .Comparison && s.doc.pages.len() > 0 && s.what != .Picture }
+
+fn gone_file(s: State) -> bool { match changed_file(s, s.path) { .Some(f) => f.kind == .Deleted, .None => false } }
+
+/// Whether the open file can be shown beside what it was.
+fn shows_changes(s: State) -> bool { !(shows(s) is .Folder | .Pages | .Editor) && has_before(s, s.path) && !gone_file(s) && (by_line(s.path) || by_pages(s.path)) }
+
+/// What the bar says about a new version, when there's room.
+priv fn news_word(s: State) -> str {
+    if s.win_w < 860.0 { return "" }
+    if s.update is .Ready { .. } { "Update" } else if s.update is .Out { .. } { "New version" } else if s.fresh { "What's new" } else { "" }
+}
+
+/// Where what's at the right may start. Words are measured roughly, on the wide side.
+priv fn right_start(s: State) -> f32 { s.win_w - frame_w(s) - EDGE - (if news_word(s) == "" { 0.0 } else { wide_of_word(news_word(s)) }) }
+
+/// The panel: where it starts and how wide it is. It's over the middle of the file, and only moves over
+/// for buttons beside it.
+pub fn name_box(s: State) -> (f32, f32) {
+    let least = EDGE + TOOL_W + 8.0
+    let most = right_start(s) - 14.0
+    let w = std.f32.max(std.f32.min(std.f32.clamp(s.win_w * 0.36, 200.0, 460.0), most - least), 40.0)
+    let left = side_room(s)
+    (snap(s, std.f32.max(std.f32.min(left + (s.win_w - left - w) / 2.0, most - w), least)), snap(s, w))
+}
+
+fn folder_name(dir: str) -> str { if base_name(dir) == "" { dir.clone() } else { base_name(dir) } }
+
+/// What's open, and what it's in where nothing else says so: the file it came out of, or a folder
+/// the list beside it isn't of.
+pub fn names_of(s: State) -> (str, str) {
+    if s.folder is .Some(f) { return (folder_name(f.dir), match parent_of(f.dir) { .Some(up) => folder_name(up), .None => "" }) }
+    if s.path == "" { return ("", "") }
+    if came_from(s, s.path) is .Some(from) { return (base_name(s.path), base_name(from)) }
+    let up = dir_name(s.path)
+    (base_name(s.path), if up == "" || side_room(s) > 0.0 && up == s.tree.root { "" } else { folder_name(up) })
+}
+
+/// The folder before the name, when that shows. An email or a zip there is a file.
+pub fn folder_in(s: State) -> Option<str> {
+    if s.path != "" && s.folder.is_none() && came_from(s, s.path).is_some() || names_shown(s).1 == "" { return .None }
+    parent_of(if s.folder is .Some(f) { f.dir } else { s.path })
+}
+
+/// What the panel has room for: the name, and what it's in.
+fn names_shown(s: State) -> (str, str) {
+    let (name, inside) = names_of(s)
+    let most = std.f32.max((name_box(s).1 - 78.0) / 7.6, 4.0).to_u64()
+    let shown = shorten(name, most)
+    let near = if letters_in(shown) + 8 > most { "" } else { shorten(inside, most - letters_in(shown) - 3) }
+    (shown, near)
+}
+
+/// From where to where that folder is, for the mouse.
+pub fn within_box(s: State) -> (f32, f32) {
+    if folder_in(s).is_none() { return (0.0, 0.0) }
+    let (shown, near) = names_shown(s)
+    let (x, w) = name_box(s)
+    let mine = said_wide(near, 13.0) + 12.0
+    let all = mine + 12.0 + (if s.changed && s.folder.is_none() { 14.0 } else { 0.0 }) + said_wide(shown, 13.0)
+    (x + (w - all) / 2.0, x + (w - all) / 2.0 + mine)
+}
+
+priv fn pixels(s: State, v: f32) -> i32 { (v * s.scale).round().to_i32() }
+
+/// The bar's height and where its own controls are, in pixels, so Windows knows which part moves
+/// the window.
+pub fn bar_spans(s: State) -> Vec<i32> {
+    let out: Vec<i32> = [pixels(s, bar_h(s))]
+    if (s.over is .Setup(_)) { return out }
+    let end = s.win_w - frame_w(s)
+    if is_modal(s) || s.quick.is_some() { out.push(0); out.push(pixels(s, end)); return out }
+    let (x, w) = name_box(s)
+    for v in [EDGE, EDGE + TOOL_W, x, x + w, right_start(s), end] { out.push(pixels(s, v)) }
+    out
+}
+
+pub fn bar(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.stack("bar", ui.Box { h: .Fixed { pt: bar_h(s) }, style: v.style(ui.Style { bg: .Some(l.bar), clip_children: true }) }) { mut v =>
+        v.row("tools", ui.Box { h: .Fill, gap: TOOL_GAP, align: .Center, pad: ui.Insets { left: EDGE, top: 0.0, right: EDGE + frame_w(s), bottom: 0.0 } }) { mut v =>
+            tool(mut v, "side", "sidebar", l, .Sidebar)
+            v.space()
+            let news = news_word(s)
+            if news != "" { word(mut v, "news", news, l, .Settings) }
+        }
+        if !s.dark { v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) } }
+        name_panel(s, mut v, l)
+    }
+}
+
+/// Says what's open. A click on it searches, and one on the folder in it goes there.
+priv fn name_panel(s: State, mut v: ui.View<Msg>, l: Look) {
+    let (x, w) = name_box(s)
+    let (name, inside) = names_of(s)
+    let (shown, near) = names_shown(s)
+    v.row("mid", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: x } }) { mut v =>
+        v.stack("panel", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { bg: .Some(l.bar_name), radius: 8.0, border: .Some(l.line), border_w: 1.0, clip_children: true }) }) { mut v =>
+            let whole = if s.folder is .Some(f) { f.dir.clone() } else { came_from(s, s.path) ?? s.path.clone() }
+            let tip = if whole == "" { "Find a file (Ctrl+O)" } else { "${from_left(shown_path(whole).0)}\nFind a file (Ctrl+O)" }
+            act_on(mut v, "open", .None, if name == "" { "Search" } else { "Search, $name" }, .Plain, false, ui.Box { h: .Fill, align: .Center }, ui.Style { pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.soft), pressed_bg: .Some(l.soft) }, .QuickOpen, true, { move e => tip_reply(e, tip, l) }) { mut v => faint(mut v, "i", SMALL, "search", l) }
+            v.row("names", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                if name == "" { v.text("n", "Find a file", text_of_size(mut v, 13.0, l.muted)); return }
+                if near != "" {
+                    v.button_box("in", near, .Hug, .Fixed { pt: 22.0 }, v.style(ui.Style { font: font(13.0), color: .Some(l.muted), hover_color: .Some(l.text), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0), bg: if drop_on(s) == .Within { .Some(l.sel_bg) } else { .Some(ui.Color.clear()) } }), .BrowseUp)
+                    v.describe_label("Go to $inside")
+                    v.row("sep", ui.Box { w: .Fixed { pt: 12.0 } }) { mut v => v.text("t", "›", text_of_size(mut v, 13.0, l.muted)) }
+                }
+                if s.changed && s.folder.is_none() { v.row("unsaved", ui.Box { w: .Fixed { pt: 14.0 }, align: .Center }) { mut v => v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 3.5 }) }) } }
+                v.text("n", shown, strong_of(mut v, 13.0, l.text))
+            }
+        }
+    }
+}
+
+/// Minimize, maximize and close. Windows takes the clicks, so its own snapping menu works.
+pub fn frame_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
+    if s.frame.bare || presenting(s) || in_cinema(s) { return }
+    v.row("frame", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(s.win_w - FRAME_W, 0.0) } }) { mut v =>
+        frame_cells(s, s.frame.maximized, true, mut v, l)
+    }
+}
+
+/// Over a dialog they stay in sight, where Windows takes the clicks.
+priv fn frame_cells(s: State, large: bool, over: bool, mut v: ui.View<Msg>, l: Look) {
+    for i in 0..3u64 {
+        let mine = i.to_i32() + 1
+        let hot = s.frame.hot == mine
+        let held = hot && s.frame.held == mine
+        let bg: Option<ui.Color> = if !hot { .None } else if i == 2 { .Some(ui.Color.from_rgb(if held { 0xb3271a } else { 0xc42b1c }, 1.0)) } else { .Some(if held { l.active } else { l.hover }) }
+        let art = if i == 0 { "minimize" } else if i == 1 { if large { "restore" } else { "maximize" } } else if hot { "shut" } else { "leave" }
+        v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg, overlay: over, blocks_input: !over }) }) { mut v => icon(mut v, "i", 16.0, l.art, .Tools, tool_at(art)) }
+    }
+}
+
+/// The same ones for quick look, whose window Windows gives none to, so the clicks are taken here.
+pub fn glance_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("frame", ui.Box { w: .Fixed { pt: FRAME_W }, h: .Fixed { pt: bar_h(s) } }) { mut v => frame_cells(s, s.look_large, false, mut v, l) }
+    v.on_input { move e =>
+        let at = if e.x < 0.0 || e.x >= FRAME_W || e.y < 0.0 || e.y >= e.rect.h { 0i32 } else { (e.x / (FRAME_W / 3.0)).to_i32() + 1 }
+        match e.kind {
+            .Move => if at == s.frame.hot { .Pass } else { .Send(.GlanceHot { hot: at, held: s.frame.held }) }
+            .Leave | .Cancel => .Send(.GlanceHot { hot: 0, held: 0 })
+            .Down { button: .Left, .. } => .Send(.GlanceHot { hot: at, held: at })
+            .Up { button: .Left } => if at == 0 || at != s.frame.held { .Send(.GlanceHot { hot: at, held: 0 }) } else { .Send(if at == 1 { Msg.GlanceAway } else if at == 2 { .GlanceLarge } else { .Glance { open: false } }) }
+            _ => .Pass
+        }
+    }
+}

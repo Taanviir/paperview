@@ -1,0 +1,227 @@
+/// Where in a file a comment belongs. On lines, it remembers those and the ones around them, so it
+/// follows them when the file changes. On words, it looks for the words.
+namespace paperview
+
+/// The place an agent gives, as it's kept with the comment. What isn't given is empty or 0.
+@derive(Eq, std.Json, Show)
+pub struct Anchor {
+    /// Counted from 1, the last one included.
+    pub line: u64 = 0
+    pub end_line: u64 = 0
+    pub words: str = ""
+    /// The words it goes on to, after those.
+    pub until: str = ""
+    pub page: u64 = 0
+    pub cell: str = ""
+    pub sheet: str = ""
+    /// In percent of the page.
+    pub area: Option<Mark> = .None
+    /// One box around all of it, in place of a tint.
+    pub boxed: bool = false
+    pub quote: Vec<str> = []
+    pub before: Vec<str> = []
+    pub after: Vec<str> = []
+}
+
+priv const AROUND: u64 = 2
+priv const QUOTED: u64 = 20
+/// Places looked at, for a word that's everywhere.
+priv const MOST_PLACES: u64 = 2000
+
+priv fn short_line(s: str) -> str { cut(s, 300) }
+
+priv fn some_lines(lines: Vec<str>, from: u64, to: u64) -> Vec<str> { [short_line(lines[i]) for i in from..std.num.min(to, lines.len())] }
+
+/// Remembers what stands on the lines `a` is about.
+pub fn anchor_on(lines: Vec<str>, a: Anchor) -> Anchor {
+    let from = std.num.clamp(a.line, 1, std.num.max(lines.len(), 1))
+    let to = std.num.clamp(a.end_line, from, std.num.max(lines.len(), 1))
+    Anchor {
+        line: from, end_line: to, quote: some_lines(lines, from - 1, std.num.min(to, from - 1 + QUOTED))
+        before: some_lines(lines, if from > AROUND { from - 1 - AROUND } else { 0 }, from - 1), after: some_lines(lines, to, to + AROUND), ..a.clone()
+    }
+}
+
+priv fn same_line(a: str, b: str) -> bool { a.trim_view() == short_line(b).trim_view() }
+
+/// The first and last line in these, or none if what it was about is gone. Of several places with the
+/// same text, the one with the same lines around it wins, then the nearest.
+pub fn lines_now(lines: Vec<str>, a: Anchor) -> Option<(u64, u64)> {
+    let blank = true
+    for q in a.quote { if q.trim() != "" { blank = false } }
+    let best: Option<(u64, u64, u64)> = .None
+    let more = a.end_line - a.line
+    let i: u64 = 0
+    while i + a.quote.len() <= lines.len() {
+        let here = i
+        i += 1
+        let all = true
+        for n in 0..a.quote.len() { if !same_line(a.quote[n], lines[here + n]) { all = false; break } }
+        if !all { continue }
+        let around: u64 = 0
+        for n in 0..a.before.len() { let up = a.before.len() - n; if here >= up && same_line(a.before[n], lines[here - up]) { around += 1 } }
+        for n in 0..a.after.len() { let at = here + more + 1 + n; if at < lines.len() && same_line(a.after[n], lines[at]) { around += 1 } }
+        if blank && around == 0 { continue }
+        let far = if here + 1 > a.line { here + 1 - a.line } else { a.line - here - 1 }
+        if match best { .Some(b) => around > b.0 || around == b.0 && far < b.1, .None => true } { best = .Some((around, far, here + 1)) }
+    }
+    match best { .Some(b) => .Some((b.2, std.num.min(b.2 + more, lines.len()))), .None => .None }
+}
+
+/// A text without what differs between a file and a quote of it, and where each byte of it was.
+priv struct Squeezed { text: str = "", at: Vec<u32> = [] }
+
+/// What people see as nothing: spaces, line ends, and the hyphens a word is split with.
+priv fn is_nothing(c: u32) -> bool { c <= 0x20 || c == 0xa0 || c == 0xad || c == '-' || c == 0x1680 || (c >= 0x2000 && c <= 0x2015) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff }
+
+/// `loose` leaves only letters and digits.
+priv fn squeeze(s: str, loose: bool) -> Squeezed {
+    let out = Squeezed {}
+    let i: u32 = 0
+    for c in s.chars() {
+        let here = i
+        i += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if if loose { !std.text.is_alphanumeric(c) } else { is_nothing(c) } { continue }
+        let was = out.text.len()
+        match c {
+            0x2018 | 0x2019 => out.text.push("'")
+            0x201c | 0x201d => out.text.push("\"")
+            0x2026 => out.text.push("...")
+            0xfb00 => out.text.push("ff"), 0xfb01 => out.text.push("fi"), 0xfb02 => out.text.push("fl"), 0xfb03 => out.text.push("ffi"), 0xfb04 => out.text.push("ffl"), 0xfb05 | 0xfb06 => out.text.push("st")
+            _ => out.text.push_scalar(std.text.lower_char(if c > 0xff00 && c < 0xff5f { std.text.Char(c - 0xfee0) } else { c }))
+        }
+        for _ in was..out.text.len() { out.at.push(here) }
+    }
+    out.at.push(i)
+    out
+}
+
+/// A document's text to look for words in: joined up, with where each piece of it starts, and which
+/// page and piece that is, or which row and column.
+pub struct Hay {
+    pub text: str = ""
+    pub starts: Vec<u64> = []
+    pub places: Vec<(u64, u64)> = []
+    priv tight: Option<Squeezed> = .None
+    priv loose: Option<Squeezed> = .None
+}
+
+pub fn Hay.add(mut h: Hay, text: str, a: u64, b: u64) {
+    h.starts.push(h.text.len())
+    h.places.push((a, b))
+    h.text.push(text)
+}
+
+/// Which piece byte `at` is in, and how far into it.
+fn Hay.piece(h: Hay, at: u64) -> (u64, u64) {
+    let (low, high) = (0u64, h.starts.len())
+    while low + 1 < high { let k = (low + high) / 2; if h.starts[k] <= at { low = k } else { high = k } }
+    (low, at - h.starts[low])
+}
+
+/// The first and the last byte after of some words, or none. Of several places the first on page `page`
+/// wins, counted from 1, then the first.
+pub fn Hay.find(mut h: Hay, words: str, until: str, page: u64) -> Option<(u64, u64)> {
+    for loose in [false, true] {
+        let want = squeeze(words, loose).text
+        if want == "" { continue }
+        if loose && h.loose.is_none() { h.loose = .Some(squeeze(h.text, true)) }
+        if !loose && h.tight.is_none() { h.tight = .Some(squeeze(h.text, false)) }
+        let found: Option<(u64, u64)> = .None
+        if if loose { h.loose } else { h.tight } is .Some(hay) {
+            let at: u64 = 0
+            for _ in 0..MOST_PLACES {
+                let hit: Option<u64> = try hay.text.find_from(want, at)
+                let .Some(k) = hit else { break }
+                at = k + want.len()
+                let here = (hay.at[k].to_u64(), letter_end(h.text, hay.at[k + want.len() - 1].to_u64()))
+                let there = page == 0 || h.places[h.piece(here.0).0].0 + 1 == page
+                if found.is_none() || there { found = .Some(here) }
+                if there { break }
+            }
+        }
+        let .Some(f) = found else { continue }
+        if until == "" { return .Some(f) }
+        let rest = Hay {}
+        rest.add(h.text[f.1..h.text.len()].clone(), 0, 0)
+        return match rest.find(until, "", 0) { .Some(e) => .Some((f.0, f.1 + e.1)), .None => .None }
+    }
+    .None
+}
+
+priv fn letter_end(s: str, at: u64) -> u64 { at + std.text.scalar_len(s.byte(at)) }
+
+/// A line of Markdown as it reads once it's drawn.
+pub fn plain_markdown(line: str) -> str {
+    let s = line.trim()
+    let n: u64 = 0
+    while n < s.len() && (s.byte(n) == '#' || s.byte(n) == '>') { n += 1 }
+    if n == 0 && s.len() > 1 && (s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ")) { n = 1 }
+    if n == 0 { while n < s.len() && std.text.is_ascii_digit(s.byte(n)) { n += 1 }; if n > 0 && n < s.len() && s.byte(n) == '.' { n += 1 } else { n = 0 } }
+    s = s[n..s.len()].trim()
+    for tick in ["[ ] ", "[x] ", "[X] "] { if s.starts_with(tick) { s = s[4..s.len()].clone() } }
+    s = bare_links(s)
+    let longest = ""
+    for p in s.split("|") { if p.trim().len() > longest.len() { longest = p.trim() } }
+    longest
+}
+
+/// `[this](there)` is only `this`.
+priv fn bare_links(s: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let open: Option<u64> = try s.find_from("[", at)
+        let .Some(a) = open else { break }
+        let mid: Option<u64> = try s.find_from("](", a)
+        let .Some(b) = mid else { break }
+        let shut: Option<u64> = try s.find_from(")", b)
+        let .Some(c) = shut else { break }
+        out.push(s[at..(if a > at && s.byte(a - 1) == '!' { a - 1 } else { a })])
+        out.push(s[a + 1..b])
+        at = c + 1
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// Where a part of a page, in percent, is once the page is turned clockwise.
+pub fn turned_area(m: Mark, quarters: u64) -> Mark {
+    let out = m
+    for _ in 0..quarters % 4 { out = Mark { x: 100.0 - out.y - out.h, y: out.x, w: out.h, h: out.w } }
+    out
+}
+
+/// The boxes of some words on a page, joined to one for each line.
+pub fn joined_marks(all: Vec<Mark>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for m in all {
+        if m.w <= 0.7 || m.h <= 0.7 { continue }
+        let done = false
+        for k in 0..out.len() {
+            let l = out[k]
+            let level = (l.y + l.h / 2.0 - m.y - m.h / 2.0).abs() < std.f64.min(l.h, m.h) / 2.0
+            if !level || m.x - l.x - l.w >= 45.0 || l.x - m.x - m.w >= 45.0 { continue }
+            let (x, y) = (std.f64.min(l.x, m.x), std.f64.min(l.y, m.y))
+            out[k] = Mark { x: x, y: y, w: std.f64.max(l.x + l.w, m.x + m.w) - x, h: std.f64.max(l.y + l.h, m.y + m.h) - y }
+            done = true
+            break
+        }
+        if !done { out.push(m) }
+    }
+    out
+}
+
+/// One box around all of these with some air, inside a page this wide.
+pub fn around_all(all: Vec<Mark>, wide: f64) -> Option<Mark> {
+    if all.is_empty() { return .None }
+    let air: f64 = 4.5
+    let (x, y, right, low) = (all[0].x, all[0].y, all[0].x + all[0].w, all[0].y + all[0].h)
+    for m in all { x = std.f64.min(x, m.x); y = std.f64.min(y, m.y); right = std.f64.max(right, m.x + m.w); low = std.f64.max(low, m.y + m.h) }
+    x = std.f64.max(x - air, 1.5)
+    right = std.f64.min(right + air, wide - 1.5)
+    // Lines of code are as wide as the page, and close.
+    if right - x >= wide - 3.1 { air = 0.0 }
+    y = std.f64.max(y - air, 0.0)
+    .Some(Mark { x: x, y: y, w: right - x, h: low + air - y })
+}

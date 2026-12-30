@@ -1,0 +1,158 @@
+/// Every way through what opens over the page or fills the screen, tried with the app's own `on`. The
+/// rules are in `check`. What can't be written down, such as two dialogs at once, needs no rule.
+namespace paperview
+
+@derive(Copy, Eq, Hash)
+enum Asks { None, Menu, Ask, Signing, Move, Quitting, Opening, Closing, Deleting, Sure }
+
+@derive(Copy, Eq, Hash)
+enum InHand { None, Ready, Pen }
+
+@derive(Copy, Eq, Hash)
+enum Instead { File, News, Settings, Keys, KeysOverSettings }
+
+@derive(Copy, Eq, Hash)
+enum Fills { Window, Full, Present, Cinema }
+
+/// `pick` is for a search that chooses a file to compare with. `only_file` is for a question that came
+/// from closing the file, not the window.
+@derive(Copy, Eq, Hash)
+struct Shown { front: Asks = .None, instead: Instead = .File, tool: InHand = .None, fills: Fills = .Window, video: bool = false, quick: bool = false, pick: bool = false, inside: bool = false, info: bool = false, find: bool = false, picked: bool = false, paging: bool = false, changed: bool = false, quit: bool = false, lost: bool = false, only_file: bool = false }
+
+@derive(Copy, Eq, Hash, Show)
+enum Step { Escape, Enter, More, Rename, Move, Search, Inside, Compare, Keys, Settings, Details, Find, MarkUp, Pen, Sign, Text, GoTo, Present, FullScreen, Cinema, CloseFile, CloseWindow, Discard, Stay, Delete, SwitchOff, Yes }
+
+/// One with a PDF open, and one with a video.
+@derive(Copy)
+struct Screens { video: bool, handle: media.Handle }
+
+priv fn asking(s: Shown) -> bool { s.front == .Quitting || s.front == .Opening || s.front == .Closing }
+
+priv fn state_of(a: Shown, video: media.Handle) -> State {
+    let s = State { win_w: 1100.0, win_h: 800.0, path: if a.video { "/d/a.mp4" } else { "/d/a.pdf" }, signable: !a.video, history: true, changed: a.changed, right: if a.info { .Details } else { .None } }
+    s.tree.root = "/d"
+    if a.video { s.playing = .Some(Playing { handle: video, now: media.State { has_video: true } }) } else {
+        s.doc = sample()
+        for _ in 0..2u64 { s.leaves.push(Leaf { w: 400.0, h: 500.0 }) }
+    }
+    if a.picked { s.stamps.push(Stamp { kind: .Note { text: "" }, page: 0, x: 1.0, y: 1.0, w: 9.0, h: 9.0 }); s.picked = .Some(0) }
+    if a.quick { s.quick = .Some(Quick { query: "rent", without: if a.pick { "/d/a.pdf" } else { "" }, inside: if a.inside { .Some(Deep { query: "rent" }) } else { .None } }) }
+    if a.find { s.find = .Some(Find {}) }
+    if a.paging { s.paging = .Some("1") }
+    s.sheet = match a.instead { .File => .None, .News => .Settings { news: true }, .Settings => .Settings { news: false }, .Keys => .Keys { settings: false }, .KeysOverSettings => .Keys { settings: true } }
+    s.tool = match a.tool { .None => .None, .Ready => .Ready, .Pen => .Pen }
+    s.screen = match a.fills { .Window => .Window, .Full => .Full, .Present => .Present { at: 0 }, .Cinema => .Cinema {} }
+    match a.front {
+        .None => {}
+        .Menu => { let m = more_menu(s); show_menu(mut s, move m, 10.0, 10.0) }
+        .Signing => s.over = .Sign(Pad {})
+        .Ask => s.over = .Ask(AskBox { kind: .Rename { path: "/d/a.pdf" }, text: "a.pdf" })
+        .Move => open_panel(mut s, ["/d/a.pdf"])
+        .Quitting => s.over = .Leave(.Quit)
+        .Opening => s.over = .Leave(.Open { path: "/d/b.pdf" })
+        .Closing => s.over = .Leave(.Close)
+        .Sure => { let c = ui.Cmds<Msg>.new(); on(mut s, .History { ask: .Switch }, mut c) }
+        .Deleting => s.over = .Delete(["\\\\wsl.localhost\\U\\d\\x"])
+    }
+    s
+}
+
+priv fn shown_in(s: State) -> Shown {
+    let (quick, pick) = match s.quick { .Some(q) => (true, q.without != ""), .None => (false, false) }
+    Shown {
+        front: match s.over { .None | .Setup(_) | .Colours(_) => .None, .Menu(_) => .Menu, .Ask(_) => .Ask, .Sign(_) => .Signing, .Link(_) | .Voice => .Sure, .Move(_) => .Move, .Delete(_) => .Deleting, .Sure(_) => .Sure, .Leave(n) => match n { .Quit => .Quitting, .Open { .. } => .Opening, .Close | .Pages => .Closing } }
+        instead: match s.sheet { .None => .File, .Settings { news } => if news { .News } else { .Settings }, .Keys { settings } => if settings { .KeysOverSettings } else { .Keys } }
+        tool: match s.tool { .None => .None, .Ready => .Ready, .Pen => .Pen }
+        fills: match s.screen { .Window => .Window, .Full => .Full, .Present { .. } => .Present, .Cinema { .. } => .Cinema }
+        video: s.playing.is_some(), quick: quick, pick: pick, inside: inside(s), info: s.right == .Details, find: s.find.is_some(), picked: s.picked.is_some(), paging: s.paging.is_some(), changed: s.changed, quit: s.quitting
+    }
+}
+
+priv fn msg_of_step(a: Step) -> Msg {
+    match a {
+        .Escape => .Escape, .Enter => .Enter, .More => .MenuMore, .Rename => .RenameAsk { path: "/d/a.pdf" }, .Move => .MoveAsk { paths: ["/d/a.pdf"] }
+        .Search => .QuickOpen, .Inside => .DeepStart, .Compare => .CompareWith, .Keys => .Keys, .Settings => .Settings, .Details => .Info, .Find => .FindOpen
+        .MarkUp => .MarkUp, .Pen => .Pen, .Sign => .Sign, .Text => .AddText { date: false }, .GoTo => .GoPageAsk, .Present => .Present, .FullScreen => .FullScreen, .Cinema => .Cinema
+        .CloseFile => .CloseFile, .CloseWindow => .Close, .Discard => .Leave, .Stay => .Stay, .SwitchOff => .History { ask: .Switch }, .Yes => .Sure, .Delete => .Delete { paths: ["\\\\wsl.localhost\\U\\d\\x"] }
+    }
+}
+
+priv fn taken(m: Screens, a: Shown, act: Step) -> Shown {
+    let s = state_of(a, m.handle)
+    send(mut s, msg_of_step(act))
+    let b = shown_in(s)
+    // Gone without being saved, and without the user saying so.
+    b.lost = a.lost || a.changed && act != .Discard && (!b.changed || b.quit)
+    b.only_file = act == .CloseFile && asking(b) || a.only_file && (asking(b) || b.quit) && act != .CloseWindow
+    for t in s.todo { if t is .CloseFile { if a.changed && act != .Discard { b.lost = true } } }
+    b
+}
+
+priv fn broken_rule(what: str) -> verify.FailureId { verify.FailureId.invariant("screens", verify.FailureKind.Custom(what.clone())) }
+
+impl verify.Named<Step> for Screens { fn action_name(_m: Self, a: Step) -> str { std.text.show(a) } }
+
+impl verify.Model<Shown, Step> for Screens {
+    fn init(m: Self, mut out: Vec<Shown>) { out.push(Shown { video: m.video }) }
+    fn actions(m: Self, s: Shown, mut out: Vec<Step>) {
+        if s.quit { return }
+        out.push(.Escape)
+        out.push(.Enter)
+        out.push(.CloseWindow)
+        if asking(s) { out.push(.Discard); out.push(.Stay) }
+        if s.front == .Sure { out.push(.Yes) }
+        // A menu or a dialog takes the keys and the mouse.
+        if s.front != .None { return }
+        // These have keys, so they're there whatever's on the screen.
+        for a in [Step.Search, .Inside, .Compare, .Keys, .Details, .Find, .GoTo, .Present, .FullScreen, .CloseFile] { out.push(a) }
+        if m.video { out.push(.Cinema) }
+        if s.fills == .Present || s.fills == .Cinema { return }
+        // And these are on the bar, in the toolbar or in a menu.
+        for a in [Step.More, .Rename, .Delete, .Move, .Settings, .SwitchOff, .MarkUp, .Sign, .Text] { out.push(a) }
+        if s.tool != .None { out.push(.Pen) }
+    }
+    fn step(m: Self, s: Shown, a: Step) -> Option<Shown> { .Some(taken(m, s, a)) }
+    fn check(m: Self, s: Shown, mut broken: Vec<verify.FailureId>) {
+        if s.lost { broken.push(broken_rule("unsaved work lost")) }
+        if s.quit && s.only_file { broken.push(broken_rule("closing a file closed the app")) }
+        if s.quit { return }
+        if s.fills == .Present && (s.instead != .File || s.tool != .None || s.info || s.find || s.paging) { broken.push(broken_rule("something's open behind the presentation, where it can't be seen")) }
+        if s.fills == .Cinema && !s.video { broken.push(broken_rule("a cinema without a video")) }
+        let e = s
+        for _ in 0..24u64 { e = taken(m, e, .Escape) }
+        if e != (Shown { video: s.video, changed: s.changed, lost: s.lost, fills: if s.fills == .Full { .Full } else { .Window } }) { broken.push(broken_rule("Escape doesn't get out")) }
+    }
+}
+
+test "Escape always gets out, unsaved work is never dropped unasked, and closing a file closes only that" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/d/a.mp4", media.Clip { duration: 9.0 })
+        let h = media.Player.open("/d/a.mp4")?
+        for video in [false, true] { let _ = verify.spec<Screens, Shown, Step>(Screens { video: video, handle: h }).explore(.{ name: "screens" }) }
+    }
+}
+
+test "how one file was to be opened doesn't carry over to the next" {
+    // Backing out of choosing a file to compare with leaves an ordinary search.
+    let s = State { path: "/d/a.pdf" }
+    s.tree.root = "/d"
+    s.doc = sample()
+    send(mut s, .CompareWith)
+    s.quick = .None
+    send(mut s, .QuickOpen)
+    if std.mem.take(mut s.quick) is .Some(q) { q.query = "b"; q.files = ["/d/b.pdf"]; q.pick(); s.quick = .Some(move q) }
+    send(mut s, .Enter)
+    assert s.todo == [Todo.OpenPath { path: "/d/b.pdf" }]
+}
+
+test "F11 leaves a presentation, and so does closing its file" {
+    let s = three_pages()
+    s.path = "/d/a.pdf"
+    send(mut s, .Present)
+    send(mut s, .PresentStep { forward: true })
+    assert s.screen == .Present { at: 1 }
+    send(mut s, .FullScreen)
+    assert s.screen == .Window && middle_page(s) == 1
+    send(mut s, .FullScreen)
+    assert s.screen == .Full
+}

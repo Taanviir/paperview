@@ -1,40 +1,26 @@
-#!/usr/bin/env bash
-# Builds the Windows app: the installer and the files it updates from.
-# --quick makes only dist/win-unpacked, for the interface tests. --zip also makes the release's zip.
-# It runs from WSL, or in the bash that comes with Git on Windows itself, as GitHub's machines do.
-set -euo pipefail
+#!/bin/sh
+# Builds dist/Paperview.exe. Set up the toolchain once with build/toolchain/windows-sdk.sh.
+set -eu
 cd "$(dirname "$0")/.."
 [ -n "${PAPERVIEW_LOCKED:-}" ] || exec build/locked.sh build/build-win.sh "$@"
-case "${1:-}" in ''|--quick|--zip) ;; *) echo "build-win.sh takes --quick or --zip" >&2; exit 1;; esac
+export PATH="$HOME/.local/llvm21/bin:$HOME/.blood/bin:$PATH"
+export BLOOD_CC="$HOME/.local/blood-win/bin/clang"
+mkdir -p dist
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' app/news.blood)
+grep -q "^    version: \"$version\"$" app/package.blood || { echo "app/package.blood and app/news.blood have different versions" >&2; exit 1; }
+blood build paperview.main --target x86_64-pc-windows-msvc -o dist/Paperview.exe "$@"
 
-NAME=$(node -p 'require("./package.json").productName')
-
-# The program behind quick look, with the C# compiler every Windows has. It wants to be in a Windows folder.
-LOOK=build/look/out; mkdir -p "$LOOK"
-if command -v wslpath > /dev/null; then C=/mnt/c; win() { wslpath -w "$1"; }; else C=/c; win() { cygpath -w "$1"; }; fi
-# MSYS_NO_PATHCONV: Git's bash would take /nologo for a path.
-(cd $C/Windows && MSYS_NO_PATHCONV=1 Microsoft.NET/Framework64/v4.0.30319/csc.exe /nologo /optimize /warnaserror /target:winexe /r:Microsoft.CSharp.dll /r:System.Core.dll \
-  "/win32icon:$(win "$OLDPWD/build/icon.ico")" "/out:$(win "$OLDPWD/$LOOK")\\$NAME Quick Look.exe" "$(win "$OLDPWD/build/look/look.cs")")
-
-rm -rf dist
-node build/installer-nsh.js
-pnpm build:editor
-if [ "${1:-}" = --quick ]; then pnpm exec electron-builder --win dir --publish never; exit; fi
-# Makes dist/win-unpacked, the installer, and latest.yml with the .blockmap that installed copies
-# read to update themselves.
-# build/bin/wine stands in for Wine, which electron-builder runs to get the uninstaller out.
-PATH="$PWD/build/bin:$PATH" pnpm exec electron-builder --win nsis --publish never
-
-ls -l dist/*.exe dist/latest.yml
-[ "${1:-}" = --zip ] || exit 0
-# The release zip holds a single "$NAME" folder, so it extracts cleanly anywhere.
-python3 -I - "$NAME" <<'PY'
-import os, sys, zipfile
-name = sys.argv[1]
-with zipfile.ZipFile(f'dist/{name}-portable.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-    for root, _, files in os.walk('dist/win-unpacked'):
-        for f in files:
-            full = os.path.join(root, f)
-            z.write(full, os.path.join(name, os.path.relpath(full, 'dist/win-unpacked')))
+# Blood links a console program, and Windows opens a terminal beside one of those. This marks it as
+# a windowed one: the subsystem in its header goes from 3 to 2.
+python3 -I - dist/Paperview.exe <<'PY'
+import struct, sys
+with open(sys.argv[1], "r+b") as f:
+    f.seek(0x3c)
+    at = struct.unpack("<I", f.read(4))[0]
+    f.seek(at)
+    assert f.read(4) == b"PE\0\0"
+    f.seek(at + 24 + 68)
+    assert struct.unpack("<H", f.read(2))[0] in (2, 3)
+    f.seek(at + 24 + 68)
+    f.write(struct.pack("<H", 2))
 PY
-ls -l dist/*.zip

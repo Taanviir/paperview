@@ -1,0 +1,56 @@
+namespace heic
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// Nothing in the data could be decoded.
+    Malformed
+    Unsupported
+    /// The photo is past what this package will allocate.
+    TooLarge
+}
+
+/// An upright photo.
+pub struct Photo {
+    pub w: u32
+    pub h: u32
+    pub rgba: Vec<u8>
+}
+
+/// The most pixels a photo may have.
+pub const MAX_PIXELS: u64 = 210_000_000
+priv const BATCH: u64 = 48
+
+/// Decodes the main photo of a file. Alpha pictures are ignored.
+pub fn decode(data: [u8]) -> Photo needs { std.tasks.Tasks } fails { Error } {
+    let s = Scene.read(data)?
+    let canvas: Vec<u8> = []
+    let drawn = Drawn {}
+    let i: u64 = 0
+    while i < s.tiles.len() {
+        // On every core, some at a time so that they aren't all held at once.
+        let some: Vec<u64> = [k for k in i..std.num.min(i + BATCH, s.tiles.len())]
+        let parts = std.tasks.par_map_dynamic(some, 1) { k => try s.tile(data, k) }
+        for part in move parts { drawn.add(mut canvas, s, i, move part); i += 1 }
+    }
+    drawn.check()?
+    s.finish(move canvas)
+}
+
+/// What became of the tiles. A photo with one good tile is worth showing.
+@derive(Copy)
+priv struct Drawn { any: bool = false, wrong: Option<Error> = .None }
+
+priv fn Drawn.add(mut g: Drawn, mut canvas: Vec<u8>, s: Scene, i: u64, move part: Result<Tile, Error>) {
+    match move part {
+        .Ok(t) => {
+            s.draw(mut canvas, i, move t)
+            g.any = true
+        }
+        .Err(e) => if g.wrong is .None || e == Error.Unsupported { g.wrong = .Some(e) }
+    }
+}
+
+priv fn Drawn.check(g: Drawn) fails { Error } {
+    let .Some(e) = g.wrong else { return }
+    if !g.any || e == Error.Unsupported { fail e }
+}

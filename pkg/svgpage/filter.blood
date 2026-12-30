@@ -1,0 +1,302 @@
+/// Blurs and soft shadows. A filter is taken as copies of the element laid over each other: each may be
+/// moved, blurred and in one colour. What that can't say is worked out in pixels.blood.
+namespace svgpage
+
+/// A copy of what's filtered.
+@derive(Copy)
+struct Copy { dx: f64 = 0.0, dy: f64 = 0.0, blur_x: f64 = 0.0, blur_y: f64 = 0.0, ink: Option<svg.Rgba8> = .None, alpha: f64 = 1.0, flat: bool = false }
+
+/// The most pixels one blur is worked out on, and all of a drawing's together.
+priv const MAX_BLUR: f64 = 1000000.0
+priv const MAX_BLURS: f64 = 12000000.0
+priv const MAX_COPIES: u64 = 16
+
+fn Copy.plain(c: Copy) -> bool { c.blur_x == 0.0 && c.blur_y == 0.0 && c.ink is .None && c.alpha >= 1.0 && !c.flat }
+
+priv fn blurred(all: Vec<Copy>, x: f64, y: f64) -> Vec<Copy> {
+    // Blurs on top of each other add up by their squares.
+    [Copy { blur_x: (c.blur_x * c.blur_x + x * x).sqrt(), blur_y: (c.blur_y * c.blur_y + y * y).sqrt(), ..c } for c in all]
+}
+
+priv fn inked(all: Vec<Copy>, ink: svg.Rgba8, alpha: f64) -> Vec<Copy> { [Copy { ink: .Some(svg.Rgba8 { a: 255, ..ink }), alpha: c.alpha * alpha * ink.a.to_f64() / 255.0, ..c } for c in all] }
+
+/// One number of an attribute that can have two. Negative ones count as none.
+priv fn two_of(n: Node, name: str) -> (f64, f64) {
+    let v = numbers(attr_of(n, name))
+    let a = if v.len() > 0 { number(v[0]) ?? 0.0 } else { 0.0 }
+    (a, if v.len() > 1 { number(v[1]) ?? a } else { a })
+}
+
+fn Art.flood(a: Art, n: u32, look: Look) -> (svg.Rgba8, f64) {
+    let (c, alpha) = (svg.rgba_black(), 1.0f64)
+    for (k, v) in sets_of(a.nodes, a.rules, n) {
+        if k == "flood-color" { c = if v.trim().lower() == "currentcolor" { look.color } else { color_of(v) ?? c } }
+        if k == "flood-opacity" { alpha = share(v, 1.0) }
+    }
+    (c, alpha)
+}
+
+priv fn tint(x: f64, light: bool) -> u8 { let v = std.f64.clamp(x, 0.0, 1.0); ((if light { to_shade(v) } else { v }) * 255.0).round().to_u8() }
+
+/// The copies a filter lays down, the lowest first. None for one that does something else.
+fn Art.copies(a: Art, f: u32, look: Look, box: svg.BBox) -> Option<Vec<Copy>> {
+    let kept: Map<str, Vec<Copy>> = Map.new<str, Vec<Copy>>()
+    let last: Vec<Copy> = [Copy {}]
+    kept.insert("SourceGraphic", last.clone())
+    kept.insert("SourceAlpha", [Copy { ink: .Some(svg.rgba_black()) }])
+    let shared = attr_of(a.nodes[f.to_u64()], "primitiveUnits") == "objectBoundingBox"
+    let (ux, uy) = if shared && box.valid { (box.max_x - box.min_x, box.max_y - box.min_y) } else { (1.0f64, 1.0f64) }
+    let light = attr_of(a.nodes[f.to_u64()], "color-interpolation-filters") != "sRGB"
+    let steps: u64 = 0
+    for k in a.nodes[f.to_u64()].kids {
+        let n: view Node = a.nodes[k.to_u64()]
+        if !n.name.starts_with("fe") { continue }
+        steps += 1
+        if steps > 100 { return .None }
+        let from: Vec<Copy> = if attr_of(n, "in") == "" { last.clone() } else { kept.get_cloned(attr_of(n, "in")) ?? [] }
+        let under: Vec<Copy> = if attr_of(n, "in2") == "" { last.clone() } else { kept.get_cloned(attr_of(n, "in2")) ?? [] }
+        match n.name {
+            "feGaussianBlur" => { let (x, y) = two_of(n, "stdDeviation"); last = if x < 0.0 || y < 0.0 { from.clone() } else { blurred(from, x * ux, y * uy) } }
+            "feOffset" => last = [Copy { dx: c.dx + two_of(n, "dx").0 * ux, dy: c.dy + two_of(n, "dy").0 * uy, ..c } for c in from]
+            "feDropShadow" => {
+                let (x, y) = if attr_of(n, "stdDeviation") == "" { (2.0f64, 2.0f64) } else { two_of(n, "stdDeviation") }
+                let dx = if attr_of(n, "dx") == "" { 2.0 } else { two_of(n, "dx").0 }
+                let dy = if attr_of(n, "dy") == "" { 2.0 } else { two_of(n, "dy").0 }
+                let (ink, alpha) = a.flood(k, look)
+                last = [Copy { dx: c.dx + dx * ux, dy: c.dy + dy * uy, ..c } for c in inked(blurred(from, std.f64.max(x, 0.0) * ux, std.f64.max(y, 0.0) * uy), ink, alpha)]
+                last.append_copy(from)
+            }
+            "feFlood" => { let (ink, alpha) = a.flood(k, look); last = [Copy { ink: .Some(ink), alpha: alpha * ink.a.to_f64() / 255.0, flat: true }] }
+            "feMerge" => {
+                let all: Vec<Copy> = []
+                for m in n.kids { if a.nodes[m.to_u64()].name == "feMergeNode" { let s = attr_of(a.nodes[m.to_u64()], "in"); if s == "" { all.append_copy(last) } else { all.append_copy(kept.get_cloned(s) ?? []) } } }
+                last = all
+            }
+            "feBlend" => { last = under.clone(); last.append_copy(from) }
+            "feComposite" => match attr_of(n, "operator") {
+                "" | "over" => { last = under.clone(); last.append_copy(from) }
+                "in" => {
+                    // A colour cut to a shape is the shape in that colour.
+                    if from.len() == 1 && from[0].flat { last = inked(under, from[0].ink ?? svg.rgba_black(), from[0].alpha) }
+                    else if under.len() == 1 && under[0].flat { last = from.clone() }
+                    else { return .None }
+                }
+                // What's cut away is behind the element, which goes on top.
+                "out" => last = from.clone()
+                "atop" => last = from.clone()
+                _ => return .None
+            }
+            "feColorMatrix" => {
+                let kind = attr_of(n, "type")
+                let v = [number(x) ?? 0.0 for x in numbers(attr_of(n, "values"))]
+                last = from.clone()
+                if (kind == "" || kind == "matrix") && v.len() == 20 {
+                    let one = v[18]
+                    let only = true
+                    for r in 0..3 { for c in 0..4 { if v[r * 5 + c] != 0.0 { only = false } } }
+                    let part = std.f64.clamp(one, 0.0, 1.0)
+                    last = if only { inked(from, svg.rgba(tint(v[4], light), tint(v[9], light), tint(v[14], light), 255), part) } else { [Copy { alpha: c.alpha * part, ..c } for c in from] }
+                }
+            }
+            "feComponentTransfer" => {
+                let part = 1.0
+                for m in n.kids { let t: view Node = a.nodes[m.to_u64()]; if t.name == "feFuncA" && attr_of(t, "type") == "linear" { part = number(attr_of(t, "slope")) ?? 1.0 } }
+                last = [Copy { alpha: c.alpha * std.f64.clamp(part, 0.0, 1.0), ..c } for c in from]
+            }
+            _ => return .None
+        }
+        if last.len() > MAX_COPIES { return .None }
+        if attr_of(n, "result") != "" { kept.insert(attr_of(n, "result"), last.clone()) }
+    }
+    if steps == 0 { .None } else { .Some(last) }
+}
+
+/// The copies of a style's own `blur()` and `drop-shadow()`.
+fn short_copies(s: str, look: Look) -> Option<Vec<Copy>> {
+    let last: Vec<Copy> = [Copy {}]
+    let rest = s.trim().clone()
+    while rest != "" {
+        let .Some(open) = place(rest, "(") else { return .None }
+        let name = rest[0..open].trim().clone()
+        let (end, deep) = (open + 1, 1u64)
+        while end < rest.len() && deep > 0 { if rest.byte(end) == '(' { deep += 1 } else if rest.byte(end) == ')' { deep -= 1 }; end += 1 }
+        if deep > 0 { return .None }
+        let held = rest[open + 1..end - 1].trim().clone()
+        rest = rest[end..rest.len()].trim().clone()
+        if name == "blur" { let r = std.f64.max(length(held, 0.0, look.size) ?? 0.0, 0.0); last = blurred(last, r, r) }
+        else if name == "drop-shadow" {
+            let sizes: Vec<f64> = []
+            let ink = ""
+            for w in held.split(" ") {
+                let v = length(w, 0.0, look.size)
+                if ink == "" || !ink.contains("(") || ink.contains(")") { if v is .Some(x) { sizes.push(x); continue } }
+                ink = if ink == "" { w.clone() } else { "$ink $w" }
+            }
+            if sizes.len() < 2 { return .None }
+            let r = if sizes.len() > 2 { std.f64.max(sizes[2], 0.0) } else { 0.0 }
+            let all = [Copy { dx: c.dx + sizes[0], dy: c.dy + sizes[1], ..c } for c in inked(blurred(last, r, r), color_of(ink) ?? look.color, 1.0)]
+            all.append_copy(last)
+            last = all
+        } else { return .None }
+        if last.len() > MAX_COPIES { return .None }
+    }
+    .Some(last)
+}
+
+/// How much larger a unit is shown where the next thing is drawn.
+fn Art.zoom_here(a: Art) -> f64 {
+    let m = page.identity()
+    let held: Vec<page.Matrix> = []
+    for op in a.out.ops {
+        match op {
+            .Save => held.push(m)
+            .Restore => if held.try_pop() is .Some(b) { m = b }
+            .Concat { m: by } => m = page.concat(m, by)
+            _ => {}
+        }
+    }
+    (m.a * m.d - m.b * m.c).abs().sqrt()
+}
+
+/// Draws an element through its filter. False when it has to be drawn without.
+fn Art.filtered(mut a: Art, n: u32, name: str, filter: str, look: Look, mut book: layout.Book) -> bool needs { layout.FontFiles } {
+    let box = a.extent(n, look, page.identity(), 0)
+    let own = a.ids.get_cloned(id_in(filter))
+    let shorthand = !filter.trim().starts_with("url(")
+    let found: Option<Vec<Copy>> = if shorthand { short_copies(filter, look) } else if own is .Some(f) && a.nodes[f.to_u64()].name == "filter" { a.copies(f, look, box) } else { .None }
+    let pixels = !shorthand && match own { .Some(f) => a.nodes[f.to_u64()].name == "filter" && !a.as_copies(f), .None => false }
+    if found is .None && !pixels { return false }
+    let all = found ?? [Copy {}]
+    let any = pixels
+    for c in all { if !c.plain() { any = true } }
+    if !any || a.deep + 8 >= MAX_NESTED || a.doc.images.len() > 200 { return false }
+    // Nothing shows outside the filter's own frame.
+    let (x, y, w, h) = (-look.of_w, -look.of_h, look.of_w * 3.0, look.of_h * 3.0)
+    let even = false
+    if own is .Some(f) && !shorthand {
+        let node: view Node = a.nodes[f.to_u64()]
+        even = attr_of(node, "color-interpolation-filters") == "sRGB"
+        if attr_of(node, "filterUnits") == "userSpaceOnUse" {
+            x = len_of(node, "x", look.of_w, look, -0.1 * look.of_w)
+            y = len_of(node, "y", look.of_h, look, -0.1 * look.of_h)
+            w = len_of(node, "width", look.of_w, look, 1.2 * look.of_w)
+            h = len_of(node, "height", look.of_h, look, 1.2 * look.of_h)
+        } else if box.valid {
+            let (bw, bh) = (box.max_x - box.min_x, box.max_y - box.min_y)
+            x = box.min_x + len_of(node, "x", 1.0, look, -0.1) * bw
+            y = box.min_y + len_of(node, "y", 1.0, look, -0.1) * bh
+            w = len_of(node, "width", 1.0, look, 1.2) * bw
+            h = len_of(node, "height", 1.0, look, 1.2) * bh
+        }
+    } else if box.valid {
+        let far = look.width
+        even = true
+        for c in all { far = std.f64.max(far, std.f64.max(c.blur_x, c.blur_y) * 3.0 + c.dx.abs() + c.dy.abs() + look.width) }
+        x = box.min_x - far
+        y = box.min_y - far
+        w = box.max_x - box.min_x + far * 2.0
+        h = box.max_y - box.min_y + far * 2.0
+    }
+    if !(w > 0.0) || !(h > 0.0) || w > 1.0e6 || h > 1.0e6 { return true }
+    let zoom = a.zoom_here() * 2.0
+    a.out.ops.push(.Save)
+    a.out.ops.push(.Clip { cmds: box_path(x, y, w, h), rule: .NonZero })
+    let before = std.mem.replace(mut a.out, page.Page { w: 0.0, h: 0.0 })
+    a.deep += 8
+    a.body(n, name, look, mut book)
+    a.deep -= 8
+    let drawn = std.mem.replace(mut a.out, before)
+    if pixels { if own is .Some(f) { if a.put_worked(f, look, box, drawn, (x, y, w, h), zoom, !even, mut book) { a.out.ops.push(.Restore); return true } } }
+    for c in all {
+        if c.alpha <= 0.0 { continue }
+        if c.flat { let ink = c.ink ?? svg.rgba_black(); a.out.ops.push(.Fill { cmds: box_path(x, y, w, h), rule: .NonZero, paint: .Solid { color: faded(svg.Rgba8 { a: 255, ..ink }, c.alpha) } }); continue }
+        if c.plain() {
+            if a.out.ops.len() + drawn.ops.len() > MAX_STEPS { continue }
+            a.out.ops.push(.Save)
+            a.out.ops.push(.Concat { m: page.translate(c.dx, c.dy) })
+            for op in drawn.ops { a.out.ops.push(op.clone()) }
+            a.out.ops.push(.Restore)
+            continue
+        }
+        // What's blurred needs few pixels.
+        let least = std.f64.min(c.blur_x, c.blur_y)
+        let z = std.f64.min(if least > 0.0 { std.f64.min(zoom, 5.0 / least) } else { zoom }, (MAX_BLUR / (w * h)).sqrt())
+        z = std.f64.min(z, 8000.0 / std.f64.max(w, h))
+        if !(z > 0.0) || a.blurs + w * h * z * z > MAX_BLURS { continue }
+        a.blurs += w * h * z * z
+        let sheet = page.Page { w: w, h: h, ops: [.Concat { m: page.translate(c.dx - x, c.dy - y) }] }
+        for op in drawn.ops { sheet.ops.push(op.clone()) }
+        let bits: Option<paint.Bitmap> = try paint.render_clear(sheet, a.doc, mut book.painter, z)
+        let .Some(b) = move bits else { continue }
+        soften(mut b, c, z, !even)
+        // Its last pixels can reach past the frame.
+        let (bw, bh) = (b.w.to_f64() / z, b.h.to_f64() / z)
+        a.doc.images.push(page.Picture { w: b.w, h: b.h, rgba: std.mem.take(mut b.rgba) })
+        a.out.ops.push(.Image { image: (a.doc.images.len() - 1).to_u32(), m: page.concat(page.translate(x, y), page.scale(bw, bh)), alpha: c.alpha })
+    }
+    a.out.ops.push(.Restore)
+    true
+}
+
+priv fn to_light(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+
+priv fn to_shade(v: f64) -> f64 { if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.pow(1.0 / 2.4) - 0.055 } }
+
+/// Blurs a picture, in its one colour or its own. `light` mixes the colours as light does.
+priv fn soften(mut b: paint.Bitmap, c: Copy, zoom: f64, light: bool) {
+    let (w, h) = (b.w.to_u64(), b.h.to_u64())
+    let n = w * h
+    let table: Vec<f32> = [(if light { to_light(i.to_f64() / 255.0) } else { i.to_f64() / 255.0 }).to_f32() for i in 0..256u64]
+    let part: Vec<f32> = [b.rgba[i * 4 + 3].to_f32() for i in 0..n]
+    let blurs = c.blur_x > 0.0 || c.blur_y > 0.0
+    if c.ink is .None && blurs {
+        // Colours count for as much as they cover.
+        for k in 0..3 {
+            let one: Vec<f32> = [table[b.rgba[i * 4 + k].to_u64()] * part[i] for i in 0..n]
+            smooth(mut one, w, h, c.blur_x * zoom, c.blur_y * zoom)
+            for i in 0..n { b.rgba[i * 4 + k] = 0 }
+            let whole = part.clone()
+            smooth(mut whole, w, h, c.blur_x * zoom, c.blur_y * zoom)
+            for i in 0..n { if whole[i] > 0.0 { let v = std.f32.min(one[i] / whole[i], 1.0).to_f64(); b.rgba[i * 4 + k] = ((if light { to_shade(v) } else { v }) * 255.0).round().to_u8() } }
+        }
+    }
+    if blurs { smooth(mut part, w, h, c.blur_x * zoom, c.blur_y * zoom) }
+    for i in 0..n {
+        if c.ink is .Some(ink) { b.rgba[i * 4] = ink.r; b.rgba[i * 4 + 1] = ink.g; b.rgba[i * 4 + 2] = ink.b }
+        b.rgba[i * 4 + 3] = std.f32.min(part[i].round(), 255.0).to_u8()
+    }
+}
+
+/// Three averages in a row are as good as a Gaussian blur.
+priv fn smooth(mut v: Vec<f32>, w: u64, h: u64, across: f64, down: f64) {
+    for (reach, lines, count, step, next) in [(across, h, w, 1u64, w), (down, w, h, w, 1)] {
+        let size = std.num.min((reach * 1.8799712 + 0.5).to_u64(), count * 2)
+        if size < 2 { continue }
+        let line = Vec.filled(count, 0.0f32)
+        for l in 0..lines {
+            let any = false
+            for i in 0..count { line[i] = v[l * next + i * step]; if line[i] > 0.0 { any = true } }
+            if !any { continue }
+            for turn in 0..3 {
+                // An even one leans to one side, then to the other.
+                let left = if size % 2 == 1 { size / 2 } else if turn == 0 { size / 2 } else if turn == 1 { size / 2 - 1 } else { size / 2 }
+                let wide = if size % 2 == 0 && turn == 2 { size + 1 } else { size }
+                average(mut line, left, wide)
+            }
+            for i in 0..count { v[l * next + i * step] = line[i] }
+        }
+    }
+}
+
+/// Each number becomes the average of `wide` of them, from `left` before it.
+priv fn average(mut line: Vec<f32>, left: u64, wide: u64) {
+    let was = line.clone()
+    let n = was.len()
+    let sum: f64 = 0.0
+    for i in 0..std.num.min(wide - left - 1, n) { sum += was[i].to_f64() }
+    for i in 0..n {
+        if i + wide - left - 1 < n { sum += was[i + wide - left - 1].to_f64() }
+        line[i] = std.f64.max(sum / wide.to_f64(), 0.0).to_f32()
+        if i >= left { sum -= was[i - left].to_f64() }
+    }
+}

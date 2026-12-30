@@ -1,0 +1,287 @@
+/// ZenUML, which says a sequence as calls in a program: it's written over as an ordinary sequence
+/// diagram, and drawn as one.
+namespace textpage
+
+priv struct Zen { text: str, at: u64 = 0, out: Vec<str> = [], names: Vec<str> = [], title: str = "", dot: bool = false, count: u64 = 0, bad: bool = false }
+
+/// Whoever starts it all, when nobody is named.
+priv const NOBODY: str = "*"
+
+priv fn zen_skip(mut z: Zen) {
+    while z.at < z.text.len() {
+        if has_at(z.text, z.at, "//") { z.at = std.bytes.find_byte(z.text, z.at, z.text.len(), '\n'); continue }
+        if !holds(" \t\r\n;", z.text.byte(z.at)) { return }
+        z.at += 1
+    }
+}
+
+priv fn zen_blank(mut z: Zen) { z.at = blank(z.text, z.at, z.text.len()) }
+
+/// A name at the reader: a word, or anything in quotes.
+priv fn zen_name(mut z: Zen) -> str {
+    let n = z.text.len()
+    let from = z.at
+    if has_at(z.text, from, "\"") {
+        let end = std.bytes.find_byte(z.text, from + 1, n, '"')
+        if end >= n { return "" }
+        z.at = end + 1
+        return plain_name(z.text[from + 1..end].clone())
+    }
+    while z.at < n && (is_id(z.text.byte(z.at)) || z.text.byte(z.at) == '_') { z.at += 1 }
+    z.text[from..z.at].clone()
+}
+
+/// Without the signs a sequence would read as arrows or the start of words.
+priv fn plain_name(s: str) -> str { s.replace("-", "‑").replace(":", " ").replace(",", " ").replace("\n", " ").trim().clone() }
+
+/// What's in the brackets at the reader, with quotes and brackets of its own.
+priv fn zen_brackets(mut z: Zen) -> str {
+    let n = z.text.len()
+    let from = z.at + 1
+    let deep: u64 = 0
+    while z.at < n {
+        let c = z.text.byte(z.at)
+        if c == '"' { let end = std.bytes.find_byte(z.text, z.at + 1, n, '"'); if end < n { z.at = end } }
+        else if c == '(' { deep += 1 }
+        else if c == ')' { deep -= 1; if deep == 0 { z.at += 1; return one_line(z.text[from..z.at - 1].clone()) } }
+        z.at += 1
+    }
+    z.bad = true
+    ""
+}
+
+priv fn one_line(s: str) -> str { std.text.join(words_of(s.replace("\n", " ").replace("\t", " ")), " ") }
+
+priv fn zen_rest(mut z: Zen) -> str {
+    let from = z.at
+    z.at = std.bytes.find_byte(z.text, z.at, std.bytes.find_byte(z.text, z.at, z.text.len(), '\n'), '}')
+    z.text[from..z.at].trim().clone()
+}
+
+priv fn zen_know(mut z: Zen, name: str) { if name == NOBODY { z.dot = true } else if !z.names.contains(name) { z.names.push(name.clone()) } }
+
+/// `@Actor "Long name" as x #fff`, from the word after `@` on.
+priv fn zen_person(mut z: Zen, kind: str) {
+    zen_blank(mut z)
+    if has_at(z.text, z.at, "<<") { z.at = std.num.min((seek(z.text, z.at, z.text.len(), ">>") ?? z.text.len()) + 2, z.text.len()); zen_blank(mut z) }
+    let name = zen_name(mut z)
+    if name == "" { z.bad = true; return }
+    zen_blank(mut z)
+    let shown = ""
+    if has_at(z.text, z.at, "as ") { z.at += 3; zen_blank(mut z); shown = zen_name(mut z) }
+    zen_blank(mut z)
+    if has_at(z.text, z.at, "#") { z.at = word_end(z.text, z.at + 1, z.text.len(), "") }
+    zen_know(mut z, name)
+    let low = kind.lower()
+    let about = if low == "database" || low == "rds" || low == "dynamodb" { "@{ \"type\": \"database\" }" } else if low == "queue" || low == "sqs" { "@{ \"type\": \"queue\" }" } else if low == "boundary" || low == "control" || low == "entity" { "@{ \"type\": \"$low\" }" } else { "" }
+    z.out.push("${if low == "actor" { "actor" } else { "participant" }} $name$about${if shown == "" { "" } else { " as $shown" }}")
+}
+
+/// What's in the braces after a call. Its steps count on from `count`, and the last one is returned.
+priv fn zen_block(mut z: Zen, who: str, back: str, number: str, deep: u64, count: u64) -> u64 {
+    zen_skip(mut z)
+    if !has_at(z.text, z.at, "{") { return count }
+    z.at += 1
+    let was = std.mem.replace(mut z.count, count)
+    zen_lines(mut z, who, back, number, deep + 1)
+    if has_at(z.text, z.at, "}") { z.at += 1 } else { z.bad = true }
+    std.mem.replace(mut z.count, was)
+}
+
+/// The word after the reader, if it's one of `words` and stands alone. It's then read.
+priv fn zen_word(mut z: Zen, words: str) -> str {
+    let end = word_end(z.text, z.at, z.text.len(), "")
+    if end == z.at || !words.contains(" ${z.text[z.at..end]} ") || has_at(z.text, end, ".") { return "" }
+    let next = blank(z.text, end, z.text.len())
+    if has_at(z.text, next, "->") || has_at(z.text, next, "=") && !has_at(z.text, next, "==") { return "" }
+    let word = z.text[z.at..end].clone()
+    z.at = end
+    word
+}
+
+/// Reads statements up to the `}` that ends them, said by `who`, who was called by `back`.
+priv fn zen_lines(mut z: Zen, who: str, back: str, number: str, deep: u64) {
+    if deep > 40 { z.bad = true; return }
+    let who = who.clone()
+    loop {
+        zen_skip(mut z)
+        if z.bad || z.at >= z.text.len() || has_at(z.text, z.at, "}") { return }
+        if z.out.len() > 2000 { z.bad = true; return }
+        if has_at(z.text, z.at, "==") { z.out.push("note over @: ${zen_rest(mut z).replace("=", "").trim()}"); continue }
+        if zen_word(mut z, " title ") != "" { z.title = zen_rest(mut z); continue }
+        if has_at(z.text, z.at, "@") {
+            z.at += 1
+            let kind = zen_name(mut z)
+            let low = kind.lower()
+            if low == "starter" { if !has_at(z.text, z.at, "(") { z.bad = true; return }; who = plain_name(zen_brackets(mut z).replace("\"", "")); zen_know(mut z, who); continue }
+            if low != "return" && low != "reply" { zen_person(mut z, kind); continue }
+            // `@return A->B: words`
+            zen_blank(mut z)
+            let from = zen_name(mut z)
+            zen_blank(mut z)
+            if !has_at(z.text, z.at, "->") { z.out.push("$who-->>$back: $from ${zen_rest(mut z)}"); zen_know(mut z, back); continue }
+            z.at += 2
+            zen_blank(mut z)
+            let to = zen_name(mut z)
+            if from == "" || to == "" { z.bad = true; return }
+            zen_know(mut z, from)
+            zen_know(mut z, to)
+            z.out.push("$from-->>$to: ${after_colon(zen_rest(mut z))}")
+            continue
+        }
+        if zen_word(mut z, " group ") != "" {
+            zen_blank(mut z)
+            let name = zen_name(mut z)
+            zen_skip(mut z)
+            if !has_at(z.text, z.at, "{") { z.bad = true; return }
+            z.at += 1
+            z.out.push("box $name")
+            loop {
+                zen_skip(mut z)
+                if z.at >= z.text.len() || z.bad { z.bad = true; return }
+                if has_at(z.text, z.at, "}") { z.at += 1; break }
+                let kind = ""
+                if has_at(z.text, z.at, "@") { z.at += 1; kind = zen_name(mut z) }
+                zen_person(mut z, kind)
+            }
+            z.out.push("end")
+            continue
+        }
+        let word = zen_word(mut z, " if while for forEach foreach loop opt par critical section frame try ref return new ")
+        if word == "return" {
+            zen_blank(mut z)
+            let from = z.at
+            while z.at < z.text.len() && !holds("\n;}", z.text.byte(z.at)) { z.at += 1 }
+            zen_know(mut z, back)
+            z.out.push("$who-->>$back: ${z.text[from..z.at].trim()}")
+            continue
+        }
+        z.count += 1
+        let own = if number == "" { "${z.count}" } else { "$number.${z.count}" }
+        if word == "ref" {
+            zen_blank(mut z)
+            if !has_at(z.text, z.at, "(") { z.bad = true; return }
+            let parts = [plain_name(x.replace("\"", "")) for x in zen_brackets(mut z).split(",")]
+            for k in 1..parts.len() { zen_know(mut z, parts[k]) }
+            z.out.push("note over ${if parts.len() > 1 { std.text.join([p.clone() for p in parts.slice(1, parts.len())], ",") } else { "@" }}: ref ${parts[0]}")
+            continue
+        }
+        if word == "new" { zen_blank(mut z); zen_call(mut z, who, "", own, true, deep); continue }
+        if word != "" {
+            zen_blank(mut z)
+            let about = if has_at(z.text, z.at, "(") { zen_brackets(mut z).replace("\"", "") } else { "" }
+            let open: str = match word { "if" => "alt", "opt" => "opt", "par" => "par", "critical" => "critical", "try" => "~try", "section" | "frame" => "~section", _ => "loop" }
+            z.out.push("$open $about")
+            let steps = zen_block(mut z, who, back, own, deep, 0)
+            loop {
+                let was = z.at
+                zen_skip(mut z)
+                let next = if word == "if" { zen_word(mut z, " else ") } else if word == "try" { zen_word(mut z, " catch finally ") } else { "" }
+                if next == "" || z.bad { z.at = was; break }
+                zen_blank(mut z)
+                if next == "else" { next = ""; let _ = zen_word(mut z, " if "); zen_blank(mut z) }
+                let about = if has_at(z.text, z.at, "(") { zen_brackets(mut z).replace("\"", "") } else { "" }
+                z.out.push("else ${if next == "" && about == "" { "else" } else { "$next $about".trim().clone() }}")
+                steps = zen_block(mut z, who, back, own, deep, steps)
+            }
+            z.out.push("end")
+            continue
+        }
+        // A name first: of someone, or of what a call gives back.
+        let start = z.at
+        let name = zen_name(mut z)
+        if name == "" { z.bad = true; return }
+        zen_blank(mut z)
+        let given = ""
+        // `Type x = A.b()`
+        let between = z.at
+        let second = zen_name(mut z)
+        zen_blank(mut z)
+        if second != "" && second != "as" && has_at(z.text, z.at, "=") && !has_at(z.text, z.at, "==") { given = "$name $second" } else { z.at = between }
+        if given == "" && has_at(z.text, z.at, "=") && !has_at(z.text, z.at, "==") { given = name }
+        if given != "" {
+            z.at += 1
+            zen_blank(mut z)
+            let made = zen_word(mut z, " new ") != ""
+            if made { zen_blank(mut z) }
+            zen_call(mut z, who, given, own, made, deep)
+            continue
+        }
+        if has_at(z.text, z.at, "->") || has_at(z.text, z.at, "(") || has_at(z.text, z.at, ".") { z.at = start; zen_call(mut z, who, "", own, false, deep); continue }
+        // Only a name: someone who takes part.
+        z.count -= 1
+        z.at = start
+        zen_person(mut z, "")
+    }
+}
+
+priv fn after_colon(s: str) -> str { if s.starts_with(":") { s[1..].trim().clone() } else { s.clone() } }
+
+/// `A->B.method(x) { ... }`, `B.method(x)`, `method(x)`, `new B(x)` or `A->B: words`.
+priv fn zen_call(mut z: Zen, who: str, given: str, number: str, made: bool, deep: u64) {
+    let from = who.clone()
+    let to = who.clone()
+    let start = z.at
+    let name = zen_name(mut z)
+    zen_blank(mut z)
+    if has_at(z.text, z.at, "->") {
+        z.at += 2
+        zen_blank(mut z)
+        from = name
+        zen_know(mut z, from)
+        name = zen_name(mut z)
+        if name == "" { z.bad = true; return }
+        zen_blank(mut z)
+        if !has_at(z.text, z.at, ".") {
+            zen_know(mut z, name)
+            z.out.push("$from-)$name: $number ${after_colon(zen_rest(mut z))}")
+            return
+        }
+    }
+    zen_know(mut z, from)
+    if made {
+        let about = if has_at(z.text, z.at, "(") { zen_brackets(mut z) } else { "" }
+        if name == "" { z.bad = true; return }
+        let own = if given == "" { name.clone() } else { "${given.replace(" ", "")}:$name".replace(":", "꞉") }
+        if !z.names.contains(own) { z.out.push("create participant $own") }
+        zen_know(mut z, own)
+        z.out.push("$from->>$own: $number «${if about == "" { "create" } else { about }}»")
+        let _ = zen_block(mut z, own, from, number, deep, 0)
+        return
+    }
+    if has_at(z.text, z.at, ".") { to = name; z.at += 1; start = z.at } else if from != who { to = name; z.bad = true; return }
+    zen_know(mut z, to)
+    // The call itself, with any others that hang on to it.
+    z.at = start
+    let words = ""
+    loop {
+        let part = zen_name(mut z)
+        if part == "" { z.bad = true; return }
+        words.push(part)
+        zen_blank(mut z)
+        if has_at(z.text, z.at, "(") { words.push("(${zen_brackets(mut z)})") }
+        if z.bad || !has_at(z.text, z.at, ".") { break }
+        words.push(".")
+        z.at += 1
+    }
+    z.out.push("$from->>$to: $number $words")
+    let _ = zen_block(mut z, to, from, number, deep, 0)
+    if given != "" { z.out.push("$to-->>$from: $given") }
+}
+
+priv fn zenuml(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let z = Zen { text: std.text.join([source.lines[k].clone() for k in 1..source.lines.len()], "\n") }
+    zen_lines(mut z, NOBODY, NOBODY, "", 0)
+    if z.bad || z.at < z.text.len() {
+        source.at = 1
+        for i in 0..std.num.min(z.at, z.text.len()) { if z.text.byte(i) == '\n' { source.at += 1 } }
+        source.at = std.num.min(source.at, source.lines.len() - 1)
+        return .None
+    }
+    source.at = source.lines.len()
+    let ends = if z.names.is_empty() { NOBODY.clone() } else if z.names.len() == 1 { z.names[0].clone() } else { "${z.names[0]},${z.names[z.names.len() - 1]}" }
+    let made = Source { title: if z.title == "" { source.title.clone() } else { clean_label(z.title) }, lines: ["sequenceDiagram"] }
+    if z.dot { made.lines.push("participant $NOBODY as ●") } else if z.names.is_empty() { return .None }
+    for l in z.out { made.lines.push(if l.starts_with("note over @:") { "note over $ends:${l[12..]}" } else { l.clone() }) }
+    sequence(mut made, look, mut book)
+}

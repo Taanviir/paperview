@@ -1,0 +1,374 @@
+/// One HEVC intra picture from its NAL units.
+namespace heic
+
+const KEEP: u8 = 4
+
+/// How samples are offset after deblocking, for each of the three planes.
+@derive(Copy)
+struct Sao { kind: [u8; 3] = [0; 3], class: [u8; 3] = [0; 3], offsets: [i16; 12] = [0; 12] }
+
+/// A picture being decoded. Units are four by four luma samples.
+struct Pic {
+    sps: Sps
+    pps: Pps
+    planes: Vec<Vec<i16>>
+    strides: [u64; 3]
+    heights: [u64; 3]
+    shift_x: u64
+    shift_y: u64
+    /// Coding tree blocks each way.
+    across: u64
+    down: u64
+    units_w: u64
+    units_h: u64
+
+    /// Which slice and tile decoded a unit. 0 when none did.
+    done: Vec<u32>
+    qps: Vec<i8>
+    /// 1 to filter the left edge of a unit, 2 for the top one, `KEEP` to leave its samples alone.
+    edges: Vec<u8>
+    keeps: bool = false
+    /// By coding tree block.
+    marks: Vec<u32>
+    sao: Vec<Sao>
+    slice_of: Vec<u32>
+    slices: Vec<Slice> = []
+    tile_of: Vec<u32>
+    /// Block numbers in the order they are sent, and the first column of the tile each is in.
+    order: Vec<u32>
+    /// Where a block is in `order`.
+    places: Vec<u32>
+    tile_left: Vec<u32>
+
+    depth_left: Vec<u8>
+    depth_above: Vec<u8>
+    modes_left: Vec<u8>
+    modes_above: Vec<u8>
+
+    waves: Vec<i16>
+    orders: Vec<u8>
+    scaled: bool = false
+    factors: Vec<u8> = []
+
+    coef: Vec<i16>
+    mid: Vec<i32>
+    res: Vec<i16>
+    res_y: Vec<i16>
+    had_luma: bool = false
+    line: Vec<i16>
+    spare: Vec<i16>
+
+    cabac: Cabac = Cabac {}
+    cx: Vec<u8>
+    row_cx: Vec<u8>
+    segment_cx: Vec<u8>
+    slice: Slice = Slice {}
+    mark: u32 = 0
+    /// No block has been decoded since the slice, tile or row began.
+    fresh: bool = true
+    told: bool = false
+    chroma_told: bool = false
+    qp: i32 = 0
+    last_qp: i32 = 0
+    qp_guess: i32 = 0
+    more_cb: i32 = 0
+    more_cr: i32 = 0
+}
+
+fn Pic.new(move sps: Sps, move pps: Pps) -> Pic fails { Error } {
+    let round = (1u64 << sps.ctb) - 1
+    let across = (sps.w + round) >> sps.ctb
+    let down = (sps.h + round) >> sps.ctb
+    let shift_x: u64 = if sps.chroma == 1 || sps.chroma == 2 { 1 } else { 0 }
+    let shift_y: u64 = if sps.chroma == 1 { 1 } else { 0 }
+    let cw = if sps.chroma == 0 { 0 } else { sps.w >> shift_x }
+    let ch = if sps.chroma == 0 { 0 } else { sps.h >> shift_y }
+    let grey = (1i32 << (sps.depth_c - 1).to_i32()).to_i16()
+    let planes: Vec<Vec<i16>> = []
+    planes.push(Vec.filled<i16>(sps.w * sps.h, 0))
+    planes.push(Vec.filled<i16>(cw * ch, grey))
+    planes.push(Vec.filled<i16>(cw * ch, grey))
+    let units_w = across << (sps.ctb - 2)
+    let units_h = down << (sps.ctb - 2)
+    let p = Pic {
+        planes
+        strides: [sps.w, cw, cw]
+        heights: [sps.h, ch, ch]
+        shift_x
+        shift_y
+        across
+        down
+        units_w
+        units_h
+        done: Vec.filled<u32>(units_w * units_h, 0)
+        qps: Vec.filled<i8>(units_w * units_h, 0)
+        edges: Vec.zeroed_u8(units_w * units_h)
+        marks: Vec.filled<u32>(across * down, 0)
+        sao: Vec.filled(across * down, Sao {})
+        slice_of: Vec.filled<u32>(across * down, 0)
+        tile_of: Vec.filled<u32>(across * down, 0)
+        order: Vec.with_capacity<u32>(across * down)
+        places: Vec.filled<u32>(across * down, 0)
+        tile_left: Vec.filled<u32>(across * down, 0)
+        depth_left: Vec.zeroed_u8(8)
+        depth_above: Vec.zeroed_u8(units_w)
+        modes_left: Vec.zeroed_u8(16)
+        modes_above: Vec.zeroed_u8(units_w)
+        waves: waves()
+        orders: group_orders()
+        coef: Vec.filled<i16>(1024, 0)
+        mid: Vec.filled<i32>(1024, 0)
+        res: Vec.filled<i16>(1024, 0)
+        res_y: Vec.filled<i16>(1024, 0)
+        line: Vec.filled<i16>(129, 0)
+        spare: Vec.filled<i16>(129, 0)
+        cx: Vec.zeroed_u8(STATISTICS)
+        row_cx: Vec.zeroed_u8(STATISTICS)
+        segment_cx: Vec.zeroed_u8(STATISTICS)
+        sps
+        pps
+    }
+    p.lay_tiles()?
+    p.scale_factors()
+    p
+}
+
+@inline
+fn Pic.depth(p: Pic, c: u64) -> i32 { if c == 0 { p.sps.depth_y } else { p.sps.depth_c }.to_i32() }
+
+/// The largest sample of a plane.
+@inline
+fn Pic.top(p: Pic, c: u64) -> i16 { ((1i32 << p.depth(c)) - 1).to_i16() }
+
+/// Whether this slice has decoded a unit in this tile.
+@inline
+fn Pic.is_done(p: Pic, ux: u64, uy: u64) -> bool { ux < p.units_w && uy < p.units_h && p.done[uy * p.units_w + ux] == p.mark }
+
+fn Pic.finish_block(mut p: Pic, x: u64, y: u64, n4: u64) {
+    let mark = p.mark
+    for v in y / 4..y / 4 + n4 {
+        let row = p.done.slice_mut(v * p.units_w + x / 4, v * p.units_w + x / 4 + n4)
+        for m in mut row { m = mark }
+    }
+}
+
+/// Notes the left and top edge of a block for deblocking.
+fn Pic.edges_of(mut p: Pic, x: u64, y: u64, log2: u64) {
+    if p.slice.unfiltered { return }
+    let n4 = 1u64 << (log2 - 2)
+    let at = y / 4 * p.units_w + x / 4
+    if x % 8 == 0 && x > 0 && p.crosses(at, at - 1) {
+        for i in 0..n4 { p.edges[at + i * p.units_w] |= 1 }
+    }
+    if y % 8 == 0 && y > 0 && p.crosses(at, at - p.units_w) {
+        for i in 0..n4 { p.edges[at + i] |= 2 }
+    }
+}
+
+/// Whether filters may reach from the current unit to the one at `other`.
+priv fn Pic.crosses(p: Pic, own: u64, other: u64) -> bool {
+    if p.done[other] == p.mark { return true }
+    let a = p.block_of(own)
+    let b = p.block_of(other)
+    if !p.pps.across_tiles && p.tile_of[a] != p.tile_of[b] { return false }
+    p.slice.across || p.marks[b] == 0 || p.slices[p.slice_of[b].to_u64()].first == p.slice.first
+}
+
+priv fn Pic.block_of(p: Pic, unit: u64) -> u64 {
+    let up = p.sps.ctb - 2
+    (unit / p.units_w >> up) * p.across + (unit % p.units_w >> up)
+}
+
+priv fn Pic.lay_tiles(mut p: Pic) fails { Error } {
+    let columns: Vec<u64> = [0]
+    let rows: Vec<u64> = [0]
+    if p.pps.tiles is .Some(t) {
+        if t.columns > p.across || t.rows > p.down { fail .Malformed }
+        for i in 1..t.columns { columns.push(if t.widths.len() == 0 { p.across * i / t.columns } else { columns[i - 1] + t.widths[i - 1] }) }
+        for i in 1..t.rows { rows.push(if t.heights.len() == 0 { p.down * i / t.rows } else { rows[i - 1] + t.heights[i - 1] }) }
+        if columns[t.columns - 1] >= p.across || rows[t.rows - 1] >= p.down { fail .Malformed }
+    }
+    columns.push(p.across)
+    rows.push(p.down)
+    let tile: u32 = 0
+    for r in 1..rows.len() {
+        for c in 1..columns.len() {
+            for y in rows[r - 1]..rows[r] {
+                for x in columns[c - 1]..columns[c] {
+                    p.places[y * p.across + x] = p.order.len().to_u32()
+                    p.order.push((y * p.across + x).to_u32())
+                    p.tile_of[y * p.across + x] = tile
+                    p.tile_left[y * p.across + x] = columns[c - 1].to_u32()
+                }
+            }
+            tile += 1
+        }
+    }
+}
+
+/// Where the factors of a block start: three planes of each size, small sizes first.
+fn factors_at(log2: u64, c: u64) -> u64 { ((1u64 << (2 * log2)) - 16) + (c << (2 * log2)) }
+
+priv fn Pic.scale_factors(mut p: Pic) {
+    let .Some(own) = p.sps.lists else { return }
+    p.scaled = true
+    let lists: view Lists = if p.pps.lists is .Some(l) { l } else { own }
+    let to = Vec.filled<u8>(3 * (16 + 64 + 256 + 1024), 16)
+    for size in 0..4u64 {
+        let log2 = size + 2
+        let n = 1u64 << log2
+        let small = std.num.min(log2, 3)
+        for c in 0..3u64 {
+            let at = factors_at(log2, c)
+            let list = lists.v[(size * 6 + c) * 64..(size * 6 + c + 1) * 64]
+            let k: u64 = 0
+            let places: [u8; 64] = [0; 64]
+            for sum in 0..(2u64 << small) - 1 {
+                for x in 0..=sum {
+                    let y = sum - x
+                    if x < 1u64 << small && y < 1u64 << small {
+                        places[x + (y << small)] = list[k]
+                        k += 1
+                    }
+                }
+            }
+            for y in 0..n {
+                for x in 0..n { to[at + y * n + x] = places[(x >> (log2 - small)) + ((y >> (log2 - small)) << small)] }
+            }
+            if size > 1 { to[at] = lists.dc[size * 6 + c] }
+        }
+    }
+    p.factors = to
+}
+
+/// Decodes the blocks of one slice segment, whose data starts at byte `at`. Damage ends it early.
+fn Pic.segment(mut p: Pic, d: [u8], s: Slice, at: u64) {
+    let i = p.places[s.segment].to_u64()
+    p.slice = s
+    p.slices.push(s)
+    let number = (p.slices.len() - 1).to_u32()
+    if !s.dependent {
+        p.mark += 1
+        p.fresh = true
+        p.qp = s.qp
+        p.more_cb = 0
+        p.more_cr = 0
+    }
+    p.cabac = Cabac.new(d, at)
+    let begun = true
+    while i < p.order.len() {
+        let block = p.order[i].to_u64()
+        let row_starts = p.pps.wavefront && block % p.across == p.tile_left[block].to_u64()
+        let new_tile = i > 0 && p.tile_of[block] != p.tile_of[p.order[i - 1].to_u64()]
+        if new_tile && (!begun || s.dependent) { p.mark += 1 }
+        if new_tile || row_starts { p.fresh = true }
+        if new_tile || i == 0 {
+            first_statistics(mut p.cx, s.qp)
+        } else if row_starts {
+            let right = block + 1
+            if block >= p.across && right % p.across != 0 && p.marks[right - p.across] == p.mark {
+                let _ = std.slice.copy_from(mut p.cx, p.row_cx)
+            } else {
+                first_statistics(mut p.cx, s.qp)
+            }
+        } else if begun && s.dependent {
+            let _ = std.slice.copy_from(mut p.cx, p.segment_cx)
+        } else if begun {
+            first_statistics(mut p.cx, s.qp)
+        }
+        begun = false
+        if p.marks[block] != 0 { return }
+        p.marks[block] = p.mark
+        p.slice_of[block] = number
+        p.tree(d, block)
+        if p.cabac.next_byte() > d.len() + 2 { return }
+        if p.pps.wavefront && block % p.across == p.tile_left[block].to_u64() + 1 { let _ = std.slice.copy_from(mut p.row_cx, p.cx) }
+        i += 1
+        if p.cabac.ends(d) { break }
+        if i == p.order.len() { return }
+        let next = p.order[i].to_u64()
+        let turns = p.tile_of[next] != p.tile_of[block]
+        if turns || (p.pps.wavefront && next % p.across == p.tile_left[next].to_u64()) {
+            if !p.cabac.ends(d) { return }
+            p.cabac = Cabac.new(d, p.cabac.next_byte())
+        }
+    }
+    let _ = std.slice.copy_from(mut p.segment_cx, p.cx)
+}
+
+/// A finished picture. The planes are rows of `strides` samples.
+struct Frame {
+    sps: Sps
+    planes: Vec<Vec<i16>>
+    strides: [u64; 3]
+    shift_x: u64
+    shift_y: u64
+}
+
+/// Collects parameter sets and slices until the picture is whole. `most` bounds how many samples it has.
+struct Hevc { sets: Vec<Option<Sps>>, pictures: Vec<Option<Pps>>, pic: Option<Pic> = .None, last: Slice = Slice {}, over: bool = false, most: u64 = MAX_PIXELS, wrong: Error = .Malformed }
+
+fn Hevc.new() -> Hevc {
+    let h = Hevc { sets: [], pictures: [] }
+    for _ in 0..16 { h.sets.push(.None) }
+    for _ in 0..64 { h.pictures.push(.None) }
+    h
+}
+
+/// Takes one NAL unit. What it cannot use it skips, and remembers why.
+fn Hevc.take(mut h: Hevc, nal: [u8]) {
+    if h.over || nal.len() < 3 { return }
+    let kind = (nal[0] >> 1).to_u32() & 63
+    if nal[0] & 1 != 0 || nal[1] >> 3 != 0 { return }
+    if kind != 33 && kind != 34 && kind > 21 { return }
+    let d = unescape(nal)
+    try { h.use_nal(d, kind)? } catch { e => { if e != Error.Malformed { h.wrong = e } } }
+}
+
+priv fn Hevc.use_nal(mut h: Hevc, d: [u8], kind: u32) fails { Error } {
+    if kind == 33 {
+        let (id, s) = Sps.read(d)?
+        h.sets[id] = .Some(s)
+        return
+    }
+    if kind == 34 {
+        let (id, s) = Pps.read(d, h.sets)?
+        h.pictures[id] = .Some(s)
+        return
+    }
+    if kind < 16 { fail .Unsupported }
+    let (id, first) = slice_wants(d)?
+    if first {
+        if h.pic is .Some(_) {
+            h.over = true
+            return
+        }
+        let .Some(pps) = h.pictures[id] else { fail .Malformed }
+        let .Some(sps) = h.sets[pps.sps] else { fail .Malformed }
+        if sps.w * sps.h > h.most { fail .TooLarge }
+        h.pic = .Some(Pic.new(sps.clone(), pps.clone())?)
+    }
+    let found = std.mem.take(mut h.pic)
+    let .Some(p) = move found else { fail .Malformed }
+    let read = try Slice.read(d, kind, p.sps, p.pps, h.last)
+    if read is .Ok(r) {
+        h.last = r.0
+        p.segment(d, r.0, r.1)
+    }
+    h.pic = .Some(p)
+    let _ = read?
+}
+
+/// Filters the picture and hands it over.
+fn Hevc.finish(move h: Hevc) -> Frame fails { Error } {
+    let wrong = h.wrong
+    match move h.pic {
+        .Some(p) => {
+            if p.mark == 0 { fail wrong }
+            p.deblock()
+            if p.sps.sao { p.offset() }
+            Frame { strides: p.strides, shift_x: p.shift_x, shift_y: p.shift_y, planes: move p.planes, sps: move p.sps }
+        }
+        .None => fail wrong
+    }
+}

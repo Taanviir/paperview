@@ -1,0 +1,42 @@
+/// What's left behind when Paperview stops by a fault of its own: a line in the log, and a new start.
+namespace winshell
+
+pub shareable service Guard {
+    /// From here on, a crash is written to `log` under `name`, and starts Paperview again with
+    /// `--after`, this process, how many times in a row that makes, the file that was open and the one it
+    /// stopped on. `before` is how many times it already had. Once the window is hidden for closing, it
+    /// only writes.
+    fn begin(log: str, name: str, before: u64)
+    /// The file that's open, or "".
+    fn opened(path: str)
+    /// The file this thread is busy with, or "".
+    fn on(path: str)
+    /// Waits for another process to be gone, but not for long.
+    fn wait_end(pid: u32)
+    /// A box with a warning. Whether to try again.
+    fn ask_again(text: str) -> bool
+}
+
+pub shareable extern service GuardShell {
+    fn begin(log: [u16], name: [u16], before: u32) -> u32 = "pv_shell_guard"
+    fn opened(path: [u16]) = "pv_shell_guard_open"
+    fn on(path: [u16]) = "pv_shell_guard_on"
+    fn wait_end(pid: u32) = "pv_shell_wait_end"
+    fn ask_again(text: [u16]) -> u32 = "pv_shell_ask_again"
+}
+
+pub layer Guard.Live: Guard needs { GuardShell } {
+    fn begin(log: str, name: str, before: u64) { let _ = GuardShell.begin(wide(log), wide(name), before.to_u32()) }
+    fn opened(path: str) { GuardShell.opened(wide(path)) }
+    fn on(path: str) { GuardShell.on(wide(path)) }
+    fn wait_end(pid: u32) { GuardShell.wait_end(pid) }
+    fn ask_again(text: str) -> bool { GuardShell.ask_again(wide(text)) != 0 }
+}
+
+pub layer Guard.None: Guard {
+    fn begin(log: str, name: str, before: u64) {}
+    fn opened(path: str) {}
+    fn on(path: str) {}
+    fn wait_end(pid: u32) {}
+    fn ask_again(text: str) -> bool { false }
+}

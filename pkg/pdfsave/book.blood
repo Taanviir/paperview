@@ -1,0 +1,318 @@
+/// A PDF being written: numbers, strings, objects and the index at the end.
+namespace pdfsave
+
+@derive(Copy)
+priv struct Entry { num: u32, gen: u32, at: u64 }
+
+struct Book {
+    out: Vec<u8> = []
+    /// Bytes before the original's `%PDF`, which offsets do not count.
+    skip: u64 = 0
+    places: Vec<Entry> = []
+    next: u32 = 1
+    /// Numbers `take` must step over.
+    used: Vec<bool> = []
+    crypt: Option<pdfpage.Crypt> = .None
+    scratch: std.compress.deflate.CompressScratch
+}
+
+fn Book.new() -> Book { Book { scratch: std.compress.deflate.CompressScratch.new() } }
+
+fn Book.take(mut b: Book) -> u32 {
+    while b.next < b.used.len() && b.used[b.next.to_u64()] { b.next += 1 }
+    let n = b.next
+    b.next += 1
+    n
+}
+
+fn Book.start(mut b: Book, num: u32, gen: u32) {
+    b.places.push(Entry { num, gen, at: b.out.len() - b.skip })
+    b.out.push_str("$num $gen obj\n")
+}
+
+fn Book.end(mut b: Book) { b.out.push_str("\nendobj\n") }
+
+/// A whole object without strings in it.
+fn Book.plain(mut b: Book, num: u32, body: [u8]) {
+    b.start(num, 0)
+    b.out.push_bytes(body)
+    b.end()
+}
+
+/// Writes a string of object `num`, encrypted if the file is.
+fn Book.string(mut b: Book, num: u32, gen: u32, bytes: [u8]) {
+    let how: pdfpage.Cipher = match b.crypt { .Some(c) => c.strings, .None => .None }
+    if how is .None {
+        put_hex(mut b.out, bytes)
+        return
+    }
+    let sealed: Vec<u8> = match b.crypt { .Some(c) => seal(c, how, num, gen, bytes), .None => [] }
+    put_hex(mut b.out, sealed)
+}
+
+/// Writes a stream. `dict` is its entries without the brackets and without Length and Filter.
+fn Book.stream(mut b: Book, num: u32, dict: [u8], data: [u8]) {
+    let packed: Vec<u8> = []
+    std.compress.deflate.deflate_zlib_level_with_scratch_into(data, if data.len() > 4_000_000 { 3 } else { 6 }, mut b.scratch, mut packed)
+    let full: Vec<u8> = std.slice.to_vec(dict)
+    full.push_str("/Filter/FlateDecode")
+    b.stream_as_is(num, 0, full, packed, true)
+}
+
+/// Writes a stream whose filters have already run and are named in `dict`.
+fn Book.stream_as_is(mut b: Book, num: u32, gen: u32, dict: [u8], data: [u8], sealed: bool) {
+    let how: pdfpage.Cipher = if sealed { match b.crypt { .Some(c) => c.streams, .None => .None } } else { .None }
+    b.start(num, gen)
+    b.out.push_str("<<")
+    b.out.push_bytes(dict)
+    if how is .None {
+        b.out.push_str("/Length ${data.len()}>>\nstream\n")
+        b.out.push_bytes(data)
+    } else {
+        let body: Vec<u8> = match b.crypt { .Some(c) => seal(c, how, num, gen, data), .None => [] }
+        b.out.push_str("/Length ${body.len()}>>\nstream\n")
+        b.out.push_bytes(body)
+    }
+    b.out.push_str("\nendstream")
+    b.end()
+}
+
+/// The other direction of `pdfpage.Crypt.undo`.
+priv fn seal(c: pdfpage.Crypt, how: pdfpage.Cipher, num: u32, gen: u32, data: [u8]) -> Vec<u8> {
+    let plain: Vec<u8> = std.slice.to_vec(data)
+    if how is .None { return plain }
+    if how is .Rc4 { return c.undo(how, num, gen, move plain) }
+    let k: Vec<u8> = c.key.clone()
+    if !c.wide {
+        k.push_u24_le(num & 0xff_ffff)
+        k.push_u16_le(gen.to_u16())
+        k.push_bytes(b"sAlT")
+        k = std.slice.to_vec(std.crypto.md5(k))
+        k.truncate(std.num.min(c.key.len() + 5, 16))
+    }
+    if k.len() != 16 && k.len() != 32 { return plain }
+    // No source of chance here, so the vector comes from the key and the data: equal only for equal data.
+    let mix: Vec<u8> = k.clone()
+    mix.push_u32_le(num)
+    mix.push_bytes(std.crypto.sha256(data))
+    let iv: [u8; 16] = std.crypto.md5(mix)
+    let out: Vec<u8> = std.slice.to_vec(iv)
+    let pad = 16 - plain.len() % 16
+    for _ in 0..pad { plain.push(pad.to_u8()) }
+    let aes = pdfpage.Aes.new(k)
+    for block in 0..plain.len() / 16 {
+        for i in 0..16 { iv[i] = iv[i] ^ plain[block * 16 + i] }
+        aes.seal(mut iv)
+        out.push_bytes(iv)
+    }
+    out
+}
+
+/// The index and trailer. `trailer` holds every entry but Size, and `least` is the smallest that may be.
+fn Book.finish(mut b: Book, trailer: [u8], least: u32, as_stream: bool) {
+    let index_num: u32 = if as_stream { b.take() } else { 0 }
+    let size = std.num.max(least, index_num + 1)
+    for p in b.places { size = std.num.max(size, p.num + 1) }
+    b.places.sort_by { p, q => p.num.cmp(q.num) }
+    if as_stream {
+        let num = index_num
+        let at = b.out.len() - b.skip
+        b.places.push(Entry { num, gen: 0, at })
+        let rows: Vec<u8> = []
+        let index = ""
+        for i in 0..b.places.len() {
+            let p = b.places[i]
+            if i == 0 || b.places[i - 1].num + 1 != p.num {
+                let n = i + 1
+                while n < b.places.len() && b.places[n].num == b.places[n - 1].num + 1 { n += 1 }
+                index.push("${p.num} ${n - i} ")
+            }
+            rows.push(1)
+            rows.push_u32_be(p.at.to_u32())
+            rows.push_u16_be(p.gen.to_u16())
+        }
+        let dict: Vec<u8> = std.bytes.of_str("/Type/XRef/W[1 4 2]/Index[${index.trim()}]/Size $size")
+        dict.push_bytes(trailer)
+        // The index itself is never encrypted.
+        let crypt = std.mem.take(mut b.crypt)
+        b.stream(num, dict, rows)
+        b.crypt = move crypt
+        b.out.push_str("startxref\n$at\n%%EOF\n")
+        return
+    }
+    let at = b.out.len() - b.skip
+    b.out.push_str("xref\n")
+    let i: u64 = 0
+    while i < b.places.len() {
+        let n = i + 1
+        while n < b.places.len() && b.places[n].num == b.places[n - 1].num + 1 { n += 1 }
+        b.out.push_str("${b.places[i].num} ${n - i}\n")
+        for k in i..n {
+            put_padded(mut b.out, b.places[k].at, 10)
+            b.out.push(' ')
+            put_padded(mut b.out, b.places[k].gen.to_u64(), 5)
+            b.out.push_str(" n \n")
+        }
+        i = n
+    }
+    b.out.push_str("trailer\n<</Size $size")
+    b.out.push_bytes(trailer)
+    b.out.push_str(">>\nstartxref\n$at\n%%EOF\n")
+}
+
+priv fn put_padded(mut out: Vec<u8>, n: u64, width: u64) {
+    let unit: u64 = 1
+    for _ in 1..width { unit *= 10 }
+    while unit > 0 {
+        let digit: u8 = '0'
+        out.push(digit + (n / unit % 10).to_u8())
+        unit /= 10
+    }
+}
+
+/// `x` with at most `places` digits after the point.
+priv fn put_num(mut out: Vec<u8>, x: f64, places: u64) {
+    if !x.is_finite() {
+        out.push('0')
+        return
+    }
+    let unit: u64 = 1
+    for _ in 0..places { unit *= 10 }
+    let n = (std.f64.min(x.abs(), 1.0e8) * unit.to_f64() + 0.5).to_u64()
+    if n == 0 {
+        out.push('0')
+        return
+    }
+    if x < 0.0 { out.push('-') }
+    out.push_u64(n / unit)
+    let rest = n % unit
+    if rest == 0 { return }
+    out.push('.')
+    while rest > 0 {
+        unit /= 10
+        let digit: u8 = '0'
+        out.push(digit + (rest / unit).to_u8())
+        rest = rest % unit
+    }
+}
+
+/// A factor other numbers are multiplied by, so it keeps its leading digits however small it is.
+priv fn put_factor(mut out: Vec<u8>, x: f64) {
+    let a = x.abs()
+    put_num(mut out, x, if a >= 100.0 { 5 } else if a >= 1.0 { 6 } else if a >= 0.01 { 8 } else { 10 })
+}
+
+priv fn put_matrix(mut out: Vec<u8>, m: page.Matrix) {
+    for x in [m.a, m.b, m.c, m.d, m.e, m.f] {
+        put_factor(mut out, x)
+        out.push(' ')
+    }
+}
+
+priv fn put_nums(mut out: Vec<u8>, list: [f64]) {
+    for x in list {
+        put_num(mut out, x, 4)
+        out.push(' ')
+    }
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    let (zero, a): (u8, u8) = ('0', 'A')
+    if n < 10 { zero + n } else { a + n - 10 }
+}
+
+priv fn put_hex(mut out: Vec<u8>, bytes: [u8]) {
+    out.push('<')
+    for c in bytes {
+        out.push(hex_digit(c >> 4))
+        out.push(hex_digit(c & 15))
+    }
+    out.push('>')
+}
+
+priv fn put_name(mut out: Vec<u8>, name: [u8]) {
+    out.push('/')
+    for c in name {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '+' || c == ','
+        if plain { out.push(c) } else {
+            out.push('#')
+            out.push(hex_digit(c >> 4))
+            out.push(hex_digit(c & 15))
+        }
+    }
+}
+
+/// Text for people, as PDF strings hold it.
+priv fn text_bytes(s: str) -> Vec<u8> {
+    let plain = true
+    for c in s.chars() { if c >= 127 || (c < 32 && c != '\n' && c != '\r' && c != '\t') { plain = false } }
+    if plain { return std.bytes.of_str(s) }
+    let out: Vec<u8> = [0xfe, 0xff]
+    for c in s.chars() { put_utf16(mut out, c) }
+    out
+}
+
+priv fn put_utf16(mut out: Vec<u8>, c: u32) {
+    if c < 0x1_0000 {
+        out.push_u16_be(c.to_u16())
+    } else {
+        out.push_u16_be((0xd800 + ((c - 0x1_0000) >> 10)).to_u16())
+        out.push_u16_be((0xdc00 + ((c - 0x1_0000) & 0x3ff)).to_u16())
+    }
+}
+
+/// What the bytes of such a string say: UTF-16, UTF-8 or PDFDocEncoding.
+priv fn text_of(s: [u8]) -> str {
+    let out = ""
+    if s.len() >= 2 && ((s[0] == 0xfe && s[1] == 0xff) || (s[0] == 0xff && s[1] == 0xfe)) {
+        let hi: u64 = if s[0] == 0xfe { 0 } else { 1 }
+        let i: u64 = 2
+        while i + 1 < s.len() {
+            let u = s[i + hi].to_u32() * 256 + s[i + 1 - hi].to_u32()
+            i += 2
+            if u >= 0xd800 && u < 0xdc00 && i + 1 < s.len() {
+                let low = s[i + hi].to_u32() * 256 + s[i + 1 - hi].to_u32()
+                if low >= 0xdc00 && low < 0xe000 {
+                    u = 0x1_0000 + ((u - 0xd800) << 10) + (low - 0xdc00)
+                    i += 2
+                }
+            }
+            if u != 0 && (u < 0xd800 || u >= 0xe000) { out.push_scalar(u) }
+        }
+        return out
+    }
+    if s.len() >= 3 && s[0] == 0xef && s[1] == 0xbb && s[2] == 0xbf { return std.text.from_utf8_lossy(s[3..]) }
+    let odd: [u32; 33] = [
+        0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x192, 0x2044, 0x2039, 0x203a, 0x2212, 0x2030, 0x201e, 0x201c, 0x201d, 0x2018,
+        0x2019, 0x201a, 0x2122, 0xfb01, 0xfb02, 0x141, 0x152, 0x160, 0x178, 0x17d, 0x131, 0x142, 0x153, 0x161, 0x17e, 0, 0x20ac
+    ]
+    for c in s {
+        let u = if c >= 0x80 && c <= 0xa0 { odd[(c - 0x80).to_u64()] } else { c.to_u32() }
+        if u != 0 { out.push_scalar(u) }
+    }
+    out
+}
+
+test "numbers keep the digits that count and no more" {
+    let out: Vec<u8> = []
+    for x in [0.0f64, 1.5, -0.25, 12.00004, 0.00001, -3.0, 1.0 / 0.0] {
+        put_num(mut out, x, 4)
+        out.push(' ')
+    }
+    put_factor(mut out, 0.000123456789)
+    assert out.to_str()? == "0 1.5 -0.25 12 0 -3 0 0.0001234568"
+}
+
+test "text strings read back" {
+    for s in ["plain", "naïve", "العربية", "简体", "😀 ok"] { assert text_of(text_bytes(s)) == s }
+    assert text_of(b"\x80 \xe9") == "• é"
+}
+
+test "what is encrypted decrypts again" {
+    let data = std.bytes.of_str("some words to hide")
+    for wide in [false, true] {
+        let c = pdfpage.Crypt { key: Vec.filled<u8>(if wide { 32 } else { 16 }, 7), strings: .Aes, streams: .Aes, plain_metadata: false, wide }
+        assert c.undo(.Aes, 12, 0, seal(c, .Aes, 12, 0, data)) == data
+        if !wide { assert c.undo(.Rc4, 12, 3, seal(c, .Rc4, 12, 3, data)) == data }
+    }
+}

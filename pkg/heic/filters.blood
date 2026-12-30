@@ -1,0 +1,289 @@
+/// The filters over a decoded picture: deblocking (H.265 8.7.2) and sample adaptive offset (8.7.3).
+namespace heic
+
+priv const BETAS: [u8; 52] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40,
+    42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64,
+]
+priv const TCS: [u8; 54] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 7, 8, 9, 10,
+    11, 13, 14, 16, 18, 20, 22, 24,
+]
+
+fn Pic.deblock(mut p: Pic) {
+    for way in 1..3u8 {
+        for uy in 0..p.sps.h / 4 {
+            for ux in 0..p.sps.w / 4 {
+                let at = uy * p.units_w + ux
+                if p.edges[at] & way != 0 { p.edge(way, ux, uy, at) }
+            }
+        }
+    }
+}
+
+/// Filters the four samples of luma, and those of chroma, along one side of a unit.
+@overflow(wrap)
+priv fn Pic.edge(mut p: Pic, way: u8, ux: u64, uy: u64, at: u64) {
+    let other = if way == 1 { at - 1 } else { at - p.units_w }
+    let up = p.sps.ctb - 2
+    let s = p.slices[p.slice_of[(uy >> up) * p.across + (ux >> up)].to_u64()]
+    let keep_p = p.edges[other] & KEEP != 0
+    let keep_q = p.edges[at] & KEEP != 0
+    let qp = (p.qps[at].to_i32() + p.qps[other].to_i32() + 1) >> 1
+    let beta = BETAS[std.num.clamp(qp + s.beta, 0, 51).to_u64()].to_i32() << (p.depth(0) - 8)
+    let tc = TCS[std.num.clamp(qp + 2 + s.tc, 0, 53).to_u64()].to_i32() << (p.depth(0) - 8)
+    let stride = p.strides[0]
+    let from = uy * 4 * stride + ux * 4
+    let top = p.top(0)
+    if way == 1 { luma_edge(mut p.planes[0], from, 1, stride, beta, tc, top, keep_p, keep_q) } else { luma_edge(mut p.planes[0], from, stride, 1, beta, tc, top, keep_p, keep_q) }
+    if p.sps.chroma == 0 { return }
+    let sx = p.shift_x
+    let sy = p.shift_y
+    if way == 1 && (ux * 4 >> sx) % 8 != 0 || way == 2 && (uy * 4 >> sy) % 8 != 0 { return }
+    for c in 1..3u64 {
+        let q = chroma_step(qp + if c == 1 { p.pps.cb } else { p.pps.cr }, p.sps.chroma)
+        let t = TCS[std.num.clamp(q + 2 + s.tc, 0, 53).to_u64()].to_i32() << (p.depth(c) - 8)
+        if t == 0 { continue }
+        let row = p.strides[c]
+        let top = p.top(c)
+        let start = (uy * 4 >> sy) * row + (ux * 4 >> sx)
+        if way == 1 { chroma_edge(mut p.planes[c], start, 1, row, 4 >> sy, t, top, keep_p, keep_q) } else { chroma_edge(mut p.planes[c], start, row, 1, 4 >> sx, t, top, keep_p, keep_q) }
+    }
+}
+
+/// `over` steps across the edge and `along` steps along it.
+@overflow(wrap)
+priv fn luma_edge(mut a: [i16], at: u64, over: u64, along: u64, beta: i32, tc: i32, top: i16, keep_p: bool, keep_q: bool) {
+    if beta == 0 { return }
+    let last = at + 3 * along
+    let bend_p0 = bend(a, at - 3 * over, over)
+    let bend_q0 = bend(a, at, over)
+    let bend_p3 = bend(a, last - 3 * over, over)
+    let bend_q3 = bend(a, last, over)
+    let d0 = bend_p0 + bend_q0
+    let d3 = bend_p3 + bend_q3
+    if d0 + d3 >= beta { return }
+    let strong = is_flat(a, at, over, d0 * 2, beta, tc) && is_flat(a, last, over, d3 * 2, beta, tc)
+    let side = (beta + (beta >> 1)) >> 3
+    let more_p = bend_p0 + bend_p3 < side
+    let more_q = bend_q0 + bend_q3 < side
+    let i = at
+    for _ in 0..4 {
+        let p0 = a[i - over].to_i32()
+        let p1 = a[i - 2 * over].to_i32()
+        let p2 = a[i - 3 * over].to_i32()
+        let q0 = a[i].to_i32()
+        let q1 = a[i + over].to_i32()
+        let q2 = a[i + 2 * over].to_i32()
+        if strong {
+            let p3 = a[i - 4 * over].to_i32()
+            let q3 = a[i + 3 * over].to_i32()
+            let t = tc * 2
+            if !keep_p {
+                a[i - over] = near(p0, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3, t)
+                a[i - 2 * over] = near(p1, (p2 + p1 + p0 + q0 + 2) >> 2, t)
+                a[i - 3 * over] = near(p2, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3, t)
+            }
+            if !keep_q {
+                a[i] = near(q0, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3, t)
+                a[i + over] = near(q1, (p0 + q0 + q1 + q2 + 2) >> 2, t)
+                a[i + 2 * over] = near(q2, (p0 + q0 + q1 + 3 * q2 + 2 * q3 + 4) >> 3, t)
+            }
+        } else {
+            let by = (9 * (q0 - p0) - 3 * (q1 - p1) + 8) >> 4
+            if by.abs() < tc * 10 {
+                by = std.num.clamp(by, 0 - tc, tc)
+                let half = tc >> 1
+                if !keep_p {
+                    a[i - over] = within(p0 + by, top)
+                    if more_p { a[i - 2 * over] = within(p1 + std.num.clamp((((p2 + p0 + 1) >> 1) - p1 + by) >> 1, 0 - half, half), top) }
+                }
+                if !keep_q {
+                    a[i] = within(q0 - by, top)
+                    if more_q { a[i + over] = within(q1 + std.num.clamp((((q2 + q0 + 1) >> 1) - q1 - by) >> 1, 0 - half, half), top) }
+                }
+            }
+        }
+        i += along
+    }
+}
+
+/// How far three samples are from a line.
+@inline
+@overflow(wrap)
+priv fn bend(a: [i16], at: u64, over: u64) -> i32 { (a[at].to_i32() - 2 * a[at + over].to_i32() + a[at + 2 * over].to_i32()).abs() }
+
+@inline
+@overflow(wrap)
+priv fn is_flat(a: [i16], at: u64, over: u64, d: i32, beta: i32, tc: i32) -> bool {
+    let p3 = a[at - 4 * over].to_i32()
+    let p0 = a[at - over].to_i32()
+    let q0 = a[at].to_i32()
+    let q3 = a[at + 3 * over].to_i32()
+    d < beta >> 2 && (p3 - p0).abs() + (q0 - q3).abs() < beta >> 3 && (p0 - q0).abs() < (5 * tc + 1) >> 1
+}
+
+@inline
+priv fn near(old: i32, v: i32, by: i32) -> i16 { std.num.clamp(v, old - by, old + by).to_i16() }
+
+@inline
+priv fn within(v: i32, top: i16) -> i16 { std.num.clamp(v, 0, top.to_i32()).to_i16() }
+
+@overflow(wrap)
+priv fn chroma_edge(mut a: [i16], at: u64, over: u64, along: u64, n: u64, tc: i32, top: i16, keep_p: bool, keep_q: bool) {
+    let i = at
+    for _ in 0..n {
+        let p0 = a[i - over].to_i32()
+        let q0 = a[i].to_i32()
+        let by = std.num.clamp((((q0 - p0) << 2) + a[i - 2 * over].to_i32() - a[i + over].to_i32() + 4) >> 3, 0 - tc, tc)
+        if !keep_p { a[i - over] = within(p0 + by, top) }
+        if !keep_q { a[i] = within(q0 - by, top) }
+        i += along
+    }
+}
+
+/// Applies the offsets a row of coding tree blocks at a time, from a copy of the row and the lines around it.
+fn Pic.offset(mut p: Pic) {
+    for c in 0..if p.sps.chroma == 0 { 1u64 } else { 3 } {
+        let stride = p.strides[c]
+        let tall = (1u64 << p.sps.ctb) >> if c == 0 { 0 } else { p.shift_y }
+        let copy = Vec.filled<i16>((tall + 2) * stride, 0)
+        for row in 0..p.down {
+            let y = row * tall
+            let n = std.num.min(tall, p.heights[c] - y)
+            copy.copy_within(0, tall * stride, stride)
+            let end = std.num.min(y + n + 1, p.heights[c])
+            let _ = std.slice.copy_from(mut copy.slice_mut(stride, stride + (end - y) * stride), p.planes[c][y * stride..end * stride])
+            for column in 0..p.across {
+                let s = p.sao[row * p.across + column]
+                if s.kind[c] == 1 { p.bands(c, row, column, n, copy, s) }
+                if s.kind[c] == 2 { p.ridges(c, row, column, n, copy, s) }
+                if s.kind[c] != 0 && p.keeps { p.put_back(c, row, column, n, copy) }
+            }
+        }
+    }
+}
+
+/// The columns of plane `c` a coding tree block covers.
+priv fn Pic.columns_of(p: Pic, c: u64, column: u64) -> (u64, u64) {
+    let wide = (1u64 << p.sps.ctb) >> if c == 0 { 0 } else { p.shift_x }
+    (column * wide, std.num.min((column + 1) * wide, p.strides[c]))
+}
+
+@overflow(wrap)
+priv fn Pic.bands(mut p: Pic, c: u64, row: u64, column: u64, n: u64, copy: [i16], s: Sao) {
+    let (x0, x1) = p.columns_of(c, column)
+    let stride = p.strides[c]
+    let y = row * ((1u64 << p.sps.ctb) >> if c == 0 { 0 } else { p.shift_y })
+    let by: [i16; 32] = [0; 32]
+    for i in 0..4u64 { by[(s.class[c].to_u64() + i) & 31] = s.offsets[c * 4 + i] }
+    let shift = (p.depth(c) - 5).to_i16()
+    let top = p.top(c)
+    for v in 0..n {
+        let from: [i16] = copy[(v + 1) * stride + x0..(v + 1) * stride + x1]
+        let to = p.planes[c].slice_mut((y + v) * stride + x0, (y + v) * stride + x1)
+        for i in 0..to.len() {
+            let a = from[i]
+            to[i] = std.num.clamp(a + by[((a >> shift) & 31).to_u64()], 0, top)
+        }
+    }
+}
+
+/// Offsets samples that stand out from two neighbours, or lie below them.
+@overflow(wrap)
+priv fn Pic.ridges(mut p: Pic, c: u64, row: u64, column: u64, n: u64, copy: [i16], s: Sao) {
+    let (x0, x1) = p.columns_of(c, column)
+    let stride = p.strides[c]
+    let y = row * ((1u64 << p.sps.ctb) >> if c == 0 { 0 } else { p.shift_y })
+    let class = s.class[c]
+    let own = row * p.across + column
+    let y0: u64 = 0
+    let y1 = n
+    let left = x0
+    let right = x1
+    if class != 1 {
+        if !p.reaches(own, column > 0, own - 1) { left += 1 }
+        if !p.reaches(own, column + 1 < p.across, own + 1) { right -= 1 }
+    }
+    if class != 0 {
+        if !p.reaches(own, row > 0, own - p.across) { y0 = 1 }
+        if !p.reaches(own, row + 1 < p.down, own + p.across) { y1 -= 1 }
+    }
+    let step = if class == 0 { 1 } else if class == 1 { stride } else if class == 2 { stride + 1 } else { stride - 1 }
+    let o = [s.offsets[c * 4], s.offsets[c * 4 + 1], s.offsets[c * 4 + 2], s.offsets[c * 4 + 3]]
+    let top = p.top(c)
+    if left < right {
+        for v in y0..std.num.max(y0, y1) {
+            let at = (v + 1) * stride + left
+            let to = (y + v) * stride + left
+            ridge_row(mut p.planes[c][to..to + (right - left)], copy, at, step, o, top)
+        }
+    }
+    if class < 2 { return }
+    // The two corners look into blocks across, which may be out of reach though the ones beside are not.
+    let first = if class == 2 { x0 } else { x1 - 1 }
+    let last = if class == 2 { x1 - 1 } else { x0 }
+    let before = if class == 2 { own - p.across - 1 } else { own - p.across + 1 }
+    let after = if class == 2 { own + p.across + 1 } else { own + p.across - 1 }
+    let left_in = column > 0
+    let right_in = column + 1 < p.across
+    if row > 0 && !p.reaches(own, if class == 2 { left_in } else { right_in }, before) { p.planes[c][y * stride + first] = copy[stride + first] }
+    if row + 1 < p.down && !p.reaches(own, if class == 2 { right_in } else { left_in }, after) { p.planes[c][(y + n - 1) * stride + last] = copy[n * stride + last] }
+}
+
+/// Whether offsets in one block may look at the samples of another. The later of two slices decides.
+priv fn Pic.reaches(p: Pic, own: u64, inside: bool, other: u64) -> bool {
+    if !inside { return false }
+    if p.marks[own] == p.marks[other] { return true }
+    if p.marks[other] == 0 { return true }
+    if !p.pps.across_tiles && p.tile_of[own] != p.tile_of[other] { return false }
+    let a = p.slices[p.slice_of[own].to_u64()]
+    let b = p.slices[p.slice_of[other].to_u64()]
+    if a.first == b.first { return true }
+    if p.marks[own] > p.marks[other] { a.across } else { b.across }
+}
+
+@overflow(wrap)
+priv fn ridge_row(mut to: [i16], copy: [i16], at: u64, step: u64, o: [i16; 4], top: i16) {
+    let n = to.len()
+    let x: u64 = 0
+    let one = std.simd.i16x16.splat(1)
+    let zero = std.simd.i16x16.splat(0)
+    let most = std.simd.i16x16.splat(top)
+    while x + 16 <= n {
+        let v = std.simd.i16x16.load_slice(copy, at + x)
+        let a = std.simd.i16x16.load_slice(copy, at + x - step)
+        let b = std.simd.i16x16.load_slice(copy, at + x + step)
+        let sum = std.simd.i16x16.select(v > a, one, zero) - std.simd.i16x16.select(v < a, one, zero) + std.simd.i16x16.select(v > b, one, zero) - std.simd.i16x16.select(v < b, one, zero)
+        let by = std.simd.i16x16.select(sum == zero - one - one, std.simd.i16x16.splat(o[0]), zero)
+        by = std.simd.i16x16.select(sum == zero - one, std.simd.i16x16.splat(o[1]), by)
+        by = std.simd.i16x16.select(sum == one, std.simd.i16x16.splat(o[2]), by)
+        by = std.simd.i16x16.select(sum == one + one, std.simd.i16x16.splat(o[3]), by)
+        std.simd.i16x16.store_slice(std.simd.i16x16.min(std.simd.i16x16.max(v + by, zero), most), mut to, x)
+        x += 16
+    }
+    while x < n {
+        let v = copy[at + x]
+        let sum = side(v, copy[at + x - step]) + side(v, copy[at + x + step])
+        let by = if sum == -2 { o[0] } else if sum == -1 { o[1] } else if sum == 1 { o[2] } else if sum == 2 { o[3] } else { 0 }
+        to[x] = std.num.clamp(v + by, 0, top)
+        x += 1
+    }
+}
+
+@inline
+priv fn side(v: i16, near: i16) -> i32 { if v > near { 1 } else if v < near { -1 } else { 0 } }
+
+/// Undoes the offsets of samples the filters should leave alone.
+priv fn Pic.put_back(mut p: Pic, c: u64, row: u64, column: u64, n: u64, copy: [i16]) {
+    let (x0, x1) = p.columns_of(c, column)
+    let sx = if c == 0 { 0 } else { p.shift_x }
+    let sy = if c == 0 { 0 } else { p.shift_y }
+    let y = row * ((1u64 << p.sps.ctb) >> sy)
+    let stride = p.strides[c]
+    for v in 0..n {
+        for x in x0..x1 {
+            if p.edges[((y + v) << sy) / 4 * p.units_w + (x << sx) / 4] & KEEP != 0 { p.planes[c][(y + v) * stride + x] = copy[(v + 1) * stride + x] }
+        }
+    }
+}
