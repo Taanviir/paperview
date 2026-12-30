@@ -21,7 +21,7 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open.
 
-Moving GIF, WebP and PNG pictures play. Blurs and soft shadows in an SVG are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
+Moving GIF, WebP and PNG pictures play. In an SVG, effects other than blurs and shadows are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
 
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
 

@@ -28,6 +28,7 @@ test "clips and masks let through only their shapes" {
     let mask = "<mask id='m'><rect width='100' height='100' fill='white'/><path d='M20 50H80' stroke='black' stroke-width='20'/></mask>$all mask='url(#m)'/>"
     let under = "<mask id='m'><rect width='100' height='100'/><rect width='50' height='100' fill='white'/></mask>$all mask='url(#m)'/>"
     assert seen(under, 25, 50)? == RED && seen(under, 75, 50)? == WHITE
+    assert seen("<mask id='m' style='mask-type:alpha'><rect width='50' height='100'/></mask>$all mask='url(#m)'/>", 25, 50)? == RED
     assert seen(mask, 50, 20)? == RED && seen(mask, 50, 50)? == WHITE && seen(mask, 5, 50)? == RED
 }
 
@@ -66,4 +67,39 @@ test "damaged pictures don't stop the app" {
         let book = layout.Book.new(font.Library.new())
         provide { layout.FontFiles.None } { let _: Option<Drawing> = try open(std.bytes.of_str(bad).view_of(), mut book) }
     }
+}
+
+test "a blur fades past the edge and stops at the filter's frame" {
+    let blur = "<filter id='f'><feGaussianBlur stdDeviation='5'/></filter><rect x='20' y='20' width='60' height='60' fill='red' filter='url(#f)'/>"
+    assert seen(blur, 50, 50)?.1 < 3
+    let edge = seen(blur, 20, 50)?
+    assert edge.0 == 255 && edge.1 > 100 && edge.1 < 155
+    assert seen(blur, 15, 50)?.1 > 200 && seen(blur, 12, 50)? == WHITE
+    // The same said in a style.
+    assert seen("<rect x='20' y='20' width='60' height='60' fill='red' style='filter:blur(5px)'/>", 12, 50)?.1 < 252
+}
+
+test "a shadow lies under its shape, however it's written" {
+    let rect = "<rect x='20' y='20' width='40' height='40' fill='red'"
+    let frame = "x='-50%' y='-50%' width='200%' height='200%'"
+    let old = "<filter id='f' $frame><feGaussianBlur in='SourceAlpha' stdDeviation='2'/><feOffset dx='20' dy='20' result='o'/>"
+    let merge = "<feMerge><feMergeNode/><feMergeNode in='SourceGraphic'/></feMerge></filter>"
+    for (filter, how) in [
+        ("<filter id='f' $frame><feDropShadow dx='20' dy='20' stdDeviation='2' flood-color='blue' flood-opacity='0.5'/></filter>", "filter='url(#f)'")
+        ("$old<feFlood flood-color='blue' flood-opacity='0.5'/><feComposite in2='o' operator='in'/>$merge", "filter='url(#f)'")
+        ("$old<feColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0.5 0'/>$merge", "filter='url(#f)'")
+        ("", "style='filter: drop-shadow(20px 20px 2px rgba(0, 0, 255, 0.5))'")
+    ] {
+        let all = "$filter$rect $how/>"
+        assert seen(all, 40, 40)? == RED && seen(all, 55, 55)? == RED && seen(all, 95, 95)? == WHITE
+        let s = seen(all, 72, 72)?
+        assert s.0 > 120 && s.0 < 135 && s.1 == s.0 && s.2 == 255
+    }
+}
+
+test "an effect that isn't known leaves the element as it is, and a huge blur costs little" {
+    assert seen("<filter id='f'><feTurbulence/></filter><rect width='100' height='100' fill='red' filter='url(#f)'/>", 50, 50)? == RED
+    let many = "<filter id='f' x='-9' y='-9' width='900' height='900'><feGaussianBlur stdDeviation='90000 1'/></filter>${"<rect width='100' height='100' fill='red' filter='url(#f)'/>".repeat(300)}"
+    let _ = seen(many, 50, 50)?
+    let _ = seen("<filter id='f'><feGaussianBlur stdDeviation='1e8'/><feOffset dx='1e8' dy='-1e8'/></filter><g filter='url(#f)'><rect width='1e8' height='1e8' filter='url(#f)'/></g>", 50, 50)?
 }
