@@ -1,5 +1,5 @@
 /// Takes over from the Paperview before 0.11, which was another program: its settings, signatures, earlier versions
-/// of files, unsaved text and agents' comments. It happens once. What was there stays as it was, for whoever goes back.
+/// of files, unsaved text and agents' comments. It happens once. What was there stays, for whoever goes back, until the user has it deleted.
 namespace paperview
 
 /// Where that one keeps its things.
@@ -104,4 +104,28 @@ priv fn bring_history() needs { std.sys.Env, std.sys.Fs, winshell.Host } {
 pub fn drop_old_updates() needs { std.sys.Env, std.sys.Fs } {
     let at = join(std.sys.Env.var("LOCALAPPDATA") ?? "", "${app_name().lower().replace(" ", "-")}-updater")
     if std.sys.Env.var("LOCALAPPDATA").is_some() && is_there(at) { let _: Option<()> = try std.sys.Fs.remove_tree(at) }
+}
+
+/// Whether what the older one kept is still there. Only the user has it deleted.
+pub fn has_old() -> bool needs { std.sys.Env, std.sys.Fs } { old_home() != home() && is_there(join(old_home(), "Preferences")) }
+
+/// Deletes that. False when some of it is in use.
+pub fn drop_old_things() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let from = old_home()
+    if !has_old() { return true }
+    let got: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(from)
+    let .Some(all) = got else { return false }
+    let left = false
+    for e in all {
+        if e.name == "Preferences" { continue }
+        let at = join(from, e.name)
+        // What was put on a page there and never saved didn't come over.
+        if e.name == "unsaved items" { let items: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(at); if items is .Some(i) && i.len() > 0 { left = true; continue } }
+        if e.kind == .Dir { let _: Option<()> = try std.sys.Fs.remove_tree(at) } else { let _: Option<()> = try std.sys.Fs.remove(at) }
+        if is_there(at) { return false }
+    }
+    // Last, since this is how it's known to be there.
+    let gone: Option<()> = try std.sys.Fs.remove(join(from, "Preferences"))
+    if !left { let _: Option<()> = try std.sys.Fs.remove_tree(from) }
+    gone.is_some()
 }

@@ -1,0 +1,50 @@
+namespace paperview
+
+test "a report leaves out where files are and what they're called" {
+    let log = "2026-12-30 10:00:00 Paperview 0.11.0 couldn't open C:\\Users\\Ana Li\\My taxes 2025.docx\r\nMalformed: My taxes 2025.docx has no body. 12 bytes, starting 504b0304\r\n\r\n2026-12-30 10:01:00 Paperview 0.11.0 stopped on \\\\nas\\ana\\plan.pdf\r\nindex out of bounds at pkg/pdfpage/read.blood:120\r\nat +0x1a2b +0x33\r\n\r\n2026-12-30 10:02:00 Paperview 0.11.0 couldn't write /home/ana/خطة.txt\r\nDenied\r\n\r\n"
+    let r = report_of(log, false)
+    for secret in ["Ana", "ana", "taxes", "plan", "nas", "خطة", "Users", "home"] { assert !r.contains(secret) }
+    assert r.starts_with("Paperview $VERSION on Windows\n\n2026-12-30 10:02:00 Paperview 0.11.0 couldn't write [a .txt file]\nDenied")
+    assert r.contains("stopped on [a .pdf file]\nindex out of bounds at pkg/pdfpage/read.blood:120\nat +0x1a2b +0x33")
+    assert r.contains("couldn't open [a .docx file]\nMalformed: [its name] has no body.")
+}
+
+test "a crash on Linux keeps where in the program it was" {
+    let r = report_of("Paperview 0.11.0 stopped\n  signal 11\n  open: /home/ana/My plan.pdf\n  busy with: \n/usr/lib/paperview/paperview(+0x1a2b3c)[0x7f00aa]\n/lib/x86_64-linux-gnu/libc.so.6(+0x42520) [0x7f00bb]\n/lib/libc.so.6(poll+0x1e) [0x7f00cc]\n\n", true)
+    assert r == "Paperview $VERSION on Linux\n\nPaperview 0.11.0 stopped\nsignal 11\nopen: [a .pdf file]\nbusy with:\n+0x1a2b3c\nin libc.so.6\nin libc.so.6"
+}
+
+test "a long crash still fits, and is cut when it can't" {
+    let frames = ""
+    for i in 0..32u64 { frames = "$frames  #$i Paperview.exe+0x1e91$i (0x7ff6c60a1e91)\r\n" }
+    let r = report_of("2026-12-30 23:38:18 Paperview 0.11.0 stopped on C:\\a\\b.docx\r\nblood crash: exception 0xc0000005 pc=0x10\r\nbacktrace:\r\n${frames}at +0xc88aa5 +0x6c2f2fac3 +0x1e91 +0xffff800939f60010\r\n\r\n", false)
+    assert r == "Paperview $VERSION on Windows\n\n2026-12-30 23:38:18 Paperview 0.11.0 stopped on [a .docx file]\nblood crash: exception 0xc0000005 pc=0x10\nat +0xc88aa5 +0x1e91"
+    let long = "2026-12-30 23:38:18 Paperview 0.11.0 stopped on no file\r\nخطأ "
+    for _ in 0..400u64 { long = "${long}خطأ " }
+    let cut_one = report_of(long, false)
+    assert cut_one.contains("stopped on no file\nخطأ") && cut_one.ends_with("…") && report_link(cut_one).len() <= 1950
+}
+
+test "a report has the latest that fits in a link, and the same thing once" {
+    let log = ""
+    for i in 0..60u64 { log = "${log}2026-12-30 10:00:${if i < 10 { "0" } else { "" }}$i Paperview 0.11.0 couldn't open /d/$i.pdf\r\nMalformed number ${i / 2}\r\n\r\n" }
+    let r = report_of(log, true)
+    assert r.contains("Malformed number 29") && r.contains("Malformed number 28") && !r.contains("Malformed number 1\n") && r.split("number 29").len() == 2
+    let link = report_link(r)
+    assert link.len() <= 1950 && link.starts_with("https://github.com/Taanviir/paperview/issues/new?template=bug.yml&version=0.") && !link.contains(" ") && !link.contains("\n")
+    assert report_of("", true) == "Paperview $VERSION on Linux"
+}
+
+test "a report is seen before it goes to GitHub" {
+    let s = State { win_w: 1000.0, win_h: 700.0, sheet: .Settings { news: false } }
+    let cmds = ui.Cmds<Msg>.new()
+    on(mut s, .Report, mut cmds)
+    assert s.todo == [Todo.Report]
+    s.todo.clear()
+    s.over = .Report("Paperview")
+    on(mut s, .ReportCopy, mut cmds)
+    assert s.todo == [Todo.CopyText { text: "Paperview" }] && s.over is .Report(_)
+    s.todo.clear()
+    on(mut s, .ReportGo, mut cmds)
+    assert s.todo == [Todo.OpenLink { url: report_link("Paperview") }] && s.over is .None
+}

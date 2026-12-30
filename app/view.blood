@@ -1377,8 +1377,8 @@ priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
 priv fn delete_view(s: State, paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
     question(s, "delete", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, "It can't be brought back.", mut v, l) { mut v =>
         v.space()
-        word(mut v, "go", "Delete", l, .DeleteDone)
-        primary(mut v, "stay", "Cancel", l, .Escape)
+        word(mut v, "stay", "Cancel", l, .Escape)
+        red_word(mut v, "go", "Delete", .DeleteDone)
     }
 }
 
@@ -1386,8 +1386,8 @@ priv fn delete_view(s: State, paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
 priv fn sure_view(s: State, q: Question, mut v: ui.View<Msg>, l: Look) {
     question(s, "sure", q.ask, q.why, mut v, l) { mut v =>
         v.space()
-        word(mut v, "go", q.yes, l, .Sure)
-        primary(mut v, "stay", "Cancel", l, .Escape)
+        word(mut v, "stay", "Cancel", l, .Escape)
+        red_word(mut v, "go", q.yes, .Sure)
     }
 }
 
@@ -1404,6 +1404,14 @@ priv fn link_view(s: State, url: str, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// Asked before the voice is fetched, and how far that is.
+priv fn report_view(s: State, report: str, mut v: ui.View<Msg>, l: Look) {
+    question(s, "report", "Report a problem", "This goes into a form on GitHub, where you add what happened. It's public, so file names are left out.", mut v, l, { mut v =>
+        if s.has_log { word(mut v, "log", "Show the log", l, .ShowLog) }
+        v.space()
+        word(mut v, "copy", "Copy", l, .ReportCopy)
+        primary(mut v, "go", "Open the form", l, .ReportGo)
+    }, report)
+}
 priv fn voice_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let part: Option<f64> = match s.aloud { .Some(a) => match a.phase { .Getting { part } => .Some(part), _ => .None }, .None => .None }
     question(s, "voice", "Read aloud needs a voice", "One download of ${voice_size() / 1000000} MB. After that it works offline.", mut v, l) { mut v =>
@@ -1417,10 +1425,11 @@ priv fn voice_view(s: State, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-priv fn question(s: State, key: str, ask: str, why: str, mut v: ui.View<Msg>, l: Look, buttons: |mut ui.View<Msg>|) {
+priv fn question(s: State, key: str, ask: str, why: str, mut v: ui.View<Msg>, l: Look, buttons: |mut ui.View<Msg>|, quote: str = "") {
     dialog(s, key, 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
         v.text_box("say", ask, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
         if why != "" { v.row("why", ui.Box { pad: ui.Insets { top: 4.0 } }) { mut v => v.text_box("t", why, .Fill, .Hug, text_of_size(mut v, 13.0, l.muted)) } }
+        if quote != "" { v.spacer("over", .Fill, .Fixed { pt: 12.0 }); v.scroll("quote", ui.Box { h: .Fixed { pt: std.f32.min(180.0, s.win_h * 0.35) }, pad: ui.Insets.xy(12.0, 10.0), style: v.style(ui.Style { bg: .Some(l.subtle), radius: 8.0 }) }) { mut v => v.text_box("t", quote, .Fill, .Hug, text_of_size(mut v, 12.5, l.text)) } }
         v.row("buttons", ui.Box { gap: 6.0, pad: ui.Insets { top: 16.0 } }) { mut v => buttons(mut v) }
     }
 }
@@ -1444,6 +1453,14 @@ fn check_box(mut v: ui.View<Msg>, key: str, text: str, on: bool, l: Look, move m
 /// The one button a bar is about.
 fn primary(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
     act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), bg: .Some(l.main), hover_bg: .Some(l.main_on), pressed_bg: .Some(l.main_on) }, move msg) { mut v =>
+        v.text("w", text, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
+    }
+}
+
+/// The button that deletes something. Enter doesn't press it.
+priv fn red_word(mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
+    let on = ui.Color.from_rgb(0x9c1f18, 1.0)
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), bg: .Some(ui.Color.from_rgb(0xc0302a, 1.0)), hover_bg: .Some(on), pressed_bg: .Some(on) }, move msg) { mut v =>
         v.text("w", text, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
     }
 }
@@ -1844,7 +1861,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if toast_of(s) != "" {
             let t = toast_box(s)
             v.row("toast", ui.Box { w: .Hug, h: .Hug, style: v.style(fading(8.0)), pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
-                v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), radius: 8.0, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.14 }) }) { mut v => v.text_box("say", from_left(toast_of(s)), .Fixed { pt: t.2 - 2.0 * TOAST_PAD + 1.0 }, .Hug, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0))) }
+                v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: offers_report(s), bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), radius: 8.0, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.14 }) }) { mut v =>
+                    v.text_box("say", from_left(toast_of(s)), .Fixed { pt: t.2 - 2.0 * TOAST_PAD + 1.0 - (if offers_report(s) { REPORT_W } else { 0.0 }) }, .Hug, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
+                    if offers_report(s) { act(mut v, "report", .None, "Report", .Plain, false, ui.Box { w: .Fixed { pt: REPORT_W }, align: .Center, justify: .End }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 3.0) }, .Report) { mut v => v.text("w", "Report", strong_of(mut v, 13.0, ui.Color.from_rgb(0x8ab4ff, 1.0))) } }
+                }
             }
         }
         if s.quick is .Some(q) { search_view(s, q, mut v, l) }
@@ -1856,6 +1876,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .Delete(p) { delete_view(s, p, mut v, over) }
         if s.over is .Sure(q) { sure_view(s, q, mut v, over) }
         if s.over is .Link(url) { link_view(s, url, mut v, over) }
+        if s.over is .Report(r) { report_view(s, r, mut v, over) }
         if s.over is .Voice { voice_view(s, mut v, over) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
         frame_buttons(s, mut v, l)

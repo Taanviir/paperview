@@ -79,6 +79,9 @@ pub enum Todo {
     UpdateGo
     DefaultApps
     ShowLog
+    DropOld
+    /// Gets the report ready to be looked at.
+    Report
     SetupDone { picked: Vec<u64> }
     CopyImage { path: str }
     /// Lists only what changed in a repository, or everything again.
@@ -432,6 +435,10 @@ pub enum Msg {
     DefaultApps
     Privacy
     ShowLog
+    DropOld
+    Report
+    ReportCopy
+    ReportGo
     SetupPick { index: u64 }
     SetupTheme { name: str }
     SetupGo { forward: bool }
@@ -716,6 +723,8 @@ pub struct State {
     pub installed: bool = false
     /// Paperview stopped before, and there's a log of it.
     pub has_log: bool = false
+    /// The Paperview before 0.11 left its things.
+    pub has_old: bool = false
     /// Why the open file can't be shown, for the problem log.
     pub why: str = ""
     /// The file it stopped on more than once, which isn't read unless the user opens it.
@@ -800,6 +809,8 @@ pub struct State {
     pub note: str = ""
     /// A line shown over the page for a moment, such as why something failed.
     pub toast: str = ""
+    /// The message after a crash, which offers to report it.
+    pub crashed: str = ""
     pub tip: Option<Tip> = .None
     /// A screen reader is on, so the pages' words are there for it.
     pub reader: bool = false
@@ -1355,7 +1366,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Scroll { dy } if s.pack.is_some() => pack_scroll(mut s, dy)
         .PackStep { by } => pack_step(mut s, by)
         .History { ask } => past(mut s, ask.clone())
-        .Sure => { if s.over is .Sure(q) { let what = q.then.clone(); s.over = .None; s.todo.push(.History { ask: what }) } }
+        .Sure => { if s.over is .Sure(q) { let what = q.then.clone(); s.over = .None; s.todo.push(if what == .OldThings { Todo.DropOld } else { .History { ask: what } }) } }
         .Glance { open } => s.todo.push(.Glance { open: open })
         .GlanceHot { hot, held } => { s.frame.hot = hot; s.frame.held = held }
         .GlanceAway => { s.frame.hot = 0; s.frame.held = 0; if s.looking { s.todo.push(.GlanceAway) } }
@@ -1634,6 +1645,10 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.todo.push(.UpdateGo)
         }
         .ShowLog => s.todo.push(.ShowLog)
+        .DropOld => s.over = .Sure(Question { ask: "Delete what the older Paperview left?", why: "Its settings, signatures and earlier versions of your files. Paperview has its own copies, so you'd only miss them when going back to 0.10.", yes: "Delete", then: .OldThings })
+        .Report => { s.toast = ""; s.todo.push(.Report) }
+        .ReportCopy => { if s.over is .Report(r) { s.todo.push(.CopyText { text: r.clone() }) } }
+        .ReportGo => { if s.over is .Report(r) { let url = report_link(r); s.over = .None; s.todo.push(.OpenLink { url: url }) } }
         // What Paperview sends and keeps.
         .Privacy => s.todo.push(.OpenLink { url: "https://taanviir.github.io/paperview/privacy.html" })
         .DefaultApps => s.todo.push(.DefaultApps)
@@ -2101,6 +2116,7 @@ priv fn enter_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
         .Setup(_) => on(mut s, .SetupGo { forward: true }, mut cmds)
         .Link(_) => on(mut s, .LinkOpen, mut cmds)
         .Voice => on(mut s, .AloudGet, mut cmds)
+        .Report(_) => on(mut s, .ReportGo, mut cmds)
         .Colours(_) | .None => {}
     }
 }
@@ -2187,12 +2203,16 @@ pub const TOAST_PAD: f32 = 16.0
 /// How long a message stays, in milliseconds: long enough to read it.
 pub fn toast_ms(text: str) -> i64 { std.num.clamp(1300 + letters_in(text).to_i64() * 50, 1800, 7000) }
 
+/// Room for the button that reports a crash.
+pub const REPORT_W: f32 = 66.0
+pub fn offers_report(s: State) -> bool { s.toast != "" && s.toast == s.crashed }
+
 /// Where a message shows: low in the middle of the page, over it. Left, top, width and height.
 pub fn toast_box(s: State) -> (f32, f32, f32, f32) {
     let left = if presenting(s) || in_cinema(s) { 0.0 } else { side_room(s) }
     let room = std.f32.min(s.win_w - left - 32.0, 560.0) - 2.0 * TOAST_PAD
     let long = said_wide(toast_of(s), 13.0).ceil() + 2.0
-    let w = std.f32.min(long, room) + 2.0 * TOAST_PAD
+    let w = std.f32.min(long, room) + 2.0 * TOAST_PAD + (if offers_report(s) { REPORT_W } else { 0.0 })
     // Words that don't fit at the end of a line leave some of it empty.
     let h = 16.0 + 15.5 * (if long > room { (long * 1.08 / room).ceil() } else { 1.0 })
     (snap(s, left + (s.win_w - left - w) / 2.0), snap(s, s.win_h - h - (if dock_box(s).2 > 0.0 || presenting(s) || in_cinema(s) { 76.0 } else { 20.0 }) - (if s.table.is_some() { tabs_h(s) } else { 0.0 })), snap(s, w), h)
@@ -2347,14 +2367,14 @@ pub enum Sheet { None, Settings { news: bool }, Keys { settings: bool } }
 /// `Delete` is for files that would be gone for good.
 /// `Sure` asks before something of Paperview's own goes for good, `Link` before an address leaves the computer,
 /// and `Voice` before the one for reading aloud is fetched, and while it is.
-pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>), Sure(Question), Colours(Colours), Sign(Pad), Link(str), Voice }
+pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>), Sure(Question), Colours(Colours), Sign(Pad), Link(str), Voice, Report(str) }
 
 pub struct Question { pub ask: str, pub why: str, pub yes: str, pub then: Past }
 
 /// What's done with earlier versions of the open file, or with keeping them at all. `Version` is by
 /// its place in the list.
 @derive(Eq)
-pub enum Past { Show, Pick, Version { index: u64 }, Restore, Forget { path: str }, Switch }
+pub enum Past { Show, Pick, Version { index: u64 }, Restore, Forget { path: str }, Switch, OldThings }
 
 pub fn is_modal(s: State) -> bool { !(s.over is .None) }
 

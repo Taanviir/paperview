@@ -52,3 +52,44 @@ test "without an older Paperview, or with a damaged one, it starts as it would" 
         assert kept == Settings { brought: true, set_up: true } && read_comments().is_empty() && !open_store("/local/Paperview/history").on
     }
 }
+
+test "what the older one left goes when it's asked to, but not what was never saved" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/local"), ("APPDATA", "/roaming"), ("HOME", "/home")])?) } {
+        let old = "/roaming/Paperview"
+        assert !has_old() && drop_old_things()
+        for name in ["Preferences", "Cache/x", "signatures/a.png", "history/blobs/aa", "unsaved items/b.json"] { put("$old/$name", "x")? }
+        put("/roaming/Other/x", "x")?
+        put("/local/Paperview/signatures/a.png", "x")?
+        assert has_old() && drop_old_things() && !has_old()
+        assert std.sys.Fs.exists("$old/unsaved items/b.json")? && !std.sys.Fs.exists("$old/history")? && !std.sys.Fs.exists("$old/Cache")? && !std.sys.Fs.exists("$old/signatures")?
+        assert std.sys.Fs.exists("/roaming/Other/x")? && std.sys.Fs.exists("/local/Paperview/signatures/a.png")?
+        put("$old/Preferences", "x")?
+        std.sys.Fs.remove_tree("$old/unsaved items")?
+        assert drop_old_things() && !std.sys.Fs.exists(old)?
+    }
+}
+
+test "earlier versions that are deleted go from the older one too" {
+    provide { std.sys.MemFs } {
+        put("/d/a.txt", "one")?
+        put("/d/b.txt", "two")?
+        let s = Store { dir: "/new".clone(), twin: "/old" }
+        assert s.start() && s.note("/d/a.txt", 1, .None) && s.note("/d/b.txt", 2, .None)
+        for f in s.index.files { put("/old/blobs/${f.all[0].blob}", "x")? }
+        put("/old/blobs/its-own", "x")?
+        let (a, b) = (s.index.files[0].all[0].blob.clone(), s.index.files[1].all[0].blob.clone())
+        s.forget("/d/a.txt", 3)
+        assert !std.sys.Fs.exists("/old/blobs/$a")? && std.sys.Fs.exists("/old/blobs/$b")? && std.sys.Fs.exists("/old/blobs/its-own")?
+        s.stop()
+        assert !std.sys.Fs.exists("/old")? && !std.sys.Fs.exists("/new")?
+    }
+}
+
+test "deleting what the older one left is asked about first" {
+    let s = State { win_w: 1000.0, win_h: 700.0, has_old: true }
+    let cmds = ui.Cmds<Msg>.new()
+    on(mut s, .DropOld, mut cmds)
+    assert s.over is .Sure(_) && s.todo.is_empty()
+    on(mut s, .Sure, mut cmds)
+    assert s.over is .None && s.todo == [Todo.DropOld]
+}

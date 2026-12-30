@@ -6,7 +6,17 @@ A small Windows and Linux app for reading Word documents, PDFs, slides, spreadsh
 
 ## What it is
 
-It's written in [Blood](https://blood-lang.org). It's one 16 MB program without a browser inside. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
+It's written in [Blood](https://blood-lang.org), and draws your files itself. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
+
+Up to 0.10 it was built on Electron, which puts a whole browser in every app. That made a small viewer a 128 MB download. In Blood it's 6.7 MB, opens files in about half the time and uses less memory:
+
+| | 0.10 | 0.11 |
+| --- | --- | --- |
+| Short Word file | 0.54 s, 210 MB | 0.28 s, 165 MB |
+| PDF of 756 pages | 0.71 s, 405 MB | 0.29 s, 191 MB |
+| Large spreadsheet | 0.68 s, 447 MB | 0.30 s, 145 MB |
+
+That's the time until the file shows and the memory it then uses, on one Windows 11 PC.
 
 ## What it does
 

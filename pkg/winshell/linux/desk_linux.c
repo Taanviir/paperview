@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "../desk_abi.h"
 
+#include <execinfo.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -499,7 +500,7 @@ static void on_crash(int sig) {
     time_t now = time(NULL);
     digits(number, (uint64_t)sig); digits(when, (uint64_t)now); digits(times, now - g_guard.since < 60 ? (uint64_t)g_guard.before + 1u : 1u); digits(pid, (uint64_t)getpid());
     int fd = open(g_guard.log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-    if (fd >= 0) { line(fd, g_guard.name, " stopped"); line(fd, "  signal ", number); line(fd, "  seconds since 1970 ", when); line(fd, "  open: ", g_guard.open); line(fd, "  busy with: ", t_on); close(fd); }
+    if (fd >= 0) { line(fd, g_guard.name, " stopped"); line(fd, "  signal ", number); line(fd, "  seconds since 1970 ", when); line(fd, "  open: ", g_guard.open); line(fd, "  busy with: ", t_on); void *at[32]; backtrace_symbols_fd(at, backtrace(at, 32), fd); line(fd, "", ""); close(fd); }
     // The new copy would keep this signal blocked, and end without a word the next time.
     if (!g_guard.hidden && fork() == 0) { sigset_t none; (void)sigemptyset(&none); (void)sigprocmask(SIG_SETMASK, &none, NULL); (void)setsid(); execl(g_guard.exe, g_guard.exe, "--after", pid, times, g_guard.open, t_on, (char *)NULL); _exit(1); }
     signal(sig, SIG_DFL);
@@ -512,6 +513,9 @@ void pv_lx_guard(const uint8_t *log, size_t log_n, const uint8_t *name, size_t n
     keep(g_guard.name, sizeof g_guard.name, name, name_n);
     if (pv_lx_program() == 0 && t_answer.n < sizeof g_guard.exe) memcpy(g_guard.exe, t_answer.s, t_answer.n);
     drop(&t_answer);
+    // The first call loads a library, which a signal can't.
+    void *at[1];
+    (void)backtrace(at, 1);
     g_guard.before = before;
     g_guard.since = time(NULL);
     g_autofree char *dir = g_path_get_dirname(g_guard.log);

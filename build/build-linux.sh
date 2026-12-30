@@ -13,7 +13,7 @@ mkdir -p dist/linux; out="$PWD/dist/linux"
 { cat build/toolchain/clang-linux; sha256sum build/toolchain/linux-window.patch | sed 's/^/# /'; } > "$w/cc.new"
 if cmp -s "$w/cc.new" "$w/cc"; then rm "$w/cc.new"; else chmod +x "$w/cc.new"; mv "$w/cc.new" "$w/cc"; fi
 cp build/toolchain/linux-window.patch "$w/"
-"$w/with" "$HOME/.blood/bin/blood" build paperview.main -o dist/linux/paperview "$@"
+"$w/with" "$HOME/.blood/bin/blood" build paperview.main -o dist/linux/paperview --symbols "$@"
 
 rm -rf "$out/tree"
 app="$out/tree$lib"
@@ -21,6 +21,8 @@ mkdir -p "$app/lib" "$out/tree/usr/bin" "$out/tree/usr/share/applications" "$out
 mv "$out/paperview" "$app/paperview"
 bash build/linux-parts.sh "$app/lib"
 cp "$w/root/usr/lib/x86_64-linux-gnu/libwgpu_native.so" "$app/lib/"
+mkdir -p dist/symbols
+nm --defined-only "$app/paperview" | grep -i " [tw] " | sort | gzip -9 > "dist/symbols/Paperview-$version-linux.gz"
 strip "$app/paperview" "$app/lib/libwgpu_native.so"
 {
     echo "Paperview $version"; echo; cat LICENSE

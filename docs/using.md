@@ -322,10 +322,12 @@ An agent can't change, save, move, delete or sign anything through Paperview. It
 
 ## If it crashes
 
-Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. **Problem log** in Settings shows what happened. It also says why a file wouldn't open or save. The log stays on your PC, but it can contain file names.
+Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. To tell us about it, press **Report** in the message, or **Report a problem** in Settings at any time. That shows what would be sent: the version, whether it's Windows or Linux, and the last problems in the log, without file names. **Open the form** puts it in a bug report on GitHub, where you add what happened and send it yourself. It's public, and you need a GitHub account. Without one, **Copy** gives you the text to send another way.
+
+**Show the log** opens the folder with the whole problem log, which also says why a file wouldn't open or save. It stays on your PC, and does contain file names.
 
 What you hadn't saved comes back when you open the file again: text you typed, signatures, what you filled in, and changes to a PDF's pages. At most the last few seconds are missing. This doesn't work for a file from a zip or an email.
 
 ## What looks different from Office
 
-Paperview draws documents itself, so a long Word document can break its pages in other places than Word does, and a complex slide can look a little different. When a file asks for a font that isn't on your PC, another stands in for it. **Details** (Ctrl+I) says which are missing.
+Paperview is written in [Blood](https://blood-lang.org) and draws documents itself, so a long Word document can break its pages in other places than Word does, and a complex slide can look a little different. When a file asks for a font that isn't on your PC, another stands in for it. **Details** (Ctrl+I) says which are missing.

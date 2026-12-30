@@ -14,7 +14,7 @@ It installs for your Windows user, without admin rights, into `%LOCALAPPDATA%\Pr
 - Start menu and desktop shortcuts
 - an entry in Windows Settings, under Apps
 
-Windows doesn't let an app make itself the default. **Settings** in Paperview has **Choose in Windows Settings**, where you can pick it for each file type.
+Windows doesn't let an app make itself the default. **Default app** in Paperview's Settings has **Choose files…**, where you can pick it for each file type.
 
 ## Windows: the zip
 
@@ -48,11 +48,11 @@ Settings, signatures, earlier versions and unsaved edits are in `%LOCALAPPDATA%\
 
 ## Coming from 0.10 or older
 
-Up to 0.10, Paperview was another program, built on Electron. It finds this one as an update, or you run the installer over it. The first time it starts, this one brings over your theme, signatures, pinned folders, earlier versions of files, unsaved text, agents and their comments, and whether quick look and automatic updates were on.
+Up to 0.10, Paperview was another program, built on Electron. This one is written in Blood, to be smaller and faster. It finds this one as an update, or you run the installer over it. The first time it starts, this one brings over your theme, signatures, pinned folders, earlier versions of files, unsaved text, agents and their comments, and whether quick look and automatic updates were on.
 
 These start over: hidden folders, the width of the sidebar, the speed and voice of Read aloud, and where you were in each file. What you'd put on a page or filled in and not saved when it crashed doesn't come along either, so open that file and save it before you update.
 
-The older one's own copy stays in `%APPDATA%\Paperview`, or `~/.config/Paperview` on Linux, and nothing writes to it. To go back, uninstall Paperview without ticking the box and install [0.10.0](https://github.com/Taanviir/paperview/releases/tag/v0.10.0). Then switch **Agents** off and on, if you use them. Once you're sure, you can delete that folder.
+The older one's own copy stays in `%APPDATA%\Paperview`, or `~/.config/Paperview` on Linux, until you press **Delete…** beside **Older Paperview** in Settings. That leaves changes you never saved there. Earlier versions you delete here go there too. To go back, uninstall Paperview without ticking the box and install [0.10.0](https://github.com/Taanviir/paperview/releases/tag/v0.10.0). Then switch **Agents** off and on, if you use them. If you ran the older one from the zip, delete the folder you extracted yourself.
 
 ## Removing it
 

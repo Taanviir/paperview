@@ -27,26 +27,29 @@ fn dialog_head(mut v: ui.View<Msg>, title: str, l: Look, move shut: Msg) {
     }
 }
 
+priv fn about_more(s: State) -> f32 { (if s.installed { LINE } else { 0.0 }) + (if s.has_old { LINE } else { 0.0 }) }
+
 /// How many rows each group has, and the lines under them.
 priv fn first_rows(s: State) -> u64 { 2 + (if s.linux { 0 } else { 2 }) + (if s.installed { 1 } else { 0 }) }
 
 pub fn settings_view(s: State, mut v: ui.View<Msg>, l: Look) {
     if s.sheet is .Settings { news } && news { news_view(s, mut v, l); return }
-    let h = 24.0 + 38.0 + first_rows(s).to_f32() * LINE + 18.0 + 60.0 + (if s.installed { LINE } else { 0.0 }) + 24.0 + 25.0
+    let h = 24.0 + 38.0 + first_rows(s).to_f32() * LINE + 18.0 + 60.0 + about_more(s) + 24.0 + 25.0
     dialog(s, "prefs", 400.0, h, ui.Insets { left: 14.0, top: 14.0, right: 14.0, bottom: 10.0 }, .Settings, mut v, l) { mut v =>
         v.col("in", ui.Box { h: .Fill }) { mut v =>
             v.col("top", ui.Box { h: .Fixed { pt: 38.0 }, pad: ui.Insets { left: 6.0 } }) { mut v => dialog_head(mut v, "Settings", l, .Settings) }
             group(mut v, "one", first_rows(s).to_f32() * LINE, l) { mut v => first_group(s, mut v, l) }
             v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
-            group(mut v, "two", 52.0 + (if s.installed { LINE } else { 0.0 }), l) { mut v => about_group(s, mut v, l) }
+            group(mut v, "two", 52.0 + about_more(s), l) { mut v => about_group(s, mut v, l) }
             v.row("say", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", "", text_of_size(mut v, 12.5, l.muted)) }
             v.row("foot", ui.Box { h: .Fixed { pt: 25.0 }, align: .Center }) { mut v =>
-                quiet_word(mut v, "keys", "Keyboard shortcuts", l, .Keys)
+                quiet_word(mut v, "keys", "Shortcuts", l, .Keys)
                 v.space()
                 quiet_word(mut v, "news", "What's new", l, .News)
                 v.space()
                 quiet_word(mut v, "privacy", "Privacy", l, .Privacy)
-                if s.has_log { v.space(); quiet_word(mut v, "log", "Problem log", l, .ShowLog) }
+                v.space()
+                quiet_word(mut v, "report", "Report a problem", l, .Report)
             }
         }
     }
@@ -110,6 +113,7 @@ priv fn about_group(s: State, mut v: ui.View<Msg>, l: Look) {
         else if !(s.update is .Asking) && !(s.update is .Getting { .. }) { blue_word(mut v, "ask", "Check for updates", l, .UpdateAsk) }
     }
     if s.installed { setting(mut v, "auto", "Automatic updates", "Looks for a new version on GitHub every few hours, and gets it", 0.0, l) { mut v => switch_box(mut v, "on", "Automatic updates", s.auto_update, l, .SwitchUpdates) } }
+    if s.has_old { setting(mut v, "old", "Older Paperview", "Settings, signatures and earlier versions it left on this PC. Paperview has its own copies.", 8.0, l) { mut v => blue_word(mut v, "go", "Delete…", l, .DropOld) } }
 }
 
 priv fn news_view(s: State, mut v: ui.View<Msg>, l: Look) {

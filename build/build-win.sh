@@ -8,7 +8,10 @@ export BLOOD_CC="$HOME/.local/blood-win/bin/clang"
 mkdir -p dist
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' app/news.blood)
 grep -q "^    version: \"$version\"$" app/package.blood || { echo "app/package.blood and app/news.blood have different versions" >&2; exit 1; }
-blood build paperview.main --target x86_64-pc-windows-msvc -o dist/Paperview.exe "$@"
+blood build paperview.main --target x86_64-pc-windows-msvc -o dist/Paperview.exe --symbols "$@"
+# What build/where.py reads to say where a crash was. It has to be from the very build people get.
+mkdir -p dist/symbols
+mv dist/Paperview.pdb "dist/symbols/Paperview-$version.pdb"
 
 # Blood links a console program, and Windows opens a terminal beside one of those. This marks it as
 # a windowed one: the subsystem in its header goes from 3 to 2.
