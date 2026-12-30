@@ -64,8 +64,6 @@ void pv_shell_turn_arrows(uint32_t on);
 // Where the word at letter `at` starts and ends, for scripts that put no spaces between words.
 uint32_t pv_shell_word(const uint16_t *text, size_t text_n, int32_t at, int32_t *out, size_t n);
 void pv_shell_type_at(int32_t x, int32_t y, int32_t h);
-// The mouse's arrow while it's over the window: 0 the usual one, 1 for text, 2 a hand.
-void pv_shell_pointer(uint32_t kind);
 // 1 when the user asked Windows for fewer animations.
 uint32_t pv_shell_still(void);
 // A crash from here on goes to the log and starts the program again.

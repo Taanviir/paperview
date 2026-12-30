@@ -938,15 +938,6 @@ static void place_typing(HWND w) {
     (void)ImmReleaseContext(w, c);
 }
 
-static HCURSOR g_pointer;
-
-void pv_shell_pointer(uint32_t kind) {
-    g_pointer = kind == 0u ? NULL : LoadCursorW(NULL, (LPCWSTR)(kind == 1u ? IDC_IBEAM : IDC_HAND));
-    HWND w = ui_window();
-    POINT at;
-    if (w != NULL && GetCursorPos(&at) && WindowFromPoint(at) == w) SetCursor(g_pointer != NULL ? g_pointer : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
-}
-
 uint32_t pv_shell_still(void) {
     BOOL moves = TRUE;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0) && !moves ? 1u : 0u;
@@ -1085,7 +1076,6 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         return 0;
     }
     if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) wp = wheel_of(w, msg, wp);
-    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && g_pointer != NULL) { SetCursor(g_pointer); return TRUE; }
     if (msg == WM_RBUTTONDOWN) return 0;
     if (msg == WM_RBUTTONUP) {
         add_press(w, PRESS_RIGHT, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));

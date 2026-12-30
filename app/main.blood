@@ -2158,7 +2158,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 if w.session.scene.eph.caret is .Some(c) { caret = .Some((c.field, c.at.to_u64())) }
                 // A button that was clicked doesn't keep the keys: Space goes on turning the page.
                 else { drop_clicked(mut w.session.scene) }
+                let over = pointer_on(w.session.scene, s)
                 r.restore_slot(k, move w)
+                if over != pointed { pointed = over; let _ = r.with_window(.Main, { mut w => let _ = w.set_cursor(match over { .Arrow => ui.PointerCursor.Default, .Text => .Text, .Hand => .Pointer, .Sides => .ResizeEW }) }) }
             }
         }
         s.box_on = match caret { .Some(c) => box_named(c.0), .None => .None }
@@ -2225,8 +2227,6 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         looked_in = now_at
         if glide_on(mut s, ms) || pull_on(mut s, ms) { r.invalidate(.Main) }
         glides = is_gliding(s)
-        let over = if s.folder.is_none() && front(s) == .Page { s.pointer } else { Pointer.Arrow }
-        if over != pointed { pointed = over; winshell.Host.set_pointer(match over { .Arrow => 0, .Text => 1, .Hand => 2 }) }
         if now_at - faded_at > 60000000000 { faded_at = now_at; if made.with({ mut m => m.fade(now_at) }) { tidy_at = now_at } }
         let is_in = if s.folder is .Some(f) { f.dir.clone() } else { s.path.clone() }
         if is_in != last_in || searching(s) || s.waiting > 0 || finding(s) { last_in = is_in; tidy_at = now_at + 2000000000 }

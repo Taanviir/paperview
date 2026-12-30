@@ -36,6 +36,21 @@ test "an agent shows a file at a place, comments on it, and is told what it can'
         let y = top_of(s, x.spots[0].0) + x.spots[0].1.y.to_f32() * shown_zoom(s) * 4.0 / 3.0
         assert y > s.scroll && y < s.scroll + viewer_h(s) && x.spots[0].1.h > 20.0 && x.spots[0].1.h < 50.0
 
+        // A longer part is in the middle, all of it, and takes the place of the one before.
+        let _ = till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/long.txt\",\"line\":20,\"end_line\":35}"))
+        let .Some(z) = s.agents.passing else { assert false; return }
+        assert z.about.anchor.line == 20 && marks_on(s, z.spots[0].0).len() == 1 && marks_on(s, z.spots[0].0)[0].2 == Shape.Lines
+        let unit = shown_zoom(s) * 4.0 / 3.0
+        let last = z.spots[z.spots.len() - 1]
+        let over = top_of(s, z.spots[0].0) + z.spots[0].1.y.to_f32() * unit - s.scroll
+        let under = s.scroll + viewer_h(s) - top_of(s, last.0) - (last.1.y + last.1.h).to_f32() * unit
+        assert over >= 60.0 && under >= 0.0
+        let _ = till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/long.txt\",\"line\":3,\"comment\":\"Here.\"}"))
+        assert s.agents.passing.is_none() && s.agents.items.len() == 1
+        s.agents.all.clear()
+        renew(mut s)
+        s.right = .None
+
         assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"comment\":\"Look here.\"}", "7")) == "{\"id\":7,\"value\":{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"offered\":false,\"lost\":[]}}"
         assert s.path == "/d/a.md" && s.right == .Agents && said_here(s) == 1 && s.agents.active == s.agents.items[0].about.id && s.agents.items[0].spots.len() == 1
 

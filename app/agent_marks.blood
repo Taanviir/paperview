@@ -238,10 +238,12 @@ pub fn Desk.place_remarks(mut d: Desk, mut s: State) -> bool needs { std.tasks.T
         s.agents.known = [x.about.id.clone() for x in items]
         s.agents.known_for = s.path.clone()
         s.agents.items = move items
+        // The lines may have moved, in the file or on the page.
+        if std.mem.take(mut s.agents.passing) is .Some(r) { let x = d.find_place(mut s, r.about.clone(), mut read); if !x.lost && x.sheet.is_none() { s.agents.passing = .Some(move x) } }
         s.agents.placed = placing_of(s)
     }
     if std.mem.take(mut s.agents.go) is .Some(g) {
-        if g.comment != "" { go_to_remark(mut s, g.comment) }
+        if g.comment != "" { s.agents.passing = .None; go_to_remark(mut s, g.comment) }
         else if g.place is .Some(p) {
             let x = d.find_place(mut s, Comment { path: s.path.clone(), anchor: p.clone() }, mut read)
             if x.sheet is .Some(i) { s.todo.push(.Tab { index: i }); s.agents.go = .Some(move g) }
@@ -287,7 +289,11 @@ priv fn bring_remark(mut s: State, x: Remark) {
     let (i, m) = x.spots[0]
     let unit = shown_zoom(s) * 4.0 / 3.0
     let y = top_of(s, i) + m.y.to_f32() * unit
-    if y < s.scroll + 40.0 || std.f32.min(y + m.h.to_f32() * unit, y + 80.0) > s.scroll + viewer_h(s) - 40.0 { s.scroll = y - viewer_h(s) / 3.0 }
+    let (end, last) = x.spots[x.spots.len() - 1]
+    let tall = top_of(s, end) + (last.y + last.h).to_f32() * unit - y
+    let view = viewer_h(s)
+    // In the middle, or from its start when it's longer than the view.
+    if y < s.scroll + 40.0 || y + std.f32.min(tall, view - 100.0) > s.scroll + view - 40.0 { s.scroll = y - std.f32.clamp((view - tall) / 2.0, 60.0, std.f32.max(view / 3.0, 60.0)) }
     let left = page_left(s, i) + m.x.to_f32() * unit
     if !x.band && (left > viewer_w(s) - 40.0 || left + m.w.to_f32() * unit < 40.0) { s.scroll_x += left - 40.0 }
     settle(mut s)
@@ -308,12 +314,18 @@ pub fn remark_at(s: State, x: f32, y: f32) -> str {
     ""
 }
 
-/// What of the comments shows on page `i`: where, whether it stands out, and whether it's a line around it.
-fn marks_on(s: State, i: u64) -> Vec<(Mark, bool, bool)> {
-    let out: Vec<(Mark, bool, bool)> = []
+/// How a place shows: as a pen's mark over words, a line around it, or whole lines of code.
+@derive(Copy, Eq)
+pub enum Shape { Words, Box, Lines }
+
+priv fn shape_of(r: Remark) -> Shape { if r.area { .Box } else if r.band { .Lines } else { .Words } }
+
+/// What of the comments shows on page `i`: where, whether it stands out, and how.
+fn marks_on(s: State, i: u64) -> Vec<(Mark, bool, Shape)> {
+    let out: Vec<(Mark, bool, Shape)> = []
     if !takes_marks(s) { return out }
-    for r in s.agents.items { for (k, m) in r.spots { if k == i { out.push((m, r.about.id == s.agents.active, r.area)) } } }
-    if s.agents.passing is .Some(r) { for (k, m) in r.spots { if k == i { out.push((m, true, r.area)) } } }
+    for r in s.agents.items { for (k, m) in r.spots { if k == i { out.push((m, r.about.id == s.agents.active, shape_of(r))) } } }
+    if s.agents.passing is .Some(r) { for (k, m) in r.spots { if k == i { out.push((m, true, shape_of(r))) } } }
     out
 }
 

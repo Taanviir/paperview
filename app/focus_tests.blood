@@ -143,3 +143,21 @@ test "the files in the sidebar are one stop for Tab, and the arrows go through t
     assert !on_list(s)
     for n in ["a.txt", "b.pdf", "c.txt"] { assert !said.contains(n) }
 }
+
+test "the mouse's arrow is a hand over what can be clicked, and a bar in a text box" {
+    let s = State { win_w: 1000.0, win_h: 800.0, path: "/d/a.pdf", sidebar: true, pins: ["/d"] }
+    s.tree = Tree { root: "/d" }
+    s.leaves.push(Leaf { w: 800.0, h: 1000.0 })
+    s.doc.pages.push(page.Page { w: 600.0, h: 750.0 })
+    let w = ui.Scene.open<Msg>(4096, s.win_w, s.win_h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for (search, x, y, want) in [(false, 20.0f32, 20.0f32, Pointer.Hand), (false, side_w(s), 400.0, .Sides), (false, 700.0, 400.0, .Arrow), (true, 0.0, 0.0, .Text)] {
+        let to = (x, y)
+        if search { send(mut s, .QuickOpen); if s.quick is .Some(q) { let b = search_box(s, q); to = (b.0 + 60.0, b.1 + 20.0) } }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x: to.0, y: to.1 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert pointer_on(w, s) == want
+    }
+}

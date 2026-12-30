@@ -129,14 +129,24 @@ priv fn said_view(s: State, r: Remark, i: u64, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
+priv fn lines_mark(mut v: ui.View<Msg>, name: str, n: u64, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    v.row_at(name, n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: std.f32.max(y, 0.0) } }) { mut v => v.rect("m", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ink) }) }) }
+}
+
 /// The comments' places on a page, over its picture. What a picture was marked with already is left out.
 fn said_marks(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
     let done = s.leaves[i].lit != 0 && s.leaves[i].lit == lit_on(s, i)
     let n: u64 = 0
-    for (m, on, area) in marks_on(s, i) {
+    for (m, on, shape) in marks_on(s, i) {
         if n > 700 { break }
         n += 1
-        if area {
+        if shape == .Lines {
+            // Lines that go on over the page's end meet those of the next one.
+            let top = snap(s, m.y.to_f32() * unit)
+            let high = (if m.y + m.h > s.doc.pages[i].h - 0.5 { snap(s, shown_size(s, i).1) } else { snap(s, (m.y + m.h).to_f32() * unit) }) - top
+            if !done { lines_mark(mut v, "said", n, 0.0, top, m.w.to_f32() * unit, high, ui.Color.from_rgb(0xffcd28, if s.dark { if on { 0.055 } else { 0.03 } } else if on { 0.2 } else { 0.1 })) }
+            lines_mark(mut v, "bar", n, snap(s, s.scroll_x), top, 3.0, high, ui.Color.from_rgb(0xe89600, if on { 1.0 } else { 0.5 }))
+        } else if shape == .Box {
             let edge = v.style(ui.Style { border: .Some(ui.Color.from_rgb(0xe89600, 1.0)), border_w: 2.0, radius: 6.0, bg: if on { .Some(ui.Color.from_rgb(0xffcd28, 0.05)) } else { .None } })
             v.row_at("box", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(m.x.to_f32() * unit, 0.0), top: std.f32.max(m.y.to_f32() * unit, 0.0) } }) { mut v => v.rect("m", ui.Box { w: .Fixed { pt: m.w.to_f32() * unit }, h: .Fixed { pt: m.h.to_f32() * unit }, style: edge }) }
         } else if !done { mark(mut v, "said", n, m, unit, ui.Color.from_rgb(0xffcd28, if s.dark && s.what == .Text { if on { 0.16 } else { 0.08 } } else if on { 0.5 } else { 0.34 })) }

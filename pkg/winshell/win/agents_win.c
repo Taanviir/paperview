@@ -531,6 +531,15 @@ static uint32_t overlay(HWND w, HICON icon, const wchar_t *what) {
 
 static bool g_called;
 
+// Brings the window before the others and leaves the keyboard where it is, so what's being typed elsewhere goes on.
+static void bring_up(HWND w) {
+    WINDOWPLACEMENT p = { .length = sizeof p };
+    if (IsIconic(w) && GetWindowPlacement(w, &p)) (void)ShowWindow(w, (p.flags & WPF_RESTORETOMAXIMIZED) != 0u ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE);
+    // Windows keeps a window behind the one that's in use, unless it was above all others.
+    UINT how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    if (SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, how)) (void)SetWindowPos(w, HWND_NOTOPMOST, 0, 0, 0, 0, how);
+}
+
 uint32_t pv_shell_attention(uint32_t rgb, const uint16_t *what, size_t what_n, uint32_t flash) {
     NEED(what != NULL && what_n > 0u && what[what_n - 1u] == 0u);
     uint64_t at = 0u;
@@ -542,7 +551,8 @@ uint32_t pv_shell_attention(uint32_t rgb, const uint16_t *what, size_t what_n, u
     HICON icon = dot_make(rgb);
     rc = icon != NULL ? overlay(w, icon, W(what)) : last_error();
     if (icon != NULL) DestroyIcon(icon);
-    if (flash != 0u) (void)FlashWindowEx(&(FLASHWINFO){ .cbSize = sizeof(FLASHWINFO), .hwnd = w, .dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG });
+    if (flash == 0u) bring_up(w);
+    else (void)FlashWindowEx(&(FLASHWINFO){ .cbSize = sizeof(FLASHWINFO), .hwnd = w, .dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG });
     return rc;
 }
 
