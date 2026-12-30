@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 
 // ---------- the files ----------
 
-const tabs = [...document.querySelectorAll('[role=tab]')];
+const tabs = [...document.querySelectorAll('.files [role=tab]')];
 const shots = [...document.querySelectorAll('#shot img')];
 let at = 0;
 
@@ -25,6 +25,17 @@ document.addEventListener('keydown', (e) => {
 });
 // The rest load once the page is there, so a click doesn't wait.
 addEventListener('load', () => shots.forEach((s) => (s.loading = 'eager')));
+
+// ---------- installing on Linux ----------
+
+$('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('command').textContent);
+    $('copy').textContent = 'Copied';
+    setTimeout(() => ($('copy').textContent = 'Copy'), 2000);
+  } catch { getSelection().selectAllChildren($('command')); }
+};
+if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) document.querySelector('.install').open = true;
 
 // ---------- the signature ----------
 
