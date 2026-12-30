@@ -168,12 +168,12 @@ test "found: editing starts behind the cards" {
     }
 }
 
-test "found: Ctrl+G at a folder with no file open leaves an empty window" {
+test "Ctrl+G at a folder with no file open stays there" {
     let s = State { win_w: 1100.0, win_h: 760.0 }
     s.tree.root = "/d"
     s.folder = .Some(cards(3))
     send(mut s, .Browse)
-    assert s.folder.is_none() && s.path == "" && s.todo.is_empty()
+    assert s.folder.is_some()
 }
 
 test "found: the cards' pictures stay with the graphics card each time the cards go away" {
@@ -222,7 +222,7 @@ test "found: text is edited in half a window, with nothing in the other half" {
     }
 }
 
-test "found: a double-click on the second file's video takes its bar away" {
+test "a double-click on the second file's video leaves its bar, and plays on" {
     provide { media.Player.Memory } {
         media.MemoryPlayer.add("/d/v.mp4", media.Clip { duration: 9.0 })
         let s = a_pdf(3)
@@ -232,8 +232,7 @@ test "found: a double-click on the second file's video takes its bar away" {
         fit_aside(mut s)
         assert tools_h(s.beside[0]) == 40.0
         send(mut s, .Aside { act: std.Box.new(Msg.Cinema) })
-        send(mut s, .Escape)
-        assert in_cinema(s.beside[0]) && tools_h(s.beside[0]) == 0.0 && s.screen == .Window
+        assert !in_cinema(s.beside[0]) && tools_h(s.beside[0]) == 40.0 && s.beside[0].todo == [Todo.Player { ask: .PlayPause }]
     }
 }
 
@@ -246,7 +245,7 @@ test "found: a page beside the open file lies over the settings" {
     fit_aside(mut s)
     assert s.sheet != .None && !s.beside[0].covered
     s.sheet = .None
-    s.over = .Sure(Question { ask: "", why: "", yes: "", then: .Forget })
+    s.over = .Sure(Question { ask: "", why: "", yes: "", then: .Switch })
     fit_aside(mut s)
     assert s.beside[0].covered
 }
@@ -260,8 +259,14 @@ test "found: thinking about comparing closes the second file" {
     assert !s.pair && s.compare.is_none()
 }
 
-test "found: full screen is forgotten by a presentation" {
+test "a presentation goes back to a full screen" {
     let s = a_pdf(3)
+    send(mut s, .FullScreen)
+    send(mut s, .Present)
+    send(mut s, .PresentStep { forward: true })
+    assert slide_at(s) == 1
+    send(mut s, .Escape)
+    assert s.screen == .Full
     send(mut s, .FullScreen)
     send(mut s, .Present)
     send(mut s, .Escape)
@@ -296,15 +301,15 @@ test "found: a tip stays when its button has gone" {
     assert match s.tip { .Some(t) => t.shown, .None => false }
 }
 
-test "found: yes to a question about one file is taken for the one that's open now" {
+test "yes to a question about one file is for that file, whichever is open by then" {
     let s = a_pdf(3)
     s.history = true
-    send(mut s, .History { ask: .Forget })
+    send(mut s, .History { ask: .Forget { path: "/d/b.pdf" } })
     assert match s.over { .Sure(q) => q.ask.contains("b.pdf"), _ => false }
     // Another file that was slow to read comes up.
     s.path = "/d/c.pdf"
     send(mut s, .Sure)
-    assert s.todo == [Todo.History { ask: .Forget }]
+    assert s.todo == [Todo.History { ask: .Forget { path: "/d/b.pdf" } }]
 }
 
 test "found: a file that takes long to open can't be called off" {
@@ -327,7 +332,7 @@ test "found: a drawn signature doesn't count as being in the middle of something
 
 // ---- answers from elsewhere ----
 
-test "found: a second video on a slide takes the place of the one being got ready" {
+test "a video on a slide keeps its place when another is clicked before it plays" {
     let s = a_pdf(1)
     s.what = .Slides
     s.unpacking = ""
@@ -335,39 +340,59 @@ test "found: a second video on a slide takes the place of the one being got read
     follow_link(mut s, "${slides.CLIP}a.mp4")
     s.unpacking = "/tmp/1/a.mp4"
     follow_link(mut s, "${slides.CLIP}b.mp4")
-    // `take_clip` turns b down as a is on its way, and a then starts here.
-    assert match s.clip_at { .Some(c) => c.1.x == 300.0, .None => false }
+    assert match s.clip_at { .Some(c) => c.1.x == 10.0, .None => false }
 }
 
-test "found: work is taken for saved when its file is renamed and the copy then fails" {
+test "work is still unsaved when its file is renamed and the copy then fails" {
     let s = a_pdf(3)
     s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 1.0, y: 1.0, w: 9.0, h: 9.0 })
     s.saving = .Some(Saving { to: "/d/new.pdf", of: "/d/b.pdf" })
     follow_move(mut s, "/d/b.pdf", "/d/z.pdf")
     copied(mut s, "/d/new.pdf", false)
-    assert s.toast.contains("couldn't be saved") && s.stamps.len() == 1 && !s.changed
+    assert s.toast.contains("couldn't be saved") && s.stamps.len() == 1 && s.changed
     send(mut s, .Close)
-    assert s.quitting
+    assert !s.quitting && leaving(s) == .Some(.Quit)
 }
 
-test "found: Save on closing two files saves one and closes" {
+test "Save on closing two files saves both" {
     let s = a_pdf(3)
     s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 1.0, y: 1.0, w: 9.0, h: 9.0 })
-    s.drafts.push(Draft { path: "/d/notes.txt", edit: Edit { e: open_editor("typed", Format {}) } })
-    // "Save your changes to 2 files?", Save, and a name for the copy.
-    s.saving = .Some(Saving { to: "/d/new.pdf", of: "/d/b.pdf", then: .Some(.Quit) })
-    copied(mut s, "/d/new.pdf", true)
-    assert s.todo.contains(Todo.Quit) && s.drafts.len() == 1
+    s.what = .Pages
+    s.signable = true
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Host.Memory } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/notes.txt", std.bytes.of_str("one"))?
+        let t = State { path: "/d/notes.txt" }
+        start_edit(mut t)
+        if std.mem.take(mut t.edit) is .Some(d) { d.e.typed("typed "); s.drafts.push(Draft { path: "/d/notes.txt", edit: move d }) }
+        s.changed = true
+        send(mut s, .Close)
+        assert leaving(s) == .Some(.Quit)
+        save_all(mut s)
+        assert std.sys.Fs.read_text("/d/notes.txt")? == "typed one" && s.drafts.is_empty()
+        // It asks for the copy's name, and closes once that's written.
+        assert s.over is .Move(p) && match p.copy { .Some(c) => c.leave == .Some(.Quit), .None => false }
+        s.over = .None
+        s.changed = false
+        s.saving = .Some(Saving { to: "/d/new.pdf", of: "/d/b.pdf", then: .Some(.Quit) })
+        copied(mut s, "/d/new.pdf", true)
+        assert s.quitting
+    }
 }
 
-test "found: a picture chosen for one file lands on the next" {
-    let s = a_pdf(1)
-    s.path = "/d/notes.txt"
-    s.what = .Text
-    s.fit = false
-    // Linux's dialog doesn't hold up the window, so another file can be open when it's answered.
-    place_photo(mut s, page.Picture { w: 2, h: 1, rgba: [1, 2, 3, 255, 4, 5, 6, 255] })
-    assert !s.signable && s.stamps.len() == 1 && s.changed
+test "a picture chosen for one file doesn't land on the next" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory } {
+        std.sys.Fs.write_atomic("/a.png", image.png_encode(image.Image { w: 9, h: 6, pixels: Vec.filled<u8>(9 * 6 * 4, 255) })?.view_of())?
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        // Linux's dialog doesn't hold up the window, so another file can be open when it's answered.
+        for (of, n) in [("/d/a.pdf", 0u64), ("/d/b.pdf", 1u64)] {
+            let s = a_pdf(1)
+            s.fit = false
+            chosen(mut s, Desk {}, jobs, .Photo { of: of.clone() }, "/a.png")
+            assert s.stamps.len() == n && s.changed == (n == 1)
+        }
+    }
 }
 
 test "found: back to a file that's gone, then forward, is the file that's open" {
@@ -394,6 +419,7 @@ priv fn read_again(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.folder = move front
     s.sheet = sheet
     back_to_spot(mut s)
+    if presenting(s) { show_presented(mut s) }
 }
 
 test "found: a file saved by another program takes away what the user was at" {
@@ -440,7 +466,7 @@ test "found: a file saved by another program takes away what the user was at" {
     }
 }
 
-test "found: a presentation is left on a page the file no longer has" {
+test "a presentation goes to the last page when the file has become shorter" {
     provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/a.pdf", pdf_of(5).view_of())?
@@ -455,8 +481,12 @@ test "found: a presentation is left on a page the file no longer has" {
         send(mut s, .CheckDisk)
         assert s.todo.contains(Todo.CheckDisk)
         read_again(mut s, mut r, mut desk)
-        // `viewer` then asks for the size of page 5 of 2, and the program stops.
-        assert s.screen == .Present { at: 4 } && s.leaves.len() == 2
+        assert slide_at(s) == 1 && s.leaves.len() == 2
+        let w = ui.Scene.open<Msg>(4096, 1100.0, 800.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        send(mut s, .PresentStep { forward: false })
+        assert slide_at(s) == 0
     }
 }
 

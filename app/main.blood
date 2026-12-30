@@ -43,7 +43,7 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.clip_at = .None
     s.moving = .None
     s.paging = .None
-    if in_cinema(s) { s.screen = .Window }
+    if in_cinema(s) { s.screen = behind(s) }
     if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
     s.web = .None
     s.web_pdf = .None
@@ -1414,7 +1414,7 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
             .SaveIn => winshell.Host.open_dialog("Save in", .Some(save_dir(s)), true, false)?
             .AddPdf => winshell.Host.open_dialog("Add a PDF", .Some(save_dir(s)), false, false)?
             .Signature => winshell.Host.open_dialog("Choose a picture of your signature", .None, false, false)?
-            .Photo => winshell.Host.open_dialog("Choose a picture", .None, false, false)?
+            .Photo { .. } => winshell.Host.open_dialog("Choose a picture", .None, false, false)?
             .Print { path } => { winshell.Host.print_file(path, base_name(s.path))?; [] }
             _ => []
         }
@@ -1443,7 +1443,10 @@ priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Aski
         .Open { .. } => s.todo.push(.OpenPath { path: path.clone() })
         .SaveIn => save_in(mut s, path)
         .Signature => load_signature(mut s, path)
-        .Photo => add_photo(mut s, desk.places, path)
+        .Photo { of } => {
+            if of != s.path { s.toast = "Another file is open now, so nothing was added."; return }
+            add_photo(mut s, desk.places, path)
+        }
         .Copy { of } => {
             if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
             write_away(mut s, desk, jobs, path, false, .Some(take_leave(mut s) ?? .Open { path: path.clone() }))
@@ -1594,7 +1597,11 @@ priv fn save(mut s: State) needs { winshell.Host } {
 /// Saves what's open, and goes on to what was asked for when it was still unsaved.
 priv fn save_all(mut s: State) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
     let quit = leaving(s) == .Some(.Quit)
-    if s.edit.is_none() && !(quit && !s.changed && s.drafts.len() > 0) { save(mut s); return }
+    if s.edit.is_none() && !(quit && !s.changed && s.drafts.len() > 0) {
+        if quit && !save_drafts(mut s) { let _ = take_leave(mut s); return }
+        save(mut s)
+        return
+    }
     // What went wrong is behind the question, so that goes either way.
     let good = (s.edit.is_none() || save_edit(mut s, false)) && (!quit || save_drafts(mut s))
     if take_leave(mut s) is .Some(next) { if good { s.todo.push(next.todo()) } }
@@ -1640,6 +1647,7 @@ priv fn copied(mut s: State, to: str, good: bool) {
     if s.quit_after { s.quit_after = false; let sink = ui.Cmds<Msg>.new(); on(mut s, .Close, mut sink); return }
     s.todo.push(.Reread)
     // Whoever has gone on to something else since stays there.
+    if then == .Some(.Quit) { let sink = ui.Cmds<Msg>.new(); on(mut s, .Close, mut sink); return }
     if then is .Some(next) { if s.path == of && !s.changed { s.todo.push(next.todo()) } }
 }
 
@@ -2324,7 +2332,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         }
                         if presenting(s) {
                             s.fit = true
-                            s.screen = .Present { at: if how.end && s.leaves.len() > 0 { s.leaves.len() - 1 } else { 0 } }
+                            s.screen = .Present { at: if how.end && s.leaves.len() > 0 { s.leaves.len() - 1 } else { 0 }, full: behind(s) == .Full }
                             show_presented(mut s)
                             if s.leaves.is_empty() { leave_screen(mut s) }
                         }
@@ -2380,6 +2388,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     s.sheet = sheet
                     back_to_spot(mut s)
                     if std.mem.take(mut s.keep_scroll) is .Some(y) { s.scroll = y; settle(mut s) }
+                    if presenting(s) { show_presented(mut s) }
                     s.seen = stamp_of(s.path)
                     if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                 }
@@ -2423,7 +2432,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
                 .OpenLink { url } => { try { winshell.Host.open_url(url)? } catch { e => s.toast = e.text("the link") } }
                 .KeepSignature => keep_signature(mut s)
-                .AddPicture => ask_file(mut s, .Photo)
+                .AddPicture => ask_file(mut s, .Photo { of: s.path.clone() })
                 .ReplaceInPdf => {
                     let want: Option<Swap> = match s.pdf.swap { .Some(w) => .Some(Swap { find: w.find.clone(), by: w.by.clone(), case: w.case, whole: w.whole }), .None => .None }
                     if want is .Some(w) {
@@ -2512,7 +2521,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         let at: Option<KeptAt> = match s.compare { .Some(c) => c.version, .None => .None }
                         if at is .Some(v) { let _ = versions.try_send(.Restore { path: s.path.clone(), id: v.id }) }
                     }
-                    .Forget => { let _ = versions.try_send(.Forget { path: s.path.clone() }); end_compare(mut s); clear_before() }
+                    .Forget { path } => { let _ = versions.try_send(.Forget { path: path.clone() }); if path == s.path { end_compare(mut s); clear_before() } }
                     .Switch => {
                         s.history = !s.history
                         if !s.history && (match s.compare { .Some(c) => c.version.is_some(), .None => false }) { end_compare(mut s) }
