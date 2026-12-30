@@ -297,3 +297,16 @@ test "line endings that change on the disk are kept, each line's own" {
         assert std.sys.Fs.read_text("/n.txt")? == "XYZone\r\ntwo\r\nfour\r\n"
     }
 }
+
+test "undoing what came back after a crash leaves the caret where it was" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.write_text("/n.txt", "one\ntwo\nthree")?
+        keep_edits("/n.txt", "ZERO\none\ntwo\nthree", hash_of(std.bytes.of_str("one\ntwo\nthree").view_of()))?
+        let s = State { path: "/n.txt" }
+        start_edit(mut s)
+        let .Some(d) = s.edit else { assert false; return }
+        assert s.changed && d.e.caret == Pos {}
+        d.act(.Undo, 300.0)
+        assert d.e.text() == "one\ntwo\nthree" && d.e.caret == Pos {} && d.e.anchor == Pos {}
+    }
+}
