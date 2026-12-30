@@ -189,7 +189,7 @@ priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("si
 
 priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
     let current = r.path == s.path && s.folder.is_none()
-    let on = s.side_focus && (if s.side_on == "" { current } else { s.side_on == r.path })
+    let on = list_marked(s) && (if s.side_on == "" { current } else { s.side_on == r.path })
     let mark = changed_file(s, r.path)
     let tint = match mark { .Some(f) => if f.letter == "!" || f.kind == .Deleted { l.gone } else if f.kind == .New { l.fresh } else { l.edited }, .None => if r.is_dir && s.git.folders.contains(r.path) { l.edited } else { l.text } }
     let count = if r.is_dir { match repo_at(s, r.path) { .Some(g) => g.files.len(), .None => 0 } } else { 0 }
@@ -649,7 +649,7 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
 
 priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     let c = f.cards[i]
-    let on = i == f.on && !s.side_focus
+    let on = i == f.on && !list_marked(s)
     let picked = f.picked.contains(c.path)
     let target = c.is_dir && drop_on(s) == c.path
     let now = on || picked || c.path == s.path
@@ -1317,7 +1317,7 @@ fn side_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Something of Paperview's is open that's typed in, or used with the keys.
-pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || s.boxed || s.find.is_some() || s.side_focus || s.sheet != .None }
+pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || in_box(s) || s.find.is_some() || on_list(s) || s.sheet != .None }
 
 /// A menu, over a clear sheet that closes it.
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
@@ -1541,7 +1541,7 @@ priv fn pdf_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     v.key(.Char { ch: 'b' }, ctrl, .Pdf { act: .Bold })
     v.key(.Char { ch: 'i' }, ctrl, .Pdf { act: .Italic })
-    if is_typing(s) || s.boxed { return }
+    if is_typing(s) || in_box(s) { return }
     v.key(.Char { ch: 'h' }, ctrl, .Pdf { act: .Replace })
     v.key(.Char { ch: 'y' }, ctrl, .Pdf { act: .Redo })
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Pdf { act: .Redo })
@@ -1593,12 +1593,12 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.F { n: n }, ui.Mods {}, plain.clone())
         v.key(.F { n: n }, ui.Mods { shift: true }, shifted.clone())
     }
-    if (s.folder.is_some() || s.side_focus) && !over(s) && !s.boxed {
+    if (s.folder.is_some() || on_list(s)) && !over(s) && !in_box(s) {
         v.key(.Char { ch: 'x' }, ctrl, .CutOn)
         v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
         if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .RenameOn) }
     }
-    if s.side_focus && s.quick.is_none() && !s.boxed {
+    if on_list(s) && s.quick.is_none() && !in_box(s) {
         side_keys(s, mut v)
     } else if s.folder.is_some() && s.quick.is_none() {
         v.key(.Space, ctrl, .CardSelect)
@@ -1616,7 +1616,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'v' }, both, .Web { ask: .Code })
     v.key(.Char { ch: 's' }, ctrl, .Save)
     v.key(.Char { ch: 'u' }, both, .ReadAloud)
-    if !s.boxed && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
+    if !in_box(s) && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
     v.key(.Escape, ui.Mods {}, .Escape)
     if !writes { v.key(.Enter, ui.Mods {}, .Enter) }
     if s.quick.is_some() { v.key(.Enter, ctrl, .QuickBeside) }
@@ -1634,7 +1634,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Left, ctrl, .AloudStep { forward: false })
         v.key(.Right, ctrl, .AloudStep { forward: true })
     }
-    if s.playing.is_some() && !over(s) && s.folder.is_none() && !s.side_focus && !s.boxed {
+    if s.playing.is_some() && !over(s) && s.folder.is_none() && !on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'f' }, ui.Mods {}, .Cinema)
         v.key(.Char { ch: 'm' }, ui.Mods {}, .Player { ask: .Mute })
         v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
@@ -1642,9 +1642,9 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     if presenting(s) {
         for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
         for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
-    } else if s.side_focus && !s.boxed {
+    } else if on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
-    } else if s.boxed {
+    } else if in_box(s) {
         // A box of one line has no use for these.
         if s.find.is_some() && s.edit.is_none() && s.web.is_none() && s.quick.is_none() {
             v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })

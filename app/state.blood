@@ -605,12 +605,11 @@ pub struct State {
     pub side_scroll: f32 = 0.0
     /// How far the list or the cards were scrolled when their scrollbar was taken hold of.
     pub thumb_from: f32 = 0.0
-    /// The keyboard is on the list, on this row.
-    pub side_focus: bool = false
-    /// A text box has the keyboard, so letters and the keys that edit text are its own.
-    pub boxed: bool = false
+    /// Asked through `on_list` and `in_box`.
+    pub keyboard: Keyboard = .Page
     /// The window is to close once the copy being written is saved.
     pub quit_after: bool = false
+    /// The row of the list the keyboard is on.
     pub side_on: str = ""
     pub side_next: str = ""
     pub pins: Vec<str> = []
@@ -932,12 +931,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Click { row } => {
             if row >= s.tree.rows.len() { return }
-            s.side_focus = true
+            s.keyboard = .List
             s.side_on = s.tree.rows[row].path.clone()
             on(mut s, .SideGo, mut cmds)
         }
         .Arrow { right } => {
-            if s.side_focus { let _ = side_fold(mut s, right); return }
+            if on_list(s) { let _ = side_fold(mut s, right); return }
             let by: f32 = if right { 80.0 } else { -80.0 }
             if s.table.is_some() { slide(mut s, by, 0.0) }
             else if s.playing.is_some() { s.todo.push(.Player { ask: .By { seconds: if right { 5.0 } else { -5.0 } } }) }
@@ -1244,7 +1243,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // Deleting for good takes a click.
             if (s.over is .Delete(_)) || (s.over is .Sure(_)) { s.over = .None; return }
             if (s.over is .Setup(_)) { on(mut s, .SetupGo { forward: true }, mut cmds); return }
-            if s.side_focus && s.quick.is_none() { on(mut s, .SideGo, mut cmds); return }
+            if on_list(s) && s.quick.is_none() { on(mut s, .SideGo, mut cmds); return }
             if s.quick is .Some(q) { if q.inside is .Some(d) { let to = d.on; deep_go(mut s, to); return }; let at = q.on; on(mut s, .QuickPick { index: at }, mut cmds) }
             else if s.folder is .Some(f) { let at = f.on; card_go(mut s, at) }
             else if s.password.is_some() { s.todo.push(.Unlock) }
@@ -1504,7 +1503,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .TablePoint { x, y, clicks, more } => {
-            s.side_focus = false
+            off_list(mut s)
             let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
             point_agents(mut s, x, y)
             if clicks > 0 { click_agents(mut s) }
@@ -1573,7 +1572,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Highlight => { let _ = mark_selected(mut s, .Highlight) }
         .MarkSelected { how } => { let _ = mark_selected(mut s, how) }
-        .Typed { what, did } => { if type_in(mut s, what, did) is .Some(m) { on(mut s, m.clone(), mut cmds) } }
+        .Typed { what, did } => { to_box(mut s); if type_in(mut s, what, did) is .Some(m) { on(mut s, m.clone(), mut cmds) } }
         .StampText { text } => {
             let .Some(k) = s.picked else { return }
             if k >= s.stamps.len() { return }
@@ -1606,7 +1605,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.picked is .Some(k) { drop_stamp(mut s, k) }
         }
         .Undo if s.edit.is_some() => edit_act(mut s, .Undo)
-        .Undo if can_undo(s) && s.folder.is_none() && !s.side_focus => step_past(mut s, true)
+        .Undo if can_undo(s) && s.folder.is_none() && !on_list(s) => step_past(mut s, true)
         .Undo => s.todo.push(.UndoMove)
         .PagesOpen => s.todo.push(.Pages)
         .Pages { act } => { pages_act(mut s, act); if act == .Add { cmds.focus(quick_field()) } }
@@ -1626,7 +1625,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.quick = .None
             s.over = .Leave(.Quit)
         }
-        .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks); if clicks > 0 { refocus(s, mut cmds) } }
+        .Point { x, y, clicks } => { if clicks > 0 { off_list(mut s) }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks); if clicks > 0 { refocus(s, mut cmds) } }
         .PressAt { x, y, ctrl, shift, clicks } => press(mut s, x, y, ctrl, shift, clicks)
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
@@ -1638,7 +1637,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if y < bar_h(s) && x >= px && x < px + pw { on(mut s, .NameMenu, mut cmds); return }
             let at = under(s, x, y)
             if thing_at(s, at) is .Some(t) {
-                if at is .Row { .. } { s.side_focus = true; s.side_on = t.0.clone() }
+                if at is .Row { .. } { s.keyboard = .List; s.side_on = t.0.clone() }
                 let m = file_menu(s, at, t.0, t.1)
                 show_menu(mut s, move m, x, y)
             } else if s.table is .Some(_) && x >= side_room(s) && x < side_room(s) + viewer_w(s) && y > s.win_h - viewer_h(s) && y < s.win_h - tabs_h(s) && s.folder.is_none() && s.sheet == .None && s.compare.is_none() {
@@ -1673,7 +1672,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if paths.len() > 0 { s.todo.push(.OpenPath { path: paths[0].clone(), how: How { outside: true } }) }
         }
         .MenuKey => {
-            if s.side_focus { if side_row(s) is .Some(i) {
+            if on_list(s) { if side_row(s) is .Some(i) {
                 let m = file_menu(s, .Row { i: i }, s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)
                 let y = list_top(s) + (i + 1).to_f32() * row_h(s) - s.side_scroll
                 show_menu(mut s, move m, 40.0, y)
@@ -1715,7 +1714,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let path = s.tree.rows[i].path.clone()
             if !s.tree.rows[i].is_dir { s.side_next = ""; s.folder = .None; s.sheet = .None; if path != s.path { s.todo.push(.OpenPath { path: path }) }; return }
             // Once more goes into what's shown.
-            if s.folder is .Some(f) { if f.dir == path { s.side_focus = false; return } }
+            if s.folder is .Some(f) { if f.dir == path { off_list(mut s); return } }
             if !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
             s.todo.push(.Browse { dir: path })
         }
@@ -1810,7 +1809,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CutOn => { if thing_on(s) is .Some(t) { let all = with_picked(s, t.0); on(mut s, .Cut { paths: all }, mut cmds) } }
         .Paste { dir } => { if s.cut.is_empty() { s.toast = "Nothing is cut. Select a file and press Ctrl+X first." } else { s.todo.push(.Move { paths: s.cut.clone(), dir: dir.clone(), undo: false }) } }
         .PasteHere => {
-            let dir = if s.side_focus { match thing_on(s) { .Some(t) => if t.1 { t.0.clone() } else { dir_name(t.0) }, .None => s.tree.root.clone() } } else if s.folder is .Some(f) { f.dir.clone() } else { return }
+            let dir = if on_list(s) { match thing_on(s) { .Some(t) => if t.1 { t.0.clone() } else { dir_name(t.0) }, .None => s.tree.root.clone() } } else if s.folder is .Some(f) { f.dir.clone() } else { return }
             on(mut s, .Paste { dir: dir }, mut cmds)
         }
         .MoveAsk { paths } => { open_panel(mut s, paths); cmds.focus(panel_field()) }
@@ -2040,10 +2039,31 @@ pub fn leaving(s: State) -> Option<Next> { match s.over { .Leave(n) => .Some(n.c
 
 /// What the keyboard is on: the list's row or the card. And whether it's a folder.
 /// The keyboard goes to a box, and no longer to the list.
-fn into_box(mut s: State) { s.side_focus = false; s.boxed = true }
+fn into_box(mut s: State) { s.keyboard = .Box { back: false } }
+
+/// Where the keys go: to the page or the cards, the list, or a box that's typed in. `back` is for a box that came
+/// up over the list, which gets the keyboard again after it.
+@derive(Copy, Eq, Show)
+pub enum Keyboard { Page, List, Box { back: bool = false } }
+
+/// Only a list that can be seen has the keyboard.
+pub fn on_list(s: State) -> bool { s.keyboard == .List && side_shown(s) && !presenting(s) && !in_cinema(s) }
+pub fn in_box(s: State) -> bool { s.keyboard is .Box { .. } }
+
+/// The list has the keyboard, or will again once what's over it closes.
+pub fn list_marked(s: State) -> bool { on_list(s) || s.keyboard == .Box { back: true } }
+
+/// A click somewhere else.
+pub fn off_list(mut s: State) { if in_box(s) { into_box(mut s) } else { s.keyboard = .Page } }
+
+/// A box was clicked or came up.
+pub fn to_box(mut s: State) { if !in_box(s) { s.keyboard = .Box { back: on_list(s) && (is_modal(s) || s.quick.is_some()) } } }
+
+/// The box the keyboard was in has closed.
+pub fn from_box(mut s: State) { if s.keyboard is .Box { back } { s.keyboard = if back { .List } else { .Page } } }
 
 pub fn thing_on(s: State) -> Option<(str, bool)> {
-    if s.side_focus { return match side_row(s) { .Some(i) => .Some((s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)), .None => .None } }
+    if on_list(s) { return match side_row(s) { .Some(i) => .Some((s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)), .None => .None } }
     let .Some(f) = s.folder else { return .None }
     if f.on < f.cards.len() { .Some((f.cards[f.on].path.clone(), f.cards[f.on].is_dir)) } else { .None }
 }

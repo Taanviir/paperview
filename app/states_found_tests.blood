@@ -21,34 +21,55 @@ priv fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 
 // ---- the keyboard's place ----
 
-test "found: with the list hidden, Delete still deletes the file that was clicked in it" {
+test "keys don't reach a list that's hidden, and do once it's back" {
     let s = a_pdf(3)
     send(mut s, .Click { row: 2 })
     send(mut s, .Sidebar)
     assert !side_shown(s)
+    for key in [ui.KeyIn.Delete, ui.KeyIn.F { n: 2 }, ui.KeyIn.Down] { press_key(mut s, key, ui.Mods {}) }
+    assert s.todo.is_empty() && !is_modal(s) && s.side_next == "" && s.scroll > 0.0
+    send(mut s, .Sidebar)
     press_key(mut s, .Delete, ui.Mods {})
     assert s.todo == [Todo.CloseFile, .Delete { paths: ["/d/b.pdf"], for_good: false }]
 }
 
-test "found: while presenting, Delete deletes the file and Down doesn't go to the next page" {
+test "while presenting, keys go to the pages and not to the list" {
     let s = a_pdf(3)
     send(mut s, .Click { row: 2 })
     send(mut s, .Present)
     press_key(mut s, .Down, ui.Mods {})
-    assert s.screen == .Present { at: 0 } && s.side_next == "/d/c.pdf"
-    s.side_next = ""
-    s.side_on = "/d/b.pdf"
     press_key(mut s, .Delete, ui.Mods {})
-    assert s.todo.contains(Todo.Delete { paths: ["/d/b.pdf"], for_good: false })
+    press_key(mut s, .Enter, ui.Mods {})
+    assert s.screen == .Present { at: 1 } && s.side_next == "" && s.todo.is_empty()
 }
 
-test "found: Enter in the password's box does nothing after the file was clicked in the list" {
+test "Enter in the password's box opens the file, also when that was clicked in the list" {
     let s = a_pdf(0)
     send(mut s, .Click { row: 2 })
-    s.password = .Some("secret")
-    s.boxed = true
-    send(mut s, .Enter)
-    assert s.todo.is_empty()
+    s.password = .Some("")
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: content_id().child("viewer").child("locked").child("password") }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Commit { text: "secret" }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.password == .Some("secret") && in_box(s)
+    press_key(mut s, .Enter, ui.Mods {})
+    assert s.todo == [Todo.Unlock]
+}
+
+test "a box over the list gives the keyboard back, and one that was clicked doesn't" {
+    let s = a_pdf(3)
+    send(mut s, .Click { row: 2 })
+    send(mut s, .RenameOn)
+    to_box(mut s)
+    assert in_box(s) && list_marked(s) && !on_list(s)
+    s.over = .None
+    from_box(mut s)
+    assert on_list(s)
+    send(mut s, .FindOpen)
+    send(mut s, .FindClose)
+    from_box(mut s)
+    assert s.keyboard == .Page
 }
 
 test "found: a page number left half typed takes the Enter meant for the search" {
@@ -71,7 +92,7 @@ test "found: Esc in the find box takes back a cut first, and the box stays" {
 
 test "found: the row the keys have left still opens" {
     let s = a_pdf(3)
-    s.side_focus = true
+    s.keyboard = .List
     s.side_on = "/d/a.pdf"
     send(mut s, .SideMove { by: 1 })
     send(mut s, .SideMove { by: 1 })
@@ -135,9 +156,9 @@ test "found: keys for the file work on it out of sight, behind the cards" {
     s.folder = .Some(cards(3))
     send(mut s, .FindOpen)
     // The box has no place to show in, and takes the keyboard all the same.
-    assert s.find.is_some() && s.boxed && find_box(s).2 == 0.0
+    assert s.find.is_some() && in_box(s) && find_box(s).2 == 0.0
     s.find = .None
-    s.boxed = false
+    from_box(mut s)
     send(mut s, .GoPageAsk)
     send(mut s, .Enter)
     // The first Enter on a card does nothing.
