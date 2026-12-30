@@ -1,6 +1,6 @@
 --- a/win/text_win.c
 +++ b/win/text_win.c
-@@ -104,5 +104,7 @@ typedef struct ShapedGlyph {
+@@ -104,5 +104,7 @@
      uint16_t         face_id;
      uint16_t         gid;
 -    uint32_t         em_q4;
@@ -9,13 +9,13 @@
 +    uint8_t          rtl_line; // the whole text reads from the right
      uint32_t         u16_cluster; // bit 31: UI_CLUSTER_SPACE, bit 30: UI_CLUSTER_ICON (grayscale-only)
      float            adv;
-@@ -337,4 +339,5 @@ typedef struct CTextSource {
+@@ -337,4 +339,5 @@
      uint32_t                  len;
      const WCHAR              *locale;
 +    bool                      rtl;
  } CTextSource;
  
-@@ -368,6 +371,5 @@ static HRESULT STDMETHODCALLTYPE src_text_before(IDWriteTextAnalysisSource *This
+@@ -368,6 +371,5 @@
  
  static DWRITE_READING_DIRECTION STDMETHODCALLTYPE src_dir(IDWriteTextAnalysisSource *This) {
 -    (void)This;
@@ -23,14 +23,14 @@
 +    return ((CTextSource *)This)->rtl ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
  }
  
-@@ -402,4 +404,6 @@ typedef struct CTextSink {
+@@ -402,4 +404,6 @@
      uint32_t                count;
      bool                    overflow;
 +    uint8_t                *levels;
 +    uint32_t                levels_len;
  } CTextSink;
  
-@@ -427,5 +431,11 @@ static HRESULT STDMETHODCALLTYPE sink_set_script(IDWriteTextAnalysisSink *This,
+@@ -427,5 +431,11 @@
  }
  static HRESULT STDMETHODCALLTYPE sink_set_lb(IDWriteTextAnalysisSink *This, UINT32 p, UINT32 l, const void *b) { (void)This; (void)p; (void)l; (void)b; return S_OK; }
 -static HRESULT STDMETHODCALLTYPE sink_set_bidi(IDWriteTextAnalysisSink *This, UINT32 p, UINT32 l, UINT8 e, UINT8 r) { (void)This; (void)p; (void)l; (void)e; (void)r; return S_OK; }
@@ -43,7 +43,7 @@
 +}
  static HRESULT STDMETHODCALLTYPE sink_set_num(IDWriteTextAnalysisSink *This, UINT32 p, UINT32 l, void *s) { (void)This; (void)p; (void)l; (void)s; return S_OK; }
  
-@@ -1424,4 +1434,47 @@ static uint32_t pick_shape_chunk_len(const WCHAR *wstr, uint32_t start, uint32_t
+@@ -1424,4 +1434,47 @@
  }
  
 +// 1 and 2 are strong letters read from the left and from the right, 0 is anything else.
@@ -91,13 +91,13 @@
 +
  static uint32_t shape_utf16(
      UiText *t, const FaceSlot *slot, IDWriteFontFace *primary_face,
-@@ -1437,4 +1490,5 @@ static uint32_t shape_utf16(
+@@ -1437,4 +1490,5 @@
  
      CTextSource src = { .iface = { &g_src_vtbl }, .text = wstr, .len = wlen, .locale = L"" };
 +    uint8_t *levels = bidi_levels(t, &src);
      IDWriteFontCollection *base_col = slot->collection ? slot->collection : t->sys_col;
      const WCHAR *base_family = slot->family[0] ? slot->family : NULL;
-@@ -1542,5 +1596,10 @@ static uint32_t shape_utf16(
+@@ -1542,5 +1596,10 @@
                      if (out_n >= SHAPE_MAX || oom) { complete = false; break; }
                      uint32_t rstart = run_start + run_off;
 -                    uint32_t rlen = pick_shape_chunk_len(wstr, rstart, run_len - run_off);
@@ -109,21 +109,21 @@
 +                    uint32_t rlen = pick_shape_chunk_len(wstr, rstart, side_len);
                      run_off += rlen;
  
-@@ -1559,5 +1618,5 @@ static uint32_t shape_utf16(
+@@ -1559,5 +1618,5 @@
                          actual = 0u;
                          hrg = t->analyzer->lpVtbl->GetGlyphs(
 -                            t->analyzer, wstr + rstart, rlen, run_face, FALSE, FALSE,
 +                            t->analyzer, wstr + rstart, rlen, run_face, FALSE, rtl,
                              &sink.runs[si].sa, L"", NULL, NULL, NULL, 0u,
                              max_g, t->sh_cmap, t->sh_tprops, t->sh_gids, t->sh_gprops, &actual
-@@ -1576,5 +1635,5 @@ static uint32_t shape_utf16(
+@@ -1576,5 +1635,5 @@
                          t->analyzer, wstr + rstart, t->sh_cmap, t->sh_tprops, rlen,
                          t->sh_gids, t->sh_gprops, actual, run_face, run_em_quant,
 -                        FALSE, FALSE, &sink.runs[si].sa, L"", NULL, NULL, 0u,
 +                        FALSE, rtl, &sink.runs[si].sa, L"", NULL, NULL, 0u,
                          t->sh_advs, t->sh_offs
                      );
-@@ -1615,9 +1674,11 @@ static uint32_t shape_utf16(
+@@ -1615,9 +1674,11 @@
                              .face_id = run_face_id,
                              .gid = t->sh_gids[gi],
 -                            .em_q4 = run_em_q4,
@@ -137,13 +137,13 @@
 +                            .rtl_line = src.rtl,
                          };
                          total_w += t->sh_advs[gi];
-@@ -1637,4 +1698,5 @@ static uint32_t shape_utf16(
+@@ -1637,4 +1698,5 @@
      if (pos < wlen) complete = false;
  
 +    free(levels);
      *out_width_px = total_w;
      if (out_all_interned) *out_all_interned = all_interned;
-@@ -1802,10 +1864,28 @@ static void emit_glyph(
+@@ -1802,10 +1864,28 @@
  static void emit_range(UiText *t, EmitCtx *em, const ShapedGlyph *glyphs, uint32_t i0, uint32_t i1, float x_px, float base_px) {
      float pen = x_px;
 +    uint8_t top = 0u;
@@ -173,9 +173,9 @@
 +    if (order != few) free(order);
  }
  
-@@ -1861,8 +1941,9 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
-         if (cap > 0.0f) base = tr->rect[1] * sc + (tr->rect[3] * sc + cap) * 0.5f;
-     }
+@@ -1859,8 +1939,9 @@
+     float cap_px = (tr->align & UI_RUN_TRIM_CAP) != 0u ? face_cap_px(&slot->metrics, em_px) : 0.0f;
+     float base = ui_single_line_baseline(tr, sc, asc, desc, line, cap_px);
 -    emit_range(t, em, glyphs, 0u, keep, ox, base);
 +    bool ell_left = keep < n && ell_gid != 0u && glyphs[0].rtl_line;
 +    emit_range(t, em, glyphs, 0u, keep, ell_left ? ox + ell_adv : ox, base);

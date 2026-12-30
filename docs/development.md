@@ -24,7 +24,7 @@ Blood's window lacks a few things Paperview needs. Three patches in `build/toolc
 
 - `right-to-left.patch` is for Windows, where Blood draws Arabic and Hebrew back to front ([anomalyco/blood#2076](https://github.com/anomalyco/blood/issues/2076)). After changing it, run `windows-sdk.sh` again, since the build uses the copy that makes.
 - `shortcuts.patch` is for Windows too. With it, shortcuts such as Ctrl+, work on keyboards for Arabic, Russian and other scripts. It also needs `windows-sdk.sh` after a change.
-- `linux-window.patch` is for Linux. It adds Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, F11 and Ctrl+Q reaching the app, shortcuts on keyboards for other scripts, and the bar in place of the title bar. After a change in it, Blood builds everything again, which takes a few minutes.
+- `linux-window.patch` is for Linux. It adds Arabic, Hebrew and Chinese in the app's own words, video frames, dragging files in and out, F11 and Ctrl+Q reaching the app, and the bar in place of the title bar. After a change in it, Blood builds everything again, which takes a few minutes.
 
 Drop a part once Blood does it.
 
