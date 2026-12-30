@@ -26,7 +26,7 @@ priv fn held(s: State, what: Typed) -> Option<str> {
         .SwapFind => match s.pdf.swap { .Some(w) => .Some(w.find.clone()), .None => .None }
         .SwapBy => match s.pdf.swap { .Some(w) => .Some(w.by.clone()), .None => .None }
         .Hex => match s.over { .Colours(c) => .Some(c.hex.clone()), _ => .None }
-        .Password => s.password.clone()
+        .Password => match s.password { .Some(t) => .Some(dotted(t)), .None => .None }
         .Reply => match s.web { .Some(w) => .Some(w.reply.clone()), .None => .None }
         .Ask => match s.over { .Ask(a) => .Some(a.text.clone()), _ => .None }
         .Panel => match s.over { .Move(p) => .Some(p.text.clone()), _ => .None }
@@ -74,7 +74,35 @@ pub fn type_box(s: State, what: Typed, key: str, hint: str, text: str, w: ui.Siz
 pub fn type_in(mut s: State, what: Typed, did: TypeChange) -> Option<Msg> {
     let .Some(text) = held(s, what) else { return .None }
     let k = keep_box(mut s, what, text)
+    if what == .Password {
+        if !(s.boxes[k].field.apply_change(did.change) is .Changed) { return .None }
+        let now = s.boxes[k].field.value.clone()
+        let at = s.boxes[k].field.selection.caret
+        let caret = letters_in(now[0..now.floor_char_boundary(std.num.min(at, now.len()))].clone())
+        let typed = undotted(s.password ?? "", now, caret)
+        s.boxes[k].field.set(dotted(typed))
+        s.boxes[k].field.select(caret * 3, caret * 3)
+        return .Some(.Password { text: typed })
+    }
     if s.boxes[k].field.apply_change(did.change) is .Changed { .Some(says_so(what, s.boxes[k].field.value.clone())) } else { .None }
+}
+
+/// A password as it's shown.
+pub fn dotted(s: str) -> str { std.text.repeat("•", letters_in(s)) }
+
+/// The password `was` once its box, which only holds dots, reads `now` with the caret after so many letters: the
+/// dots before the caret are the start of what it was, those after it the end, and anything else was just typed.
+pub fn undotted(was: str, now: str, caret: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    let all = letters_in(now)
+    let had = letters_in(was)
+    for c in now.chars() {
+        let from = if i < caret { i } else { had + i - all }
+        if c != 0x2022 { std.text.push_char(mut out, c) } else if from < had { out.push(was[byte_of(was, from)..byte_of(was, from + 1)]) }
+        i += 1
+    }
+    out
 }
 
 /// Selects part of what's in a box.

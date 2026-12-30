@@ -1834,6 +1834,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let looked_at: i64 = 0
     let faded_at: u64 = 0
     let zoomed_at: u64 = 0
+    let looked_in: u64 = 0
+    let glides = false
+    let had_caret = false
+    let pointed: Pointer = .Arrow
     // When to give back memory: a little after a file or folder is left, or a search ends.
     let tidy_at: u64 = 0
     let last_in = ""
@@ -1904,9 +1908,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     r.font(HEAVY, page_bold() ?? "Segoe UI Bold")
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if is_gliding(s) { 1 } else if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
+        hold_place(mut s)
         let caret: Option<(ui.Id, u64)> = .None
         if r.find_slot(.Main) is .Some(k) {
             if r.take_slot(k) is .Some(w) {
@@ -1914,6 +1919,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 r.restore_slot(k, move w)
             }
         }
+        // The page number is only typed: a click elsewhere puts it away.
+        if caret.is_none() && had_caret && s.paging.is_some() { s.paging = .None; r.invalidate(.Main) }
+        had_caret = caret.is_some()
         if caret.is_some() != s.boxed { s.boxed = !s.boxed; r.invalidate(.Main) }
         let turned = if caret is .Some(c) { arrows_turned(s.boxes, c.0, c.1) } else { false }
         if turned != arrows { arrows = turned; winshell.Host.turn_arrows(turned) }
@@ -1963,12 +1971,20 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let framed: Option<winshell.Frame> = try winshell.Host.frame()
         if looking { framed = .None }
         let now_at = std.perf.now_ns()
+        // How long since the last look, if it was moving then too.
+        let ms = if glides { std.f32.clamp((now_at - looked_in).to_f32() / 1000000.0, 0.5, 50.0) } else { 8.0 }
+        looked_in = now_at
+        if glide_on(mut s, ms) || pull_on(mut s, ms) { r.invalidate(.Main); r.wake_now() }
+        glides = is_gliding(s)
+        let over = if s.folder.is_none() && s.sheet == .None && !is_modal(s) && s.quick.is_none() { s.pointer } else { Pointer.Arrow }
+        if over != pointed { pointed = over; winshell.Host.set_pointer(match over { .Arrow => 0, .Text => 1, .Hand => 2 }) }
         if now_at - faded_at > 60000000000 { faded_at = now_at; if made.with({ mut m => m.fade(now_at) }) { tidy_at = now_at } }
         let is_in = if s.folder is .Some(f) { f.dir.clone() } else { s.path.clone() }
         if is_in != last_in || searching(s) || s.waiting > 0 || finding(s) { last_in = is_in; tidy_at = now_at + 2000000000 }
         if tidy_at > 0 && now_at > tidy_at && s.saving.is_none() && s.waiting == 0 && s.drawing == 0 { tidy_at = 0; let _ = std.mem.trim_heap() }
         if framed is .Some(now) { if now.active && !s.frame.active {
             winshell.Host.calm()
+            s.calm = winshell.Host.is_still()
             // Files change while the user is elsewhere. Windows says nothing of those in WSL.
             s.git.again = true
             if winshell.in_wsl(s.tree.root).is_some() && s.press.is_none() { reread_tree(mut s) }
@@ -2306,6 +2322,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         keep_spot(mut s)
                         open_path(mut s, mut r, mut desk, path, "", how, move ready)
                         if take_up(mut s) { focus_in = 3; desk.for_editing() }
+                        // Not while the arrow keys go through the list, which would lose the keyboard.
+                        if s.password.is_some() && !looking && !s.side_focus { focus_in = 3 }
                         if looking {
                             place_glance(s)
                             s.looked = true
@@ -2588,6 +2606,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     let typed = match s.password { .Some(t) => t.clone(), .None => "" }
                     let path = s.path.clone()
                     open_path(mut s, mut r, mut desk, path, typed, How {}, .None)
+                    if s.password.is_some() { focus_in = 3 }
+                    else { back_to_spot(mut s) }
                 }
                 .Tab { index } if s.compare.is_some() => beside_tab(mut s, mut desk, mut second, index)
                 .Tab { index } => { try { desk.show_tab(mut s, index)? } catch { _ => s.toast = "That sheet can't be read." } }
