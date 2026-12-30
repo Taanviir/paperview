@@ -45,18 +45,28 @@ test "arrows and Enter open the file picked" {
     assert s.todo.len() == 1 && s.todo[0] == .OpenPath { path: "/d/two.txt" }
 }
 
-test "another version of a file is looked for by its name without the version" {
-    assert plain_stem("C:\\x\\Lease v1.md") == "Lease"
-    assert plain_stem("/x/report-2026.docx") == "report"
-    assert plain_stem("/x/deck (2).pptx") == "deck"
-    assert plain_stem("/x/2026.pdf") == "2026"
-    assert plain_stem("/x/Nov.pdf") == "Nov"
+test "to compare with, other versions of the file come first, then what's beside it" {
+    for (a, b) in [("/x/Lease v1.md", "/x/lease_final.md"), ("/x/deck (2).pptx", "/y/Deck.pptx"), ("/x/deal old.docx", "/x/deal new.docx")] { assert kin_name(a) == kin_name(b) }
+    assert kin_name("/x/2026.pdf") == "2026" && kin_name("/x/report 2025.pdf") == kin_name("/x/report-2026.pdf")
+    let q = Quick { without: "/d/Lease v1.md", ..start_quick("/d", Rules {}) }
+    q.add(["/d/a.txt", "/d/Lease v1.md", "/d/sub/Lease.md", "/d/z.md", "/d/Lease v2.md"])
+    let seen = [base_name(q.files[i]) for i in q.shown]
+    assert seen == ["Lease v2.md", "Lease.md", "z.md", "a.txt"]
 }
 
-test "the open file isn't offered to compare with itself" {
-    let q = Quick { query: "Lease", without: "/d/Lease v1.md", ..start_quick("/d", Rules {}) }
-    q.add(["/d/Lease v1.md", "/d/Lease v2.md"])
-    assert q.shown.len() == 1 && q.files[q.shown[0]] == "/d/Lease v2.md"
+test "files of the same name in the folders beside this one's are found" {
+    provide { std.sys.MemFs } {
+        for d in ["before", "after", "other"] { std.sys.Fs.make_dir_all("/d/$d")? }
+        for p in ["/d/before/a.docx", "/d/after/a.docx"] { std.sys.write_text(p, "x")? }
+        assert twins_of("/d/after/a.docx") == ["/d/before/a.docx"]
+    }
+}
+
+test "a file that isn't in the listed folder can be compared too" {
+    let s = State { path: "/e/a.txt", what: .Text }
+    s.doc = sample()
+    send(mut s, .CompareWith)
+    assert (match s.quick { .Some(q) => q.dirs.clone(), .None => [] }) == ["/e"]
 }
 
 test "one search lists files, folders, and what else can be done with the words" {

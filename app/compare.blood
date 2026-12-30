@@ -20,15 +20,13 @@ pub struct Compare {
     /// The words are still being read, for the comparison with this number. 0 before that's begun.
     pub busy: bool = false
     pub run: u64 = 0
+    /// What it's beside is the open file as Git has it.
+    pub before: bool = false
     /// Where the open file was when it started.
     pub scroll: f32 = 0.0
 }
 
 pub struct Words { pub text: Vec<str> = [], pub at: Vec<Range> = [] }
-
-/// Past this many changes the best match isn't looked for any longer, and the whole part that
-/// differs is marked. It keeps two unrelated files from taking seconds.
-priv const MOST_EDITS: i64 = 3000
 
 pub fn words_in(doc: page.Doc) -> Words {
     let w = Words {}
@@ -50,76 +48,9 @@ pub fn words_in(doc: page.Doc) -> Words {
     w
 }
 
-/// Which words, or rows, of `a` are gone from `b`, and which of `b` are new: Myers' algorithm, after setting
-/// aside what the two share at the start and end.
-pub fn diff_words<T: std.Eq>(a: Vec<T>, b: Vec<T>) -> (Vec<bool>, Vec<bool>) {
-    let gone = Vec.filled<bool>(a.len(), false)
-    let new = Vec.filled<bool>(b.len(), false)
-    let start: u64 = 0
-    while start < a.len() && start < b.len() && a[start] == b[start] { start += 1 }
-    let ea = a.len()
-    let eb = b.len()
-    while ea > start && eb > start && a[ea - 1] == b[eb - 1] { ea -= 1; eb -= 1 }
-    let n = (ea - start).to_i64()
-    let m = (eb - start).to_i64()
-    if n == 0 || m == 0 {
-        for i in start..ea { gone[i] = true }
-        for i in start..eb { new[i] = true }
-        return (gone, new)
-    }
-    let most = if n + m < MOST_EDITS { n + m } else { MOST_EDITS }
-    let mid = most + 1
-    let v = Vec.filled<i64>((2 * most + 3).to_u64(), 0)
-    // Of each step only the part it could have changed is kept, -d to d.
-    let trail: Vec<Vec<i32>> = []
-    let found: Option<i64> = .None
-    let d: i64 = 0
-    while d <= most && found is .None {
-        let kept: Vec<i32> = Vec.with_capacity<i32>((2 * d + 3).to_u64())
-        for k in -d - 1..=d + 1 { kept.push(v[(mid + k).to_u64()].to_i32()) }
-        trail.push(move kept)
-        let k = -d
-        while k <= d {
-            let down = k == -d || (k != d && v[(mid + k - 1).to_u64()] < v[(mid + k + 1).to_u64()])
-            let x = if down { v[(mid + k + 1).to_u64()] } else { v[(mid + k - 1).to_u64()] + 1 }
-            let y = x - k
-            while x < n && y < m && a[start + x.to_u64()] == b[start + y.to_u64()] { x += 1; y += 1 }
-            v[(mid + k).to_u64()] = x
-            if x >= n && y >= m { found = .Some(d); break }
-            k += 2
-        }
-        d += 1
-    }
-    let .Some(steps) = found else {
-        for i in start..ea { gone[i] = true }
-        for i in start..eb { new[i] = true }
-        return (gone, new)
-    }
-    let x = n
-    let y = m
-    let e = steps
-    while e > 0 {
-        let k = x - y
-        let left = kept_at_step(trail[e.to_u64()], e, k - 1)
-        let right = kept_at_step(trail[e.to_u64()], e, k + 1)
-        let down = k == -e || (k != e && left < right)
-        let px = if down { right } else { left }
-        let py = px - (if down { k + 1 } else { k - 1 })
-        while x > px && y > py { x -= 1; y -= 1 }
-        if down { y -= 1; new[start + y.to_u64()] = true } else { x -= 1; gone[start + x.to_u64()] = true }
-        e -= 1
-    }
-    (gone, new)
-}
-
-priv fn kept_at_step(row: Vec<i32>, d: i64, k: i64) -> i64 {
-    let i = k + d + 1
-    if i < 0 || i.to_u64() >= row.len() { 0 } else { row[i.to_u64()].to_i64() }
-}
-
 /// Neighbouring changed words as one change.
 pub fn hunks_of(a: Words, b: Words) -> Vec<Hunk> {
-    let (gone, new) = diff_words(a.text, b.text)
+    let (gone, new) = textpage.diff_words(a.text, b.text, textpage.MOST_EDITS)
     let out: Vec<Hunk> = []
     let i: u64 = 0
     let j: u64 = 0
@@ -156,7 +87,7 @@ pub fn is_older(a: str, b: str, saved_a: i64, saved_b: i64) -> bool {
     saved_a <= saved_b
 }
 
-priv fn path_words(path: str) -> Vec<str> {
+fn path_words(path: str) -> Vec<str> {
     let out: Vec<str> = []
     let word = ""
     for c in path.lower().chars() {
@@ -164,6 +95,13 @@ priv fn path_words(path: str) -> Vec<str> {
     }
     out.push(word)
     out
+}
+
+/// "old", "final", "v2", "3".
+fn tells_age(w: str) -> bool {
+    if age_in([w.clone()]) > 0 || version_in([w.clone()]) > 0 { return true }
+    let n: Option<u64> = try std.num.parse_u64(w)
+    n.is_some()
 }
 
 /// 1 for the older of two, 2 for the newer, and 0 when the words don't say.
@@ -205,29 +143,33 @@ pub fn follow_beside(mut s: State) {
     s.beside.push(move o)
 }
 
-/// Goes to a change in both files.
+/// Goes to a change in both files. The comparison stays in place meanwhile, as the zoom depends on it.
 pub fn go_hunk(mut s: State, on: u64) {
-    let .Some(c) = std.mem.take(mut s.compare) else { return }
-    if c.hunks.len() > 0 {
-        c.on = on % c.hunks.len()
-        let h = c.hunks[c.on]
-        let mine = if c.open_is_old { h.old } else { h.new }
-        let theirs = if c.open_is_old { h.new } else { h.old }
-        if mine is .Some(r) {
-            show(mut s, r)
-            if theirs is .Some(q) && s.table.is_some() { if s.beside.try_pop() is .Some(o) { show(mut o, q); s.beside.push(move o) } }
-        }
-        else if theirs is .Some(r) {
-            if s.beside.try_pop() is .Some(o) {
-                show(mut o, r)
-                if std.mem.take(mut s.table) is .Some(t) { if o.table is .Some(u) { t.x = u.x; t.y = u.y; t.sel = .None }; s.table = .Some(move t); s.beside.push(move o); s.compare = .Some(move c); follow_beside(mut s); return }
+    let mine: Option<Range> = .None
+    let theirs: Option<Range> = .None
+    if s.compare is .Some(c) { if c.hunks.len() > 0 {
+        let h = c.hunks[on % c.hunks.len()]
+        mine = if c.open_is_old { h.old } else { h.new }
+        theirs = if c.open_is_old { h.new } else { h.old }
+    } }
+    if mine.is_none() && theirs.is_none() { s.differ_on = .None; follow_beside(mut s); return }
+    if std.mem.take(mut s.compare) is .Some(c) { c.on = on % c.hunks.len(); s.compare = .Some(move c) }
+    s.differ_on = mine
+    // Both have the same size first.
+    follow_beside(mut s)
+    if s.beside.try_pop() is .Some(o) { o.differ_on = theirs; s.beside.push(move o) }
+    if mine is .Some(r) { show(mut s, r) }
+    if theirs is .Some(q) && (mine.is_none() || s.table.is_some()) { if s.beside.try_pop() is .Some(o) {
+        show(mut o, q)
+        if mine.is_none() {
+            if std.mem.take(mut s.table) is .Some(t) { if o.table is .Some(u) { t.x = u.x; t.y = u.y; t.sel = .None }; s.table = .Some(move t) }
+            else {
                 let room = content_h(o) - viewer_h(o)
                 if room > 0.5 { s.scroll = o.scroll / room * (content_h(s) - viewer_h(s)) }
                 settle(mut s)
-                s.beside.push(move o)
             }
         }
-    }
-    s.compare = .Some(move c)
+        s.beside.push(move o)
+    } }
     follow_beside(mut s)
 }

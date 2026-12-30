@@ -90,3 +90,80 @@ test "letters that can't be seen show as a red dot, a cell wide" {
         assert view_of("a\u{200d}b\tc", 40).seen_at(Pos { line: 0, at: 6 }) == (0, 4)
     }
 }
+
+test "Hebrew and Arabic turn in their own stretch, and the caret and clicks turn with them" {
+    // The words around them stay where they are.
+    let s = "שלום עולם this is עברית text"
+    let turns = turns_of(s, 0, s.len())
+    assert turns.len() == 2 && turns[0].a == 0 && turns[0].b == 9 && s[turns[1].from..turns[1].to] == "עברית"
+    assert turns_of("abc 12", 0, 6).is_empty()
+    // In a line of its own the caret starts at the right, and ends at the left where the next letter goes.
+    let d = view_of("מילה", 40)
+    assert d.seen_at(Pos {}) == (0, 4) && d.seen_at(Pos { line: 0, at: 8 }) == (0, 0) && d.seen_at(Pos { line: 0, at: 2 }) == (0, 3)
+    for at in [0u64, 2, 4, 6, 8] { assert d.place(0, d.seen_at(Pos { line: 0, at }).1.to_f64()) == Pos { line: 0, at } }
+}
+
+test "a drag after two clicks takes in whole words, and after three whole lines" {
+    let d = view_of("one two three\nfour five\nsix", 40)
+    let at = d.gutter()
+    let y = (ABOVE + ROW / 2.0).to_f32()
+    d.act(.Point { x: (at + 5.0 * CELL).to_f32(), y, clicks: 2, select: false }, 300.0)
+    assert d.e.selected() == "two"
+    d.act(.Point { x: (at + 10.0 * CELL).to_f32(), y, clicks: 0, select: true }, 300.0)
+    assert d.e.selected() == "two three"
+    d.act(.Point { x: (at + 1.0 * CELL).to_f32(), y, clicks: 0, select: true }, 300.0)
+    assert d.e.selected() == "one two" && d.e.caret == Pos {}
+    d.act(.Point { x: (at + 1.0 * CELL).to_f32(), y, clicks: 3, select: false }, 300.0)
+    assert d.e.selected() == "one two three\n"
+    d.act(.Point { x: at.to_f32(), y: y + ROW.to_f32(), clicks: 0, select: true }, 300.0)
+    assert d.e.selected() == "one two three\nfour five\n"
+}
+
+test "a drag held under the last row moves the text along" {
+    let text = ""
+    for i in 0..200u64 { text.push("line $i\n") }
+    let d = view_of(text, 40)
+    d.act(.Point { x: 60.0, y: 20.0, clicks: 1, select: false }, 200.0)
+    d.act(.Point { x: 60.0, y: 230.0, clicks: 0, select: true }, 200.0)
+    assert d.scroll == 0.0 && d.pull.is_some()
+    let was = d.e.caret.line
+    for _ in 0..20u64 { d.act(.Pull, 200.0) }
+    assert d.scroll > 50.0 && d.e.caret.line > was + 3 && d.e.anchor.line == 0
+    d.act(.Point { x: 60.0, y: 100.0, clicks: 0, select: true }, 200.0)
+    assert d.pull.is_none()
+}
+
+test "Home and End go to the edge of a wrapped row first" {
+    let d = view_of("one two three", 8)
+    d.e.put(Pos { line: 0, at: 2 }, false)
+    d.act(.Go { go: .LineEnd, select: false }, 300.0)
+    assert d.e.caret.at == 7
+    d.act(.Go { go: .LineEnd, select: false }, 300.0)
+    assert d.e.caret.at == 13
+    d.act(.Go { go: .LineStart, select: false }, 300.0)
+    assert d.e.caret.at == 8
+    d.act(.Go { go: .LineStart, select: false }, 300.0)
+    assert d.e.caret.at == 0
+}
+
+test "with nothing selected a whole line is copied, and goes back in above the caret's" {
+    let e = open_editor("one\ntwo\nthree", Format {})
+    e.put(Pos { line: 1, at: 1 }, false)
+    assert e.copied() == "two\n"
+    e.paste("two\n", true)
+    assert e.text() == "one\ntwo\ntwo\nthree" && e.caret == Pos { line: 2, at: 1 }
+    e.step_back()
+    assert e.text() == "one\ntwo\nthree" && e.caret == Pos { line: 1, at: 1 }
+}
+
+test "what several carets copied goes back to each of them" {
+    let e = open_editor("a1 b2\nc3", Format {})
+    e.put(Pos { line: 0, at: 0 }, false)
+    e.put(Pos { line: 0, at: 2 }, true)
+    e.others = [(Pos { line: 1, at: 0 }, Pos { line: 1, at: 2 })]
+    let text = e.copied()
+    assert text == "a1\nc3"
+    e.go(.Right, false)
+    e.paste(text, false)
+    assert e.text() == "a1a1 b2\nc3c3"
+}

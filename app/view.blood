@@ -458,6 +458,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     }
                 }
             }
+            head_view(s, s.scroll, mut v, l)
             v.on_input { move e =>
                 if s.passive && !(e.kind is .Wheel { .. }) { return .Pass }
                 match e.kind {
@@ -488,7 +489,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     v.row_ix(0, ui.Box { w: .Fixed { pt: left + k.side }, h: .Fixed { pt: k.side }, justify: .End }) { mut v => v.image("p", ui.Size { w: k.side, h: k.side }, k.image) }
                 }
             } }
-            if !presenting(s) { scrollbar(s, mut v, l) }
+            if !presenting(s) && s.compare.is_none() && !(s.passive && s.head != "") { scrollbar(s, mut v, l) }
             highlight_pop(s, mut v, l)
             if s.noted is .Some(n) { note_bubble(s, n.0, n.1, n.2, mut v, l) }
         }
@@ -595,11 +596,11 @@ priv fn highlight_pop(s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// The sheet, the row being read, and the bar under them.
 priv fn table(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
-    v.row("sheets", ui.Box { h: .Fixed { pt: table_h(s) } }) { mut v =>
+    v.row("sheets", ui.Box { h: .Fixed { pt: table_h(s) + head_h(s) } }) { mut v =>
         if s.compare is .Some(c) {
             for side in 0..2u64 {
                 v.col_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
-                    if (side == 0) == c.open_is_old { cells_view(s, t, mut v, l) } else if s.beside.len() > 0 { if s.beside[0].table is .Some(o) { cells_view(s.beside[0], o, mut v, l) } }
+                    if (side == 0) == c.open_is_old { head_view(s, 0.0, mut v, l); cells_view(s, t, mut v, l) } else if s.beside.len() > 0 { if s.beside[0].table is .Some(o) { head_view(s.beside[0], 0.0, mut v, l); cells_view(s.beside[0], o, mut v, l) } }
                 }
             }
             return
@@ -849,8 +850,10 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
     v.row("two", ui.Box { h: .Fill }) { mut v =>
         for side in 0..2u64 {
             let mine = (side == 0) == c.open_is_old
-            v.col_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
-                if mine { viewer(s, mut v, l) } else if s.beside.len() > 0 { viewer(s.beside[0], mut v, l) }
+            v.stack_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
+                v.col("one", ui.Box { h: .Fill }) { mut v => if mine { viewer(s, mut v, l) } else if s.beside.len() > 0 { viewer(s.beside[0], mut v, l) } }
+                // They move together, so one bar does.
+                if side == 1 { scrollbar(s, mut v, l) }
             }
         }
     }
@@ -860,7 +863,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 /// One with no keys starts a group.
 struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
-const KEYS: [KeyRow; 72] = [
+const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "", does: "Files and folders" },
     KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path to open anything", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
@@ -923,6 +926,9 @@ const KEYS: [KeyRow; 72] = [
     KeyRow { keys: "Delete", does: "Remove what you placed, or the selected pages", when: "sign" },
     KeyRow { keys: "Alt+← Alt+→", does: "Move the selected pages", when: "paging" },
     KeyRow { keys: "Ctrl+D", does: "While editing: a cursor at the next same word", when: "typing", main: true },
+    KeyRow { keys: "Ctrl+Shift+L", does: "While editing: a cursor at every same word", when: "typing" },
+    KeyRow { keys: "Ctrl+Alt+↑ ↓", does: "While editing: a cursor above or below", when: "typing" },
+    KeyRow { keys: "Ctrl+Shift+[ ]", does: "While editing: fold and unfold", when: "typing" },
     KeyRow { keys: "Alt+↑ Alt+↓", does: "While editing: move the line", when: "typing" },
     KeyRow { keys: "Shift+Alt+↑ ↓", does: "While editing: copy the line", when: "typing" },
     KeyRow { keys: "Ctrl+Shift+K", does: "While editing: delete the line", when: "typing" },
@@ -942,7 +948,7 @@ priv fn works_now(s: State) -> Vec<str> {
     let now: Vec<str> = ["file"]
     let paged = s.what == .Pages || s.what == .Word || s.what == .Slides
     let pdf = kind_of(s.path) == .Pdf
-    for (name, on) in [("find", findable(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
+    for (name, on) in [("find", findable(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some() || s.diff.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
     now
 }
 
@@ -964,26 +970,40 @@ pub fn keys_shown(s: State) -> Vec<u64> {
 
 /// The file was changed by another program too: each place is settled on its own, or all at once.
 priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
-    v.row("clash", ui.Box { style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
+    // The amber of something that needs a choice.
+    let (back, letters) = if s.dark { (0x4a3a12u32, 0xffe9b0u32) } else { (0xfff4d6u32, 0x4d3800u32) }
+    let ink = ui.Color.from_rgb(letters, 1.0)
+    let warm = Look { text: ui.Color.from_rgb(0x1f1f23, 1.0), pop: ui.Color.from_rgb(0xffffff, 1.0), panel: ui.Color.from_rgb(0xfffaf0, 1.0), line: ui.Color.from_rgb(0xdcc27a, 1.0), hover: ui.Color.with_alpha(ink, 0.1), active: ui.Color.with_alpha(ink, 0.18), ..l }
+    v.row("clash", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(back, 1.0)), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
         let n = d.clash.len()
-        v.text("say", if n == 0 { "Another program changed this file." } else { "Another program changed this file. Change ${d.on_clash + 1} of $n" }, text_of_size(mut v, 13.0, l.sel_fg))
+        // A narrow window says less, so that the buttons stay whole.
+        let wide = pane_w(s) - info_room(s)
+        v.text("say", if n == 0 { "This file changed on disk while you were editing it." } else if wide > 1000.0 { "This file changed on disk while you were editing it: ${d.on_clash + 1} of $n" } else if wide > 620.0 { "Changed on disk: ${d.on_clash + 1} of $n" } else { "${d.on_clash + 1} of $n" }, text_of_size(mut v, 13.0, ink))
         if n > 0 {
-            word(mut v, "mine", "Keep mine", l, .ClashTake { mine: true, all: false })
-            word(mut v, "theirs", "Use theirs", l, .ClashTake { mine: false, all: false })
-            tool(mut v, "up", "above", l, .ClashStep { forward: false })
-            tool(mut v, "down", "below", l, .ClashStep { forward: true })
+            word(mut v, "mine", "Keep mine", warm, .ClashTake { mine: true, all: false })
+            word(mut v, "theirs", "Take disk", warm, .ClashTake { mine: false, all: false })
+            if n > 1 { tool(mut v, "up", "above", l, .ClashStep { forward: false }); tool(mut v, "down", "below", l, .ClashStep { forward: true }) }
         }
         v.space()
-        word(mut v, "allmine", "Keep all mine", l, .ClashTake { mine: true, all: true })
-        word(mut v, "alltheirs", "Use all theirs", l, .ClashTake { mine: false, all: true })
+        if n > 1 && wide > 480.0 {
+            word(mut v, "allmine", "Keep all mine", warm, .ClashTake { mine: true, all: true })
+            word(mut v, "alltheirs", "Take all from disk", warm, .ClashTake { mine: false, all: true })
+        }
     }
     if d.clash.is_empty() { return }
     let c = d.clash[d.on_clash]
     if c.theirs == 0 { return }
     let show = std.num.min(c.theirs, 5)
-    v.col("their", ui.Box { h: .Fixed { pt: 20.0 * show.to_f32() + 12.0 }, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 6.0), clip_children: true }) }) { mut v =>
-        for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { cut(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.muted)) } }
+    v.col("their", ui.Box { h: .Fixed { pt: 20.0 * show.to_f32() + 12.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if s.dark { 0x3a2326 } else { 0xffebe9 }, 1.0)), pad: ui.Insets.xy(14.0, 6.0), clip_children: true }) }) { mut v =>
+        for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { cut(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.text)) } }
     }
+}
+
+/// How much is selected, and at how many carets.
+fn also_said(e: Editor) -> str {
+    let n = letters_in(e.selected())
+    for o in e.others { n += letters_in(e.between(first_of(o.0, o.1), last_of(o.0, o.1))) }
+    "${if n > 0 { " (${grouped(n.to_f64(), 0, 0, true)} selected)" } else { "" }}${if e.others.len() > 0 { ", ${e.others.len() + 1} cursors" } else { "" }}"
 }
 
 /// Where the caret is, and how the file is kept.
@@ -994,16 +1014,46 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
     v.rect("over", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     v.row("line", ui.Box { h: .Fixed { pt: STATUS_H - 1.0 }, gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.panel) }) }) { mut v =>
         let at = d.e.caret
-        v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}", text_of_size(mut v, 12.0, l.muted))
+        v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}${also_said(d.e)}", text_of_size(mut v, 12.0, l.muted))
         v.space()
-        v.text("kind", type_name(path).replace(" file", ""), text_of_size(mut v, 12.0, l.muted))
+        v.text("kind", language_of(path), text_of_size(mut v, 12.0, l.muted))
         v.text("how", "$letters $ends", text_of_size(mut v, 12.0, l.muted))
     }
+}
+
+/// The keys go to the text, so it has a caret.
+fn caret_shown(s: State) -> bool { s.edit.is_some() && s.keyboard == .Page && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.frame.active }
+
+/// The caret in the window's pixels, and how high it is. No height when there's none.
+fn caret_place(s: State) -> (i32, i32, i32) {
+    let .Some(d) = s.edit else { return (0, 0, 0) }
+    if !caret_shown(s) { return (0, 0, 0) }
+    let unit = (shown_zoom(s) * 4.0 / 3.0 * s.scale).to_f64()
+    let (row, cell) = d.seen_at(d.e.caret)
+    let left = (side_room(s) * s.scale).to_f64() + (d.gutter() + cell.to_f64() * d.cell - d.side) * unit
+    let top = ((s.win_h - viewer_h(s)) * s.scale).to_f64() + (row.to_f64() * ROW + ABOVE - d.scroll) * unit
+    (left.round().to_i32(), top.round().to_i32(), (ROW * unit).round().to_i32())
 }
 
 priv fn editor(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     v.stack("edit", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if !d.image.is_none() { v.image("text", ui.Size { w: d.px_w.to_f32() / s.scale, h: d.px_h.to_f32() / s.scale }, d.image) }
+        if d.lit && caret_shown(s) {
+            let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+            let ink = v.style(ui.Style { bg: .Some(l.text) })
+            let all: Vec<Pos> = [d.e.caret]
+            for o in d.e.others { all.push(o.1) }
+            let n: u64 = 0
+            for c in all {
+                let (row, cell) = d.seen_at(c)
+                let (x, y) = (d.gutter() + cell.to_f64() * d.cell - d.side, row.to_f64() * ROW + ABOVE - d.scroll + 1.5)
+                if x < d.gutter() - 1.0 || y < -ROW || y > d.tall || n > 300 { continue }
+                n += 1
+                let (top, high) = (std.f64.max(y, 0.0), 12.0 + std.f64.min(y, 0.0))
+                if high <= 0.0 { continue }
+                v.row_at("caret", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, (x * unit).to_f32() - 0.6), top: snap(s, (top * unit).to_f32()) } }) { mut v => v.rect("c", ui.Box { w: .Fixed { pt: std.f32.max(snap(s, 1.2), 1.0 / s.scale) }, h: .Fixed { pt: snap(s, (high * unit).to_f32()) }, style: ink }) }
+            }
+        }
     }
     v.on_input { move e =>
         // What can be folded shows while the mouse is over the numbers.
@@ -1017,7 +1067,7 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
     let sel = e.mods.shift
     let ctrl = e.mods.cmd
     let act: EditAct = match e.kind {
-        .Text { text } => return if ctrl { .None } else { .Some(.EditType { text: text.clone() }) }
+        .Text { text } => return if ctrl || e.mods.opt && std.os.linux() { .None } else { .Some(.EditType { text: text.clone() }) }
         .Wheel { dy, .. } => {
             if ctrl { return .Some(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
             if sel { return .Some(.Edit { act: .Side { dx: dy * WHEEL } }) }
@@ -1027,7 +1077,7 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
         .Down { button: .Left, .. } if e.mods.opt => .Block { x: e.x, y: e.y, start: true }
         .Down { button: .Left, clicks } => .Point { x: e.x, y: e.y, clicks: clicks, select: sel }
         .Move if dragging && e.mods.opt => .Block { x: e.x, y: e.y, start: false }
-        .Move => if dragging { .Point { x: e.x, y: e.y, clicks: 1, select: true } } else { return .None }
+        .Move => if dragging { .Point { x: e.x, y: e.y, clicks: 0, select: true } } else { return .None }
         .Up { .. } => return .Some(.PointUp)
         .Key { key, .. } => match key {
             .Left | .Right if e.mods.opt => return .None
@@ -1035,6 +1085,8 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
             .Right => .Go { go: if ctrl { .WordRight } else { .Right }, select: sel }
             .Home => .Go { go: if ctrl { .Top } else { .LineStart }, select: sel }
             .End => .Go { go: if ctrl { .Bottom } else { .LineEnd }, select: sel }
+            .Up if e.mods.opt && ctrl => .CaretBeside { down: false }
+            .Down if e.mods.opt && ctrl => .CaretBeside { down: true }
             .Up if e.mods.opt && sel => .CopyLine { down: false }
             .Down if e.mods.opt && sel => .CopyLine { down: true }
             .Up if e.mods.opt => .MoveLine { down: false }
@@ -1045,13 +1097,18 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
             .PageDown => .Page { down: true, select: sel }
             .Backspace => .Delete { go: if ctrl { .WordLeft } else { .Left } }
             .Delete => .Delete { go: if ctrl { .WordRight } else { .Right } }
-            .Enter => .Enter
+            .Enter => if ctrl { .LineBelow } else { .Enter }
             // The space bar comes as a key, not as text.
             .Space => return if ctrl || e.mods.opt { .None } else { .Some(.EditType { text: " " }) }
             .Tab => if ctrl { return .None } else { .Tab { out: sel } }
             .Char { ch } => {
-                if !ctrl { return .None }
+                if !ctrl { return if e.mods.opt && ch == 'l' { .Some(.Edit { act: .PickLine }) } else { .None } }
                 match ch {
+                    // With Shift the same key can give the other sign on it.
+                    '[' | '{' => if e.mods.opt { .Fold { shut: true, all: true } } else if sel { .Fold { shut: true, all: false } } else { .Shift { out: true } }
+                    ']' | '}' => if e.mods.opt { .Fold { shut: false, all: true } } else if sel { .Fold { shut: false, all: false } } else { .Shift { out: false } }
+                    '\\' | '|' => if sel { .ToBracket } else { return .None }
+                    'l' => if sel { .AllSame } else { return .None }
                     'd' => .AddNext
                     'k' => if sel { .DeleteLine } else { return .None }
                     '/' => .Comment
@@ -1136,10 +1193,12 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>,
         for r in s.differs {
             if r.from.page > i { break }
             if r.to.page < i { continue }
-            for m in marks(p, i, r) { mark(mut v, "df", n, m, unit, ui.Color.from_rgb(s.mark_rgb, 0.3)); n += 1 }
+            let ink = if s.differ_on == .Some(r) { ui.Color.from_rgb(0xff8c00, 0.6) } else { ui.Color.from_rgb(s.mark_rgb, 0.32) }
+            for m in marks(p, i, r) { mark(mut v, "df", n, m, unit, ink); n += 1 }
             if n > 700 { break }
         }
     }
+    if s.diff is .Some(d) && d.on is .Some(on) { if on < d.steps.len() { for b in d.steps[on] { if b.0 == i { v.row("here", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: snap(s, b.1.to_f32() * unit) } }) { mut v => v.rect("b", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: snap(s, b.2.to_f32() * unit) }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if s.dark { 0x5f8cf5 } else { 0x2b5fd9 }, 1.0)) }) }) } } } } }
     if s.aloud is .Some(a) {
         if a.at < a.pieces.len() && (a.phase == .Reading || a.phase == .Paused) {
             let n: u64 = 0
@@ -1421,8 +1480,16 @@ fn edit_count(d: Edit, what: str, how: FindHow) -> str {
     let k = if other.text == "" { d.sought } else { other }
     if k.is_wrong() { return "Not valid" }
     let n: u64 = 0
-    for s in d.e.lines { n += k.all(s, 0, 10000).len(); if n > 10000 { return "10000+" } }
-    if n == 0 { "Not found" } else if n == 1 { "1 place" } else { "$n places" }
+    // Which of them is selected.
+    let on: u64 = 0
+    let (a, b) = d.e.span()
+    for i in 0..d.e.lines.len() {
+        let all = k.all(d.e.lines[i], 0, 10000)
+        if i == a.line && i == b.line { for j in 0..all.len() { if all[j] == (a.at, b.at) { on = n + j + 1 } } }
+        n += all.len()
+        if n > 10000 { return if on > 0 { "$on of 10000+" } else { "10000+" } }
+    }
+    if n == 0 { "Not found" } else if on > 0 { "$on of $n" } else if n == 1 { "1 match" } else { "$n matches" }
 }
 
 /// The slot the newest video frame is kept in on the graphics card.
@@ -1771,9 +1838,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
     if s.edit.is_none() { v.key(.Char { ch: 'm' }, ctrl, .MoveOn) }
     v.key(.Char { ch: 'e' }, both, .Reveal)
-    v.key(.Char { ch: '0' }, ctrl, .Fit)
-    v.key(.Char { ch: '1' }, ctrl, .Actual)
-    zoom_keys(mut v)
+    let elsewhere = aside_has_keys(s)
+    if !elsewhere { v.key(.Char { ch: '0' }, ctrl, .Fit); v.key(.Char { ch: '1' }, ctrl, .Actual); zoom_keys(mut v) }
     if s.table.is_none() { v.key(.Up, ctrl, .Player { ask: .Faster }); v.key(.Down, ctrl, .Player { ask: .Slower }) }
     v.key(.PageDown, ctrl, .TabStep { forward: true })
     v.key(.PageUp, ctrl, .TabStep { forward: false })
@@ -1819,9 +1885,10 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 's' }, ctrl, .Save)
     v.key(.Char { ch: 'u' }, both, .ReadAloud)
     if !in_box(s) && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
-    v.key(.Escape, ui.Mods {}, .Escape)
+    if !elsewhere { v.key(.Escape, ui.Mods {}, .Escape) }
     if !writes || in_box(s) { v.key(.Enter, ui.Mods {}, .Enter) }
     if s.quick.is_some() { v.key(.Enter, ctrl, .QuickBeside) }
+    else if in_box(s) && s.edit.is_some() && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
     v.key(.Char { ch: 'p' }, ctrl, .Print)
     // These would take the key from a text box that's being typed in.
     if inside(s) {
@@ -1856,7 +1923,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.Down, ui.Mods {}, .Glide { dy: 60.0 })
             v.key(.Up, ui.Mods {}, .Glide { dy: -60.0 })
         }
-    } else if writes {
+    } else if writes || elsewhere {
     } else if !over(s) && s.folder.is_none() && s.edit.is_none() && s.quick.is_none() && s.password.is_none() {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
         v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
@@ -1893,6 +1960,7 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
             if side_room(s) > 0.0 && !whole { sidebar(s, mut v, l) }
             v.col("pane", ui.Box { h: .Fill }) { mut v =>
                 tools_view(s, mut v, l)
+                file_bar_view(s, mut v, l)
                 v.row("under", ui.Box { h: .Fill }) { mut v =>
                     v.col("main", ui.Box { h: .Fill }) { mut v =>
                         if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }

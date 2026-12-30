@@ -10,9 +10,11 @@ priv const MAX_COLORED: u64 = 300 * 1024
 
 /// In the code view a line longer than this goes on in the next row, as a page can't be any width.
 priv const LONG_CODE: u64 = 500
-priv const CODE_SIZE: f64 = 10.5
-priv const CODE_LINE: f64 = 15.75
-priv const CODE_TOP: f64 = 6.0
+priv const CODE_SIZE: f64 = 9.75
+priv const CODE_LINE: f64 = 15.0
+priv const CODE_TOP: f64 = 7.5
+/// Between a line's number and its text, and as much again before the number as the editor has.
+priv const CODE_GAP: f64 = 13.5
 /// The most a page of code covers, in square points: wide ones are cut shorter.
 priv const CODE_AREA: f64 = 500_000.0
 
@@ -61,7 +63,7 @@ pub fn Plain.open_code(move text: str, name: str, look: Look, code: Code, mut bo
     let em = advance_of(style, mut book)
     let numbers = code.numbers && !empty
     let (lines, longest) = measure_code(shown)
-    let left = if numbers { (std.num.max(digits_of(lines), 2) + 3).to_f64() * em } else { 2.0 * em }
+    let left = if numbers { digits_of(lines).to_f64() * em + 12.0 + CODE_GAP } else { 2.0 * em }
     let width = match code.wrap { .Some(room) => std.f64.max(room, left + 22.0 * em), .None => left + (longest + 4).to_f64() * em }
     let inner = if code.wrap.is_some() { width - left - 2.0 * em } else { 100_000.0 }
     let step = step_of(shown)
@@ -202,6 +204,9 @@ pub fn Plain.place_of(p: Plain, line: u64, mut book: layout.Book) -> (u64, f64) 
     (i, y)
 }
 
+/// The page a line starts on, and how far down it.
+pub fn Plain.top_of(p: Plain, line: u64, mut book: layout.Book) -> (u64, f64) needs { layout.FontFiles } { let (i, y) = p.place_of(line, mut book); (i, std.f64.max(y - p.row / 2.0, 0.0)) }
+
 /// Where lines `from` to `to` start and end: a page and how far down it is, for each.
 pub fn Plain.band(p: Plain, from: u64, to: u64, mut book: layout.Book) -> (u64, f64, u64, f64) needs { layout.FontFiles } {
     let (a, top) = p.place_of(from, mut book)
@@ -224,7 +229,7 @@ pub fn Plain.page(p: Plain, i: u64, mut book: layout.Book) -> page.Page needs { 
     let number = p.starts[i].line
     let end = if i + 1 < p.starts.len() { p.starts[i + 1].at.to_u64() } else { p.text.len() }
     let y = if i == 0 { p.top } else { 0.0 }
-    let small = layout.Style { size: p.style.size * 0.88, color: p.look.muted, ..p.style.clone() }
+    let small = layout.Style { color: p.look.muted, ..p.style.clone() }
     let aside = page.Page { w, h }
     let indent: u64 = 0
     while at < end {
@@ -245,7 +250,7 @@ pub fn Plain.page(p: Plain, i: u64, mut book: layout.Book) -> page.Page needs { 
                 n.text(words, small)
                 let set = layout.set(n, 1000.0, mut book)
                 // Kept apart from the text, so numbers are never selected, found or read aloud.
-                let _ = layout.draw(set, 0, set.lines.len(), p.left - (words.len().to_f64() * 0.88 + 1.6) * p.em, y - up + 0.9, mut aside, .None)
+                let _ = layout.draw(set, 0, set.lines.len(), p.left - words.len().to_f64() * p.em - CODE_GAP, y - up, mut aside, .None)
             }
         }
         let _ = layout.draw(l, 0, l.lines.len(), p.left, y - up, mut out, .Some(para))

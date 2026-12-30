@@ -30,6 +30,7 @@ pub fn Editor.delete_lines(mut e: Editor) {
     e.one_caret()
     let (first, last) = e.whole_lines()
     let at = e.caret.at
+    e.note_carets()
     if last + 1 < e.lines.len() { e.put(Pos { line: first, at: 0 }, false); e.put(Pos { line: last + 1, at: 0 }, true) }
     else { e.put(if first > 0 { Pos { line: first - 1, at: e.lines[first - 1].len() } } else { Pos {} }, false); e.put(Pos { line: last, at: e.lines[last].len() }, true) }
     e.replace("", false)
@@ -42,6 +43,7 @@ pub fn Editor.copy_lines(mut e: Editor, down: bool) {
     e.one_caret()
     let (first, last) = e.whole_lines()
     let (anchor, caret) = (e.anchor, e.caret)
+    e.note_carets()
     let text = "\n${std.text.join(e.lines.slice(first, last + 1), "\n")}"
     e.put(Pos { line: last, at: e.lines[last].len() }, false)
     e.replace(text, false)
@@ -50,10 +52,80 @@ pub fn Editor.copy_lines(mut e: Editor, down: bool) {
     e.put(Pos { line: caret.line + by, at: caret.at }, true)
 }
 
+pub fn Editor.picks_nothing(e: Editor) -> bool {
+    if e.anchor != e.caret { return false }
+    for o in e.others { if o.0 != o.1 { return false } }
+    true
+}
+
+/// What copying takes: what's selected at each caret, one to a line. With nothing selected it's the caret's line.
+pub fn Editor.copied(e: Editor) -> str {
+    if e.picks_nothing() { return "${e.lines[e.caret.line]}\n" }
+    let parts = [(o.0, o.1) for o in e.others]
+    parts.push((e.anchor, e.caret))
+    let spans = [if earlier(p.1, p.0) { (p.1, p.0) } else { (p.0, p.1) } for p in parts if p.0 != p.1]
+    spans.sort_by({ a, b => if earlier(a.0, b.0) { .Less } else if earlier(b.0, a.0) { .Greater } else { .Equal } })
+    std.text.join([e.between(s.0, s.1) for s in spans], "\n")
+}
+
+/// Puts text in from elsewhere. As many lines as there are carets go one to each, and a `whole` line goes in
+/// above the caret's.
+pub fn Editor.paste(mut e: Editor, text: str, whole: bool) {
+    if whole && e.others.is_empty() && e.anchor == e.caret {
+        e.note_carets()
+        let c = e.caret
+        e.put(Pos { line: c.line, at: 0 }, false)
+        e.replace(text, false)
+        e.put(Pos { line: c.line + 1, at: c.at }, false)
+        return
+    }
+    let lines = text.split("\n")
+    if e.others.is_empty() || lines.len() != e.others.len() + 1 { e.replace(text, false); return }
+    e.paste_each(lines)
+}
+
 /// Goes to a line, counted from 1. One past the end is the last.
 pub fn Editor.go_line(mut e: Editor, n: u64) {
     e.one_caret()
     e.put(Pos { line: std.num.clamp(n, 1, e.lines.len()) - 1, at: 0 }, false)
+}
+
+/// Starts a line under the caret's, as far in.
+pub fn Editor.line_below(mut e: Editor) {
+    e.one_caret()
+    e.note_carets()
+    let line = e.caret.line
+    let s = e.lines[line].clone()
+    let n: u64 = 0
+    while n < s.len() && (s.byte(n) == ' ' || s.byte(n) == '\t') { n += 1 }
+    e.put(Pos { line, at: s.len() }, false)
+    e.replace("\n${s[0..n]}", false)
+}
+
+/// Moves whole lines in or out, also when nothing's selected.
+pub fn Editor.shift_lines(mut e: Editor, out: bool) {
+    if out || !e.picks_nothing() { e.tab(out); return }
+    e.one_caret()
+    e.note_carets()
+    let c = e.caret
+    e.put(Pos { line: c.line, at: 0 }, false)
+    let unit = e.unit.clone()
+    e.replace(unit, false)
+    e.put(Pos { line: c.line, at: c.at + unit.len() }, false)
+}
+
+/// Goes to the bracket that goes with the one at the caret.
+pub fn Editor.to_bracket(mut e: Editor) {
+    let .Some((own, other)) = e.brackets() else { return }
+    let .Some(p) = other else { return }
+    e.put(if earlier(own, p) { Pos { line: p.line, at: p.at + 1 } } else { p }, false)
+}
+
+/// Puts a caret at every place with what's selected, or with the caret's word.
+pub fn Editor.all_same(mut e: Editor) {
+    if e.anchor == e.caret { e.add_next() }
+    if e.anchor == e.caret { return }
+    for _ in 0..MOST_CARETS { let n = e.others.len(); e.add_next(); if e.others.len() == n { break } }
 }
 
 /// How far to look for the other bracket.
@@ -152,6 +224,39 @@ pub fn Edit.fold(mut d: Edit, i: u64) {
     d.folds.push((i, last))
     d.folds.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
     d.refold(i)
+}
+
+/// Folds what the caret is in, or opens it, or does so everywhere.
+pub fn Edit.fold_here(mut d: Edit, shut: bool, all: bool) {
+    if all {
+        d.folds.clear()
+        let i: u64 = 0
+        while shut && i < d.e.lines.len() {
+            if d.can_fold(i) { let last = d.fold_end(i); d.folds.push((i, last)); i = last }
+            i += 1
+        }
+        for f in d.folds { if d.e.caret.line > f.0 && d.e.caret.line <= f.1 { d.e.one_caret(); d.e.put(Pos { line: f.0, at: d.e.lines[f.0].len() }, false); break } }
+        d.refold(0)
+        return
+    }
+    let line = d.e.caret.line
+    if !shut { if d.is_folded(line) { d.fold(line) }; return }
+    for up in 0..=line {
+        let i = line - up
+        if d.can_fold(i) && !d.is_folded(i) && d.fold_end(i) >= line { d.fold(i); return }
+    }
+}
+
+/// Adds a caret in the row over the highest, or under the lowest.
+pub fn Edit.caret_beside(mut d: Edit, down: bool) {
+    let edge = d.e.caret
+    for o in d.e.others { if if down { earlier(edge, o.1) } else { earlier(o.1, edge) } { edge = o.1 } }
+    let (row, cell) = d.seen_at(edge)
+    if if down { row + 1 >= d.tops[d.tops.len() - 1] } else { row == 0 } { return }
+    let aim = d.e.aim ?? cell
+    let p = d.place(if down { row + 1 } else { row - 1 }, aim.to_f64())
+    d.e.add_caret(p)
+    d.e.aim = .Some(aim)
 }
 
 priv fn Edit.refold(mut d: Edit, from: u64) { d.e.touched = std.num.min(d.e.touched, from); d.lay_out(d.cols); d.e.looked += 1 }

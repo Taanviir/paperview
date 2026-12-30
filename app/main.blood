@@ -10,7 +10,7 @@ priv fn drop_preview(mut s: State) {
     s.preview_rev = 0
 }
 
-priv fn blank_preview(s: State) -> State { State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true } }
+priv fn blank_preview(s: State) -> State { State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, small: true } }
 
 /// The preview has its half of the window from the start, so nothing moves when it comes.
 priv fn keep_preview_room(mut s: State) { if s.preview.is_empty() && wants_preview(s) { s.preview.push(blank_preview(s)) } }
@@ -22,7 +22,7 @@ priv fn show_preview(mut s: State, move o: State) {
     for k in 0..s.preview[0].leaves.len() {
         let old = s.preview[0].leaves[k].image
         if old.is_none() { continue }
-        if k < o.leaves.len() { o.leaves[k].image = old } else { s.loose.push(old) }
+        if k < o.leaves.len() { o.leaves[k].image = old; o.leaves[k].px_w = s.preview[0].leaves[k].px_w; o.leaves[k].px_h = s.preview[0].leaves[k].px_h } else { s.loose.push(old) }
     }
     s.preview.clear()
     s.preview.push(move o)
@@ -124,7 +124,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
         let apart = !is_inside(path, s.tree.root) && !is_copy(s, path)
         if how.outside && apart && !s.looking && !s.alone { s.alone_from = back_from(s); if s.alone_from == path { s.alone_from = "" }; s.alone = true }
         // Going into a zip, an email or slides and back out is staying where it is.
-        else if (!how.outside || !apart) && !(s.alone && (is_copy(s, path) || came_from(s, s.path) == .Some(path.clone()))) { s.alone = false }
+        else if (!how.outside || !apart) && !(s.alone && (path == s.path || is_copy(s, path) || came_from(s, s.path) == .Some(path.clone()))) { s.alone = false }
         if s.alone {} else if row_of(s.tree, path) is .None && !gone && !is_copy(s, path) && !s.looking {
             uncover(mut s.tree, path)?
             if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
@@ -751,9 +751,31 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
         x.signable = false
         s.beside.push(move x)
     }
+    s.beside[0].seen = stamp_of(path)
     s.pair = true
     fit_aside(mut s)
     settle(mut s)
+}
+
+/// Reads the second file again when another program changed it, where it was.
+priv fn renew_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk) needs { winshell.Programs, std.sys.Env, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Pictures } {
+    let (path, seen) = (s.beside[0].path.clone(), s.beside[0].seen.clone())
+    let now = stamp_of(path)
+    if now == "" || seen == "" || now == seen || s.beside[0].playing.is_some() { return }
+    if s.beside[0].web is .Some(w) && s.beside[0].letter.is_none() { let _: Option<()> = try webview.Host.reload(w.handle); s.beside[0].seen = now; return }
+    let (scroll, across, fit, zoom, keys) = (s.beside[0].scroll, s.beside[0].scroll_x, s.beside[0].fit, s.beside[0].zoom, s.keyboard)
+    let cells: Option<(f64, f64)> = match s.beside[0].table { .Some(t) => .Some((t.x, t.y)), .None => .None }
+    start_aside(mut s, mut r, mut desk, mut second, path)
+    let .Some(o) = s.beside.try_pop() else { return }
+    o.scroll = scroll
+    o.scroll_x = across
+    o.fit = fit
+    o.zoom = zoom
+    if cells is .Some(c) { if std.mem.take(mut o.table) is .Some(t) { t.x = c.0; t.y = c.1; o.table = .Some(move t) }; slide(mut o, 0.0, 0.0) }
+    settle(mut o)
+    s.beside.push(move o)
+    s.keyboard = keys
+    r.invalidate(.Main)
 }
 
 /// What the second file waits for: the clipboard, another sheet, or a file one of its links leads to.
@@ -786,13 +808,17 @@ priv fn do_aside(mut s: State, mut second: Desk) needs { std.tasks.Tasks, std.sy
 }
 
 /// Lays another file out beside the open one and marks the words that differ.
-priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>) needs { winshell.Programs, std.sys.Clock, std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>, before: bool) needs { winshell.Programs, std.sys.Clock, std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
     shut_aside(mut s)
     end_compare(mut s)
     let stand = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
     let got = read_beside(mut s, mut r, mut second, path, move stand)
     let .Some(o) = move got else { tell_trouble(mut s, desk, path, "${base_name(path)} can't be compared."); return }
     if o.table.is_some() != s.table.is_some() { s.toast = "${base_name(path)} can't be compared."; return }
+    let when = ""
+    if at is .Some(v) { for x in s.versions { if x.0 == v { when = x.1.clone() } } }
+    s.head = if before || at.is_some() { "Now" } else { named_over(s.path, path) }
+    o.head = if before { "Before" } else if at.is_some() { when } else { named_over(path, s.path) }
     // Only the words of a PDF have to be read first.
     let busy = s.what == .Pages && o.what != .Picture || o.what == .Pages && s.what != .Picture
     if s.what != .Picture && s.what != .Pages { for i in 0..s.doc.pages.len() { desk.words(mut s, i) } }
@@ -808,7 +834,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
         let sheets = sheets_changed(mut desk, mut second)
         let extra: Vec<str> = []
         if s.table is .Some(a) && o.table is .Some(b) { for n in b.names { if !a.names.contains(n) { extra.push(n.clone()) } } }
-        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone(), extra: move extra, version: at })
+        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone(), extra: move extra, version: at, before })
         s.beside.push(move o)
         s.find = .None
         let first = match s.table { .Some(t) => if sheets.is_empty() || sheets.contains(t.names[t.active]) { t.active } else { index_of(tab_names(s, t), sheets[0]) ?? t.active }, .None => 0 }
@@ -824,7 +850,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     s.mark_rgb = if mine_old { 0xe03131 } else { 0x2f9e44 }
     o.mark_rgb = if mine_old { 0x2f9e44 } else { 0xe03131 }
     s.find = .None
-    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks, version: at, busy: busy, scroll: s.scroll })
+    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks, version: at, busy: busy, before, scroll: s.scroll })
     s.beside.push(move o)
     follow_beside(mut s)
     go_hunk(mut s, 0)
@@ -1335,14 +1361,17 @@ priv fn add_photo(mut s: State, places: Places, path: str) needs { std.tasks.Tas
 priv fn clip_edit(mut s: State, act: EditAct) needs { winshell.Host } {
     if is_typing(s) { clip_typing(mut s, act); return }
     let .Some(d) = std.mem.take(mut s.edit) else { return }
+    d.used = true
+    d.lit = true
     if act is .Paste {
         let got: Option<str> = try winshell.Host.clipboard_text()
-        if got is .Some(t) { d.e.replace(if d.e.format.ending == .Mixed { t } else { t.replace("\r\n", "\n").replace("\r", "\n") }, false) }
+        if got is .Some(t) { let text = if d.e.format.ending == .Mixed { t } else { t.replace("\r\n", "\n").replace("\r", "\n") }; d.e.paste(text, text == d.whole) }
     } else {
-        let text = d.e.selected()
+        let whole = d.e.picks_nothing()
+        let text = d.e.copied()
         if text != "" {
             let sent = try winshell.Host.set_clipboard_text(if d.e.format.ending == .Mixed { text } else { text.replace("\n", "\r\n") })
-            if sent is .Err(_) { s.toast = "It couldn't be copied." } else if act is .Cut { d.e.replace("", false) }
+            if sent is .Err(_) { s.toast = "It couldn't be copied." } else { d.whole = if whole { text } else { "" }; if act is .Cut { if whole { d.e.delete_lines() } else { d.e.replace("", false) } } }
         }
     }
     d.lay_out(d.cols)
@@ -1947,7 +1976,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         s.agents.places = agents_in(kept_agents.connected.places)
         if s.agents.on { let setup = agent_setup(); if must_connect(kept_agents, setup) { s.agents.busy = true; let _ = jobs.try_send(.Agents { setup: setup, on: true }) } }
     }
-    if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
+    if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Your changes to ${base_name(s.drafts[0].path)} are back. Ctrl+S keeps them." } else { "Your changes to ${s.drafts.len()} files are back. Ctrl+O lists them." } }
     let here: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
     if here is .Some(t) {
         let date = std.time.format_civil(t, "%d %B %Y")
@@ -1962,6 +1991,13 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.has_log = logged == .Some(true)
     let last_file = match stopped { .Some(x) => x.open.clone(), .None => kept.file.clone() }
     let there: Option<bool> = try std.sys.Fs.exists(last_file)
+    // It starts with what was being edited.
+    if !looking && s.drafts.len() > 0 && !has_draft(s, last_file) {
+        for d in s.drafts {
+            let still: Option<bool> = try std.sys.Fs.exists(d.path)
+            if still == .Some(true) && d.path != s.shunned { last_file = d.path.clone(); there = .Some(true); break }
+        }
+    }
     if !looking && s.drafts.is_empty() && stopped.is_none() {
         let left = left_work()
         if left.len() > 0 && !left.contains(last_file) { last_file = left[0].clone(); there = .Some(true) }
@@ -1994,9 +2030,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     for (face, spec) in lettering() { r.font(face, spec) }
     if slanted() is .Some(file) { r.font(SLANTED, file) }
     r.font(HEAVY, page_bold() ?? "Segoe UI Bold")
+    let beside_at = std.perf.now_ns()
+    let typing_at: (i32, i32, i32) = (0, 0, 0)
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if is_gliding(s) { 1 } else if s.drawing > 0 || crew.sheeting > 0 || finding(s) { 3 } else if drafting { 8 } else if s.zooming { 20 } else if refitting { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if is_gliding(s) { 1 } else if (match s.edit { .Some(d) => d.pull.is_some(), .None => false }) { 8 } else if s.drawing > 0 || crew.sheeting > 0 || finding(s) { 3 } else if drafting { 8 } else if s.zooming { 20 } else if refitting { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else if caret_shown(s) { 100 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         hold_place(mut s)
@@ -2009,6 +2047,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 r.restore_slot(k, move w)
             }
         }
+        s.box_on = match caret { .Some(c) => box_named(c.0), .None => .None }
         // The page number is only typed: a click elsewhere puts it away.
         if caret.is_none() && had_caret && s.paging.is_some() { s.paging = .None; r.invalidate(.Main) }
         had_caret = caret.is_some()
@@ -2025,6 +2064,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             sh.on_close(.Close)
             sh.on_change { w => .Resized { w: w.w, h: w.h, scale: w.scale } }
             if s.changed && s.edit.is_none() { sh.every("work", std.time.millis(1500), .KeepWork) }
+            if s.edit is .Some(d) { if caret_shown(s) { sh.every("blink", std.time.millis(600), .Blink) }; if d.pull.is_some() { sh.every("pull", std.time.millis(16), .Edit { act: .Pull }) } }
             if s.edit.is_some() { sh.every("edit", std.time.millis(2000), .EditWatch) }
             if s.playing is .Some(p) { if p.now.playing && p.now.has_video && (s.controls is .Shown { .. }) { sh.every("rest", std.time.millis(800), .Rest) } }
             sh.every("news", std.time.millis(if s.update is .Asking || s.update is .Getting { .. } { 400 } else { 60000 }), .Tick)
@@ -2126,6 +2166,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if fresh { let _ = r.send(mut s, .Main, .PanelFocus, { mut s, move m, mut c => on(mut s, move m, mut c) }) }
         }
         if std.mem.take(mut s.quick) is .Some(q) {
+            if q.without != "" && !q.pdfs && q.walk == 0 && q.lately == 0 { q.files = twins_of(q.without); q.lately = q.files.len() }
             if q.without == "" {
                 if more_known && q.query.trim() != "" { q.stale = true }
                 if q.stale {
@@ -2171,7 +2212,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if path != s.path { continue }
                     if !good { s.toast = "That version is no longer there."; continue }
                     second.share_fonts(desk)
-                    start_compare(mut s, mut r, mut desk, mut second, to, .Some(at))
+                    start_compare(mut s, mut r, mut desk, mut second, to, .Some(at), false)
                 }
                 .Restored { path, wrong } => {
                     s.toast = if wrong == "" { "Restored. The version it replaced is kept too." } else { wrong.clone() }
@@ -2252,6 +2293,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
         if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files, done) } else { draw_pages(mut s, mut r, mut desk) }
+        if s.pair && now_at - beside_at > 1500000000 { beside_at = now_at; renew_aside(mut s, mut r, mut desk, mut second) }
         fit_aside(mut s)
         do_aside(mut s, mut second)
         if s.pair {
@@ -2270,7 +2312,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
         }
         // Wrapped code is laid out again once the window has stopped changing.
-        if s.code && (s.wrap_code || s.diff.is_some()) && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
+        if (s.code && s.wrap_code || s.diff.is_some()) && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
             if wide_was != viewer_w(s) { wide_was = viewer_w(s); wide_at = std.sys.Clock.wall().ns }
             refitting = std.sys.Clock.wall().ns - wide_at <= 250000000
             if !refitting { s.todo.push(.Reload) }
@@ -2344,6 +2386,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         fill_cards(mut s, mut r, jobs)
         fill_sheets(mut s, mut r, mut crew, files)
         show_editor(mut s, mut r, desk.edit_picture(mut s))
+        let at = caret_place(s)
+        if at != typing_at { typing_at = at; winshell.Host.type_at(at.0, at.1, at.2) }
         let said = said_now(s)
         reader.step(mut s, mut desk, lines)
         if said_now(s) != said { r.invalidate(.Main) }
@@ -2420,6 +2464,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         crew.let_go(mut s)
                         let from = s.path.clone()
                         let left = stop_of(s)
+                        let line: Option<(u64, f64, f64)> = match s.edit { .Some(d) => if path == s.path { .Some(d.top_line()) } else { .None }, .None => .None }
                         keep_spot(mut s)
                         open_path(mut s, mut r, mut desk, path, "", how, move ready)
                         if take_up(mut s) { focus_in = 3; desk.for_editing() }
@@ -2431,6 +2476,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         }
                         if s.path != left && !looking { note_opened(mut s, left, s.path.clone(), how.step) }
                         if s.path != from { back_to_spot(mut s) }
+                        else if line is .Some(at) { back_to_spot(mut s); desk.stay_at(mut s, at) }
                         // The files either side are likely next, the way it's going first.
                         if looking { continue }
                         let near: Vec<str> = []
@@ -2486,7 +2532,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
                 .AsideQuiet { player } => { let _: Option<()> = try media.Player.close(player) }
                 .AsideGone { page } => { let _: Option<()> = try webview.Host.close(page) }
-                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path, .None) }
+                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path, .None, s.git.marks.contains(s.path) && dir_name(path) == join(home(), "before")) }
                 .Reload => {
                     crew.let_go(mut s)
                     keep_spot(mut s)
@@ -2512,9 +2558,12 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     leave_screen(mut s)
                     let from = desk.line_in_view(s)
                     let (code, wrap) = (s.code, s.wrap_code)
+                    let room = content_h(s) - viewer_h(s)
+                    let share = if from.is_none() && room > 1.0 && s.leaves.len() > 0 { (s.scroll / room).to_f64() } else { 0.0 }
                     start_edit(mut s)
                     if std.mem.take(mut s.edit) is .Some(d) {
                         d.start_at = from
+                        if share > 0.0 { d.start_share = .Some(share) }
                         if code { d.wrap = wrap }
                         s.edit = .Some(move d)
                     }

@@ -1,0 +1,30 @@
+namespace paperview
+
+/// Each part's words with a letter for how they're set: b, i, and the ink.
+priv fn told(s: str, inside: bool, next: str) -> str {
+    let out = ""
+    for x in note_parts(s, inside, next) {
+        let ink = match x.ink { .Plain => "", .Sign => "s", .Link => "l", .Name => "n", .Quote => "q", .Tag => "t" }
+        if x.bold || x.italic || ink != "" { out.push("[${s[x.from..x.to]}]${if x.bold { "b" } else { "" }}${if x.italic { "i" } else { "" }}$ink") }
+    }
+    out
+}
+
+test "Markdown is set as it reads, with its signs in grey" {
+    assert told("# Head *one*", false, "") == "[#]bs[ Head ]b[*]bs[one]bi[*]bs"
+    assert told("a **bold *both*** c", false, "") == "[**]s[bold ]b[*]bs[both]bi[*]bs[**]s"
+    assert told("![p](a.png) [r][1] <http://x.y>", false, "") == "[![p](a.png)]l[[r][1]]l[<]s[http://x.y]l[>]s"
+    assert told("1. `a*b*` \\* <b> &amp;", false, "") == "[1.]s[`]s[`]s[\\*]q[b]t[&amp;]q"
+    assert told("> - x", false, "") == "[>]s[-]s"
+    assert told("```js", false, "") == "[```]s[js]n" && told("```", true, "") == "[```]s" && told("# x *y*", true, "") == ""
+    assert told("Title", false, "===") == "[Title]b" && told("[1]: x", false, "") == "[[1]]n"
+    // What nothing closes stays as it is.
+    for s in ["**open", "snake_case_word", "2 * 3 * 4", "a [b", "***", "`", "a & b;", "\\"] { assert told(s, false, "") == "" || s == "2 * 3 * 4" || s == "\\" }
+}
+
+test "any line of Markdown is covered in order, whatever is in it" (seed: u64, mut t: std.Tape) {
+    let s = ""
+    for _ in 0..t.pick(24) { s.push(["*", "**", "_", "`", "[", "]", "(", ")", "\\", "<", ">", "&", ";", "a", "é", " ", "#", "中", "!", "http:"][t.pick(20)]) }
+    let at: u64 = 0
+    for x in note_parts(s, t.pick(2) == 1, "") { assert x.from >= at && x.to >= x.from && x.to <= s.len() && s.is_char_boundary(x.from) && s.is_char_boundary(x.to); at = x.to }
+}

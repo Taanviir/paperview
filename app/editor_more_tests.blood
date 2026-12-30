@@ -172,7 +172,7 @@ test "the editor draws its guides, folds and marks, and the box says how to find
     send(mut s, .FindWay { part: .Exact })
     send(mut s, .FindStep { forward: true })
     let .Some(d) = s.edit else { assert false; return }
-    assert d.e.span() == (Pos { line: 0, at: 4 }, Pos { line: 0, at: 7 }) && edit_count(d, "cat", s.find_how) == "1 place"
+    assert d.e.span() == (Pos { line: 0, at: 4 }, Pos { line: 0, at: 7 }) && edit_count(d, "cat", s.find_how) == "1 of 1"
 }
 
 test "Ctrl+Alt+G goes to a line by its number" {
@@ -185,4 +185,56 @@ test "Ctrl+Alt+G goes to a line by its number" {
     send(mut s, .AskDone)
     let .Some(d) = s.edit else { assert false; return }
     assert d.e.caret == Pos { line: 1, at: 0 } && !(s.over is .Ask(_))
+}
+
+test "in the box for finding, Enter goes on or replaces, by where the caret is" {
+    let s = State { path: "/a.js", edit: .Some(edit_of("cat cat")), win_w: 1000.0, win_h: 700.0, replace_with: "dog" }
+    s.find = .Some(Find {})
+    send(mut s, .FindText { text: "cat" })
+    s.box_on = .Some(.Find)
+    send(mut s, .Enter)
+    s.box_on = .Some(.Replace)
+    send(mut s, .Enter)
+    let .Some(d) = s.edit else { assert false; return }
+    assert d.e.text() == "dog cat" && d.e.span() == (Pos { line: 0, at: 4 }, Pos { line: 0, at: 7 })
+}
+
+test "the keys of the original: carets above and below, a line below, lines in and out, brackets, and every same word" {
+    let d = edit_of("one two\n  one x\n(one)")
+    d.e.put(Pos { line: 0, at: 5 }, false)
+    d.act(.CaretBeside { down: true }, 300.0)
+    d.act(.CaretBeside { down: true }, 300.0)
+    assert d.e.others.len() == 2 && d.e.caret == Pos { line: 2, at: 5 }
+    d.act(.CaretBeside { down: true }, 300.0)
+    assert d.e.others.len() == 2
+    d.e.one_caret()
+    d.act(.ToBracket, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 0 }
+    d.act(.ToBracket, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 5 }
+    d.e.put(Pos { line: 0, at: 1 }, false)
+    d.act(.AllSame, 300.0)
+    assert d.e.others.len() == 2 && d.e.selected() == "one"
+    d.e.put(Pos { line: 1, at: 4 }, false)
+    d.act(.LineBelow, 300.0)
+    assert d.e.text() == "one two\n  one x\n  \n(one)" && d.e.caret == Pos { line: 2, at: 2 }
+    d.act(.Undo, 300.0)
+    assert d.e.caret == Pos { line: 1, at: 4 }
+    d.act(.Shift { out: false }, 300.0)
+    assert d.e.lines[1] == "    one x" && d.e.caret == Pos { line: 1, at: 6 }
+    d.act(.Shift { out: true }, 300.0)
+    assert d.e.lines[1] == "  one x"
+}
+
+test "folding by the keys takes what the caret is in, or everything" {
+    let d = edit_of("a {\n  b {\n    c\n  }\n}\nd {\n  e\n}")
+    d.e.put(Pos { line: 2, at: 1 }, false)
+    d.act(.Fold { shut: true, all: false }, 300.0)
+    assert d.folds == [(1, 2)] && d.e.caret.line == 1
+    d.act(.Fold { shut: false, all: false }, 300.0)
+    assert d.folds.is_empty()
+    d.act(.Fold { shut: true, all: true }, 300.0)
+    assert d.folds == [(0, 3), (5, 6)] && d.e.caret.line == 0
+    d.act(.Fold { shut: false, all: true }, 300.0)
+    assert d.folds.is_empty() && d.tops[d.tops.len() - 1] == 8
 }

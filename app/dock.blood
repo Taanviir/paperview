@@ -165,14 +165,6 @@ priv fn fitted(move all: Vec<Part>, room: f32) -> Vec<Part> {
     all
 }
 
-/// The changes in turn. Only words and cells are compared, so pictures have none to count.
-priv fn change_parts(c: Compare, mut out: Vec<Part>) {
-    let n = c.hunks.len()
-    out.push(button("up", "above", .CompareStep { forward: false }))
-    out.push(said("n", if c.busy { "Comparing…" } else if n == 0 { "No changes" } else { "${c.on + 1} of $n changes" }, 118.0))
-    out.push(button("down", "below", .CompareStep { forward: true }))
-}
-
 /// What the toolbar holds now. Nothing when there's no use for one.
 pub fn dock_parts(s: State) -> Vec<Part> {
     if s.looking || presenting(s) || s.folder.is_some() || (s.over is .Setup(_)) { return [] }
@@ -191,28 +183,7 @@ pub fn dock_parts(s: State) -> Vec<Part> {
     if s.aloud is .Some(a) { return aloud_parts(s, a, room) }
     if s.pdf.on { return if s.over is .Sign(_) { [] } else { fitted(next_parts(s, room), room) } }
     if marking(s) { return markup_parts(s) }
-    let out: Vec<Part> = []
-    if s.compare is .Some(c) {
-        let old = shorten(base_name(if c.open_is_old { s.path } else { c.path }), 22)
-        let new = shorten(base_name(if c.open_is_old { c.path } else { s.path }), 22)
-        if c.version is .Some(v) {
-            let when = ""
-            for x in s.versions { if x.0 == v { when = x.1.clone() } }
-            out.push(if s.versions.len() > 1 { Part.Both { key: "when", art: "date", text: when, msg: .History { ask: .Pick }, on: false } } else { said("when", when, wide_of_word(when)) })
-            out.push(.Split)
-            if s.what != .Picture { change_parts(c, mut out); out.push(.Split) }
-            out.push(named("restore", "Restore", .History { ask: .Restore }))
-            out.push(button("forget", "bin", .History { ask: .Forget { path: s.path.clone() } }))
-            out.push(button("close", "close", .CompareEnd))
-            return out
-        }
-        out.push(said("old", old, wide_of_word(old)))
-        if s.what == .Picture { out.push(.Split) } else { change_parts(c, mut out) }
-        out.push(said("new", new, wide_of_word(new)))
-        out.push(button("close", "close", .CompareEnd))
-        return out
-    }
-    out
+    []
 }
 
 /// Left, top, width and height, or a width of nothing.
@@ -263,7 +234,7 @@ pub fn find_box(s: State) -> (f32, f32, f32, f32) {
     if s.find.is_none() || presenting(s) || s.folder.is_some() { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
     let w = std.f32.min(find_field_w(s) + 80.0 + 3.0 * 33.0 + 5.0 * PART_GAP + 2.0 * DOCK_PAD, room - 12.0)
-    (snap(s, left + room - w - 22.0), snap(s, bar_h(s) + tools_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 3.0 * DOCK_H - 12.0 } else { DOCK_H })
+    (snap(s, left + room - w - 22.0), snap(s, bar_h(s) + tools_h(s) + file_bar_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 3.0 * DOCK_H - 12.0 } else { DOCK_H })
 }
 
 priv fn find_field_w(s: State) -> f32 { std.f32.clamp(room_beside(s).1 - 260.0, 90.0, 200.0) }
@@ -278,7 +249,7 @@ pub fn find_view(s: State, f: Find, mut v: ui.View<Msg>, l: Look) {
             v.row("first", ui.Box { h: .Fixed { pt: PART_H }, gap: PART_GAP, align: .Center }) { mut v =>
                 type_box(s, .Find, "q", "Find", f.query, .Fixed { pt: wide }, 30.0, plain, mut v)
                 v.row("n", ui.Box { w: .Fixed { pt: 80.0 }, h: .Fixed { pt: PART_H }, align: .Center, justify: .End, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", find_count(s, f), text_of_size(mut v, 12.0, l.muted)) }
-                for p in [button("up", "above", .FindStep { forward: false }), button("down", "below", .FindStep { forward: true }), button("close", "close", .FindClose)] { part(s, p, 0, mut v, l) }
+                for p in [button("up", "above", .FindClick { forward: false }), button("down", "below", .FindClick { forward: true }), button("close", "close", .FindClose)] { part(s, p, 0, mut v, l) }
             }
             if s.edit.is_some() {
                 v.row("second", ui.Box { h: .Fixed { pt: PART_H }, gap: PART_GAP, align: .Center }) { mut v =>

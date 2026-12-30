@@ -138,6 +138,10 @@ pub enum Msg {
     FindOpen
     FindText { text: str }
     FindStep { forward: bool }
+    /// The same from its button, which leaves the keys with the box.
+    FindClick { forward: bool }
+    /// From what to find to what to put in its place, and back.
+    FindInto
     Password { text: str }
     /// The mouse on the pages, from the viewer's top left. `clicks` is 0 while it moves.
     Point { x: f32, y: f32, clicks: u32 }
@@ -210,6 +214,8 @@ pub enum Msg {
     FlipDiff
     OnlyChanged
     EditType { text: str }
+    /// The caret goes, or comes back.
+    Blink
     EditWatch
     KeepWork
     ReadAloud
@@ -707,6 +713,14 @@ pub struct State {
     /// What to mark on the pages, in `mark_rgb`: the words only this file has.
     pub differs: Vec<Range> = []
     pub mark_rgb: u32 = 0
+    /// The one of those gone to last.
+    pub differ_on: Option<Range> = .None
+    /// What's written over it while it's compared.
+    pub head: str = ""
+    /// The box that's typed in.
+    pub box_on: Option<Typed> = .None
+    /// It's what the text beside it makes, in half the window.
+    pub small: bool = false
     /// `beside` holds a file of its own, not one that's compared with.
     pub pair: bool = false
     /// This is that file, and where its part of the window starts.
@@ -851,7 +865,7 @@ pub fn shown_zoom(s: State) -> f32 {
 }
 
 /// The page goes on behind what floats over it. Only what waits for an answer takes room.
-pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
+pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - file_bar_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
 
 /// The line over a file that isn't all there.
 pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || presenting(s) { 0.0 } else { snap(s, 32.0) } }
@@ -863,9 +877,9 @@ pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
 /// Where the first page starts at a zoom. One that's smaller than the view sits in its middle.
 pub fn first_top_at(s: State, z: f32) -> f32 {
-    if s.leaves.len() != 1 || (s.what == .Text) || presenting(s) { return rim(s) }
+    if s.leaves.len() != 1 || (s.what == .Text) || presenting(s) { return rim(s) + head_h(s) }
     let spare = (clear_h(s) - s.leaves[0].h * z) / 2.0
-    if spare > MARGIN { spare } else { MARGIN }
+    if spare > MARGIN && s.head == "" { spare } else { MARGIN + head_h(s) }
 }
 
 /// Where page `i` starts, measured down the scrolled column.
@@ -901,9 +915,8 @@ priv fn past(mut s: State, ask: Past) {
         .Pick => {
             let m: Vec<Entry> = []
             for i in 0..std.num.min(s.versions.len(), 40) { m.push(entry("date", s.versions[i].1, "", .History { ask: .Version { index: i } })) }
-            let (x, y, _, _) = dock_box(s)
+            let (x, y) = when_place(s)
             show_menu(mut s, move m, x, y)
-            if take_menu(mut s) is .Some(k) { k.y = std.f32.max(y - menu_h(k) - 6.0, 6.0); s.over = .Menu(move k) }
             let now: Option<KeptAt> = match s.compare { .Some(c) => c.version, .None => .None }
             for i in 0..s.versions.len() { if now == .Some(s.versions[i].0) { mark_on(mut s, i) } }
         }
@@ -946,7 +959,7 @@ pub fn content_w(s: State) -> f32 { widest(s) * shown_zoom(s) + 2.0 * rim(s) }
 
 pub fn too_wide(s: State) -> bool { !s.leaves.is_empty() && content_w(s) > viewer_w(s) - lane(s) + 0.5 }
 
-priv fn lane(s: State) -> f32 { if presenting(s) || s.code || s.passive || s.looking { 0.0 } else { LANE } }
+priv fn lane(s: State) -> f32 { if presenting(s) || s.code || s.passive && s.head == "" || s.looking { 0.0 } else { LANE } }
 
 /// Where page `i` starts from the left of the view, in the middle, or left of the view itself.
 pub fn page_left(s: State, i: u64) -> f32 {
@@ -1104,16 +1117,16 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CompareWith => {
             if s.compare.is_some() { end_compare(mut s); return }
             shut_aside(mut s)
-            if s.doc.pages.is_empty() && s.table.is_none() || s.tree.root == "" { return }
-            // Another version often has nearly the same name.
-            s.quick = .Some(Quick { query: plain_stem(s.path), without: s.path.clone(), ..start_quick(s.tree.root, s.tree.rules) })
+            if s.doc.pages.is_empty() && s.table.is_none() { return }
+            s.quick = .Some(Quick { without: s.path.clone(), ..start_quick(root_beside(s), s.tree.rules) })
             cmds.focus(quick_field())
         }
+        .CompareStep { forward } if (match s.edit { .Some(d) => d.conflict, .None => false }) => on(mut s, .ClashStep { forward }, mut cmds)
         .CompareStep { forward } => {
             if s.compare is .Some(c) {
                 let n = c.hunks.len()
                 if n > 0 { let to = if forward { c.on + 1 } else { c.on + n - 1 }; go_hunk(mut s, to) }
-            }
+            } else { step_diff(mut s, forward) }
         }
         .CompareEnd => end_compare(mut s)
         .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p, .Back) } }
@@ -1168,6 +1181,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .EditType { text } if is_typing(s) => type_text(mut s, text)
         .EditType { text } => {
             if std.mem.take(mut s.edit) is .Some(d) {
+                d.used = true
+                d.lit = true
                 d.e.typed(text)
                 d.lay_out(d.cols)
                 d.show_caret(d.tall)
@@ -1175,6 +1190,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.edit = .Some(move d)
             }
         }
+        .Blink => { if std.mem.take(mut s.edit) is .Some(d) { d.lit = d.used || !d.lit; d.used = false; s.edit = .Some(move d) } }
         .EditWatch => s.todo.push(.EditWatch)
         .KeepWork => s.todo.push(.KeepWork)
         .ReadAloud => { if s.aloud.is_some() { s.aloud = .None } else { start_aloud(mut s) } }
@@ -1377,7 +1393,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.password.is_some() { s.todo.push(.Unlock) }
             else if s.pack is .Some(p) { if p.on is .Some(at) { on(mut s, .PackOpen { row: at }, mut cmds) } }
             else if s.web is .Some(w) && s.edit.is_none() { s.todo.push(.Web { ask: if w.now.dialog.is_some() { .Answer { yes: true } } else { .Find { forward: true } } }) }
-            else if s.edit.is_some() { find_in_edit(mut s, true) }
+            else if s.edit.is_some() { if s.box_on == .Some(.Replace) { on(mut s, .ReplaceOne, mut cmds) } else { find_in_edit(mut s, true) } }
             else { step_find(mut s, true) }
         }
         .Escape => {
@@ -1426,8 +1442,10 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if presenting(s) { return }
             if (s.doc.pages.is_empty() || (s.what == .Picture)) && s.web.is_none() && s.table.is_none() { return }
             // What was looked for is still there, to go on with or to type over.
-            let what = match s.find { .Some(f) => f.query.clone(), .None => s.sought.clone() }
-            if s.find.is_none() { on(mut s, .FindText { text: what.clone() }, mut cmds) }
+            // What's selected in the text that's edited is what's most likely looked for.
+            let picked = match s.edit { .Some(d) => if d.e.selected().contains("\n") { "" } else { d.e.selected() }, .None => "" }
+            let what = if picked != "" { picked } else { match s.find { .Some(f) => f.query.clone(), .None => s.sought.clone() } }
+            if s.find.is_none() || picked != "" { on(mut s, .FindText { text: what.clone() }, mut cmds) }
             pick_in_box(mut s, .Find, what, 0, what.len())
             into_box(mut s)
             cmds.focus(find_field())
@@ -1439,10 +1457,13 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: if text == "" { .StopFind } else { .Find { forward: true } } }) }
         }
         .FindWay { part } => {
+            cmds.focus(find_field())
             match part { .Exact => s.find_how.exact = !s.find_how.exact, .Word => s.find_how.word = !s.find_how.word, .Pattern => s.find_how.pattern = !s.find_how.pattern }
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
             if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, what, s.find_how); s.edit = .Some(move d) }
         }
+        .FindClick { forward } => { on(mut s, .FindStep { forward }, mut cmds); cmds.focus(find_field()) }
+        .FindInto => cmds.focus(if s.box_on == .Some(.Replace) { find_field() } else { replace_field() })
         .FindStep { .. } if s.find.is_none() && s.pdf.swap.is_none() => on(mut s, .FindOpen, mut cmds)
         .FindStep { forward } => {
             if s.edit.is_some() { find_in_edit(mut s, forward) }
@@ -1456,6 +1477,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Password { text } => { if s.password.is_some() { s.password = .Some(text.clone()) } }
         .PointUp => {
             s.held_text = false
+            if std.mem.take(mut s.edit) is .Some(d) { d.pull = .None; s.edit = .Some(move d) }
             let made = release_pdf(mut s)
             open_choices(mut s)
             // A click on a sentence goes on from there.
@@ -1552,8 +1574,10 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.edit = .Some(move d)
             }
             find_in_edit(mut s, true)
+            cmds.focus(replace_field())
         }
         .ReplaceAll => {
+            cmds.focus(replace_field())
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
             if std.mem.take(mut s.edit) is .Some(d) {
                 look_for(mut d, what, s.find_how)
@@ -1870,7 +1894,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PinMove { from, by } => { let to = from.to_i64() + by; if to >= 0 { move_pin(mut s, from, to.to_u64()) } }
         .AllKeys => s.all_keys = !s.all_keys
-        .BesideAsk => { s.quick = .Some(Quick { beside: true, ..start_quick(s.tree.root, s.tree.rules) }); cmds.focus(quick_field()) }
+        .BesideAsk => { s.quick = .Some(Quick { beside: true, ..start_quick(root_beside(s), s.tree.rules) }); cmds.focus(quick_field()) }
         .BesidePath { path } => s.todo.push(.Aside { path: path.clone() })
         .Aside { act } => { let m: Msg = std.Box.get(act).clone(); on_aside(mut s, move m, mut cmds) }
         .AsideSwap | .AsideShut => {}
@@ -1960,7 +1984,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(page_field())
         }
         .GoPageText { text } => s.paging = .Some(text.clone())
-        .FindClose => { s.find = .None; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
+        .FindClose => { s.find = .None; if s.edit.is_some() { on(mut s, .EditFocus, mut cmds) }; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
         .MarkUp => {
             if !s.signable || s.edit.is_some() || presenting(s) { return }
             s.tip = .None
@@ -2254,10 +2278,10 @@ pub fn leaving(s: State) -> Option<Next> { match s.over { .Leave(n) => .Some(n.c
 /// The keyboard goes to a box, and no longer to the list.
 fn into_box(mut s: State) { s.keyboard = .Box { back: false } }
 
-/// Where the keys go: to the page or the cards, the list, or a box that's typed in. `back` is for a box that came
+/// Where the keys go: to the page or the cards, the list, the second file, or a box that's typed in. `back` is for a box that came
 /// up over the list, which gets the keyboard again after it.
 @derive(Copy, Eq, Show)
-pub enum Keyboard { Page, List, Box { back: bool = false } }
+pub enum Keyboard { Page, List, Beside, Box { back: bool = false } }
 
 /// Only a list that can be seen has the keyboard.
 pub fn on_list(s: State) -> bool { s.keyboard == .List && side_shown(s) && !presenting(s) && !in_cinema(s) }
@@ -2515,7 +2539,7 @@ pub fn table_pull(s: State) -> (f32, f32) {
     }
 }
 
-pub fn table_h(s: State) -> f32 { viewer_h(s) - tabs_h(s) }
+pub fn table_h(s: State) -> f32 { viewer_h(s) - tabs_h(s) - head_h(s) }
 
 /// How long the open sheet is, and how far it has been moved, both across and down.
 pub fn sheet_long(s: State) -> (f32, f32) {
@@ -2740,6 +2764,9 @@ priv fn card_go(mut s: State, index: u64) {
     else { s.todo.push(.OpenPath { path: path }) }
 }
 
+/// Where to look for a file to put beside the open one: the listed folder, unless it's from elsewhere.
+priv fn root_beside(s: State) -> str { if s.path != "" && !is_inside(s.path, s.tree.root) { dir_name(s.path) } else { s.tree.root.clone() } }
+
 priv fn deep_go(mut s: State, index: u64) {
     let .Some(q) = std.mem.take(mut s.quick) else { return }
     let .Some(d) = q.inside else { return }
@@ -2754,6 +2781,8 @@ pub fn end_compare(mut s: State) {
         if s.table.is_some() && s.compare.is_some() { s.todo.push(.Unmark) }
     }
     s.compare = .None
+    s.head = ""
+    s.differ_on = .None
     s.differs.clear()
     settle(mut s)
 }

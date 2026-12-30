@@ -212,7 +212,7 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 - You can open other files before saving. A dot marks the ones with changes, and Paperview asks before it closes them.
 - Older files in Arabic, Hebrew, Russian, Chinese, Japanese or Korean often don't say how their letters are stored. Paperview works it out from the text, and saves the file the same way. If a very short file shows the wrong letters, that guess was wrong.
 - Unsaved changes are kept on disk while you type, so they come back after a crash.
-- If another program changed the file too, a bar at the top lets you choose **Keep mine** or **Use theirs** for each place, or for all of them.
+- If another program changed the file too, a bar at the top lets you choose **Keep mine** or **Take disk** for each place, or for all of them.
 
 | Keys | In the editor |
 | --- | --- |

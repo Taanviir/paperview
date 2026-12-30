@@ -5,36 +5,88 @@ namespace textpage
 @derive(Copy, Eq, Show)
 pub struct Clash { pub from: u64, pub mine: u64, pub their_from: u64, pub theirs: u64 }
 
+pub const MOST_EDITS: i64 = 3000
+priv const MOST_LINE_EDITS: i64 = 1500
+
+/// Which words, or rows, of `a` are gone from `b`, and which of `b` are new: Myers' algorithm, after setting
+/// aside what the two share at the start and end. Past `limit` changes the best match isn't looked for any longer, and
+/// the whole part that differs is marked. It keeps two unrelated files from taking seconds.
+pub fn diff_words<T: std.Eq>(a: Vec<T>, b: Vec<T>, limit: i64) -> (Vec<bool>, Vec<bool>) {
+    let gone = Vec.filled<bool>(a.len(), false)
+    let new = Vec.filled<bool>(b.len(), false)
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && a[start] == b[start] { start += 1 }
+    let ea = a.len()
+    let eb = b.len()
+    while ea > start && eb > start && a[ea - 1] == b[eb - 1] { ea -= 1; eb -= 1 }
+    let n = (ea - start).to_i64()
+    let m = (eb - start).to_i64()
+    if n == 0 || m == 0 {
+        for i in start..ea { gone[i] = true }
+        for i in start..eb { new[i] = true }
+        return (gone, new)
+    }
+    let most = std.num.min(n + m, limit)
+    let mid = most + 1
+    let v = Vec.filled<i64>((2 * most + 3).to_u64(), 0)
+    // Of each step only the part it could have changed is kept, -d to d.
+    let trail: Vec<Vec<i32>> = []
+    let found: Option<i64> = .None
+    let d: i64 = 0
+    while d <= most && found is .None {
+        let kept: Vec<i32> = Vec.with_capacity<i32>((2 * d + 3).to_u64())
+        for k in -d - 1..=d + 1 { kept.push(v[(mid + k).to_u64()].to_i32()) }
+        trail.push(move kept)
+        let k = -d
+        while k <= d {
+            let down = k == -d || (k != d && v[(mid + k - 1).to_u64()] < v[(mid + k + 1).to_u64()])
+            let x = if down { v[(mid + k + 1).to_u64()] } else { v[(mid + k - 1).to_u64()] + 1 }
+            let y = x - k
+            while x < n && y < m && a[start + x.to_u64()] == b[start + y.to_u64()] { x += 1; y += 1 }
+            v[(mid + k).to_u64()] = x
+            if x >= n && y >= m { found = .Some(d); break }
+            k += 2
+        }
+        d += 1
+    }
+    let .Some(steps) = found else {
+        for i in start..ea { gone[i] = true }
+        for i in start..eb { new[i] = true }
+        return (gone, new)
+    }
+    let x = n
+    let y = m
+    let e = steps
+    while e > 0 {
+        let k = x - y
+        let left = kept_at_step(trail[e.to_u64()], e, k - 1)
+        let right = kept_at_step(trail[e.to_u64()], e, k + 1)
+        let down = k == -e || (k != e && left < right)
+        let px = if down { right } else { left }
+        let py = px - (if down { k + 1 } else { k - 1 })
+        while x > px && y > py { x -= 1; y -= 1 }
+        if down { y -= 1; new[start + y.to_u64()] = true } else { x -= 1; gone[start + x.to_u64()] = true }
+        e -= 1
+    }
+    (gone, new)
+}
+
+priv fn kept_at_step(row: Vec<i32>, d: i64, k: i64) -> i64 {
+    let i = k + d + 1
+    if i < 0 || i.to_u64() >= row.len() { 0 } else { row[i.to_u64()].to_i64() }
+}
+
 /// Where two texts differ, by the line.
 pub fn clashes(mine: Vec<str>, theirs: Vec<str>) -> Vec<Clash> {
-    let top: u64 = 0
-    while top < mine.len() && top < theirs.len() && mine[top] == theirs[top] { top += 1 }
-    let end: u64 = 0
-    while end < mine.len() - top && end < theirs.len() - top && mine[mine.len() - 1 - end] == theirs[theirs.len() - 1 - end] { end += 1 }
-    let n = mine.len() - top - end
-    let m = theirs.len() - top - end
-    if n == 0 && m == 0 { return [] }
-    // Comparing every line with every other would take too long, so this is one place.
-    if n * m > 4_000_000 || n == 0 || m == 0 { return [Clash { from: top, mine: n, their_from: top, theirs: m }] }
-    let same = Vec.filled<u32>((n + 1) * (m + 1), 0)
-    for bi in 0..n {
-        let i = n - 1 - bi
-        for bj in 0..m {
-            let j = m - 1 - bj
-            same[i * (m + 1) + j] = if mine[top + i] == theirs[top + j] { same[(i + 1) * (m + 1) + j + 1] + 1 } else { std.num.max(same[(i + 1) * (m + 1) + j], same[i * (m + 1) + j + 1]) }
-        }
-    }
+    let (gone, new) = diff_words(mine, theirs, MOST_LINE_EDITS)
     let out: Vec<Clash> = []
     let i: u64 = 0
     let j: u64 = 0
-    while i < n || j < m {
-        if i < n && j < m && mine[top + i] == theirs[top + j] { i += 1; j += 1; continue }
-        let c = Clash { from: top + i, mine: 0, their_from: top + j, theirs: 0 }
-        while i < n || j < m {
-            if i < n && j < m && mine[top + i] == theirs[top + j] { break }
-            if j >= m || (i < n && same[(i + 1) * (m + 1) + j] >= same[i * (m + 1) + j + 1]) { i += 1; c.mine += 1 } else { j += 1; c.theirs += 1 }
-        }
-        out.push(c)
+    while i < mine.len() || j < theirs.len() {
+        let c = Clash { from: i, mine: 0, their_from: j, theirs: 0 }
+        while i < mine.len() && gone[i] { i += 1; c.mine += 1 }
+        while j < theirs.len() && new[j] { j += 1; c.theirs += 1 }
+        if c.mine + c.theirs > 0 { out.push(c) } else { i += 1; j += 1 }
     }
     out
 }
@@ -44,7 +96,12 @@ priv const NEAR: u64 = 3
 priv const FOLD: u64 = 8
 priv const MORE_H: f64 = 28.0
 /// Narrower than this, the two are one over the other.
-priv const NARROW: f64 = 560.0
+priv const NARROW: f64 = 675.0
+/// A little lower than in the code view, as the original has it.
+priv const DIFF_SIZE: f64 = 9.75
+priv const DIFF_LINE: f64 = 14.625
+priv const DIFF_GUTTER: f64 = 39.0
+priv const EDGE: f64 = 6.0
 
 /// `a` is a line of the old version and `b` one of the new. `mate` is the one it took the place of.
 @derive(Copy)
@@ -54,6 +111,9 @@ pub struct Changes {
     priv a: Vec<str>
     priv b: Vec<str>
     priv rows: Vec<Pair>
+    /// Each change, as the parts of pages it takes: the page, how far down it, and how high.
+    pub steps: Vec<Vec<(u64, f64, f64)>>
+    priv moved: bool
     /// The first row of each page, and how high it is.
     priv starts: Vec<(u64, f64)>
     priv lex_a: Vec<Option<Coder>>
@@ -87,12 +147,13 @@ priv fn states_of(lines: Vec<str>, name: str) -> Vec<Option<Coder>> {
 }
 
 /// `open` has the folded stretches to show, by the number in their link.
-pub fn Changes.open(before: str, now: str, name: str, look: Look, width: f64, open: Vec<u64>, mut book: layout.Book) -> Changes needs { layout.FontFiles } {
+pub fn Changes.open(before: str, now: str, name: str, look: Look, width: f64, open: Vec<u64>, moved: bool, mut book: layout.Book) -> Changes needs { layout.FontFiles } {
     let a = lines_of(before)
     let b = lines_of(now)
-    let style = layout.Style { family: CODE_FAMILY, size: CODE_SIZE, color: look.text }
+    let style = layout.Style { family: CODE_FAMILY, size: DIFF_SIZE, color: look.text }
     let em = advance_of(style, mut book)
-    let stacked = width < NARROW
+    // One that's gone has nothing to be beside.
+    let stacked = width < NARROW || b.is_empty()
     let hunks = clashes(a, b)
     let rows: Vec<Pair> = []
     if hunks.is_empty() { rows.push(.Same) }
@@ -123,21 +184,31 @@ pub fn Changes.open(before: str, now: str, name: str, look: Look, width: f64, op
         j += h.theirs
     }
     let c = Changes {
-        lex_a: states_of(a, name), lex_b: states_of(b, name), rows: rows, starts: []
+        lex_a: states_of(a, name), lex_b: states_of(b, name), rows: rows, starts: [], steps: [], moved
         look: look.clone(), style: move style, em: em, width: width, stacked: stacked
         half: if stacked { width } else { width / 2.0 }
-        gutter: (std.num.max(digits_of(std.num.max(a.len(), b.len())), 2) + 3).to_f64() * em
+        gutter: std.f64.max(DIFF_GUTTER, digits_of(std.num.max(a.len(), b.len())).to_f64() * em + 15.0)
         a: a, b: b
     }
     let from: u64 = 0
-    let y = CODE_TOP
+    let y = EDGE
     let high = std.f64.max(std.f64.min(CODE_AREA / width, PAGE_HEIGHT), 300.0)
     let starts: Vec<(u64, f64)> = []
     for k in 0..c.rows.len() {
-        y += c.height_of(k, mut book)
+        let tall = c.height_of(k, mut book)
+        if c.rows[k] is .Lines { changed: true, .. } {
+            let at = starts.len()
+            let goes_on = false
+            if k > 0 { if c.rows[k - 1] is .Lines { changed: true, .. } { goes_on = true } }
+            if !goes_on { c.steps.push([]) }
+            let s = c.steps.len() - 1
+            let n = c.steps[s].len()
+            if n > 0 && c.steps[s][n - 1].0 == at { c.steps[s][n - 1].2 += tall } else { c.steps[s].push((at, y, tall)) }
+        }
+        y += tall
         if y >= high && k + 1 < c.rows.len() { starts.push((from, y)); from = k + 1; y = 0.0 }
     }
-    starts.push((from, y + CODE_TOP))
+    starts.push((from, y + EDGE))
     c.starts = move starts
     c
 }
@@ -149,7 +220,7 @@ pub fn Changes.size(c: Changes, i: u64) -> (f64, f64) { (c.width, if i < c.start
 /// folded away is where it's folded.
 pub fn Changes.place_of(c: Changes, line: u64, mut book: layout.Book) -> Option<(u64, f64, f64, f64, f64)> needs { layout.FontFiles } {
     let page: u64 = 0
-    let y = CODE_TOP
+    let y = EDGE
     let fold: Option<(u64, f64, f64)> = .None
     for k in 0..c.rows.len() {
         if page + 1 < c.starts.len() && c.starts[page + 1].0 == k { page += 1; y = 0.0 }
@@ -172,7 +243,7 @@ priv fn shown_line(l: str) -> view str from { l } { l[0..l.floor_char_boundary(s
 priv fn Changes.rows_in(c: Changes, l: str, mut book: layout.Book) -> f64 needs { layout.FontFiles } {
     let line = shown_line(l)
     if layout.fixed_rows(book, line, std.f64.floor((c.inner() + 0.01) / c.em).to_u64()) is .Some(n) { return n.to_f64() }
-    let one = code_para(c.em * 4.0, CODE_LINE)
+    let one = code_para(c.em * 4.0, DIFF_LINE)
     one.text(line, c.style)
     layout.set(one, c.inner(), mut book).lines.len().to_f64()
 }
@@ -185,7 +256,7 @@ priv fn Changes.height_of(c: Changes, k: u64, mut book: layout.Book) -> f64 need
             let most = 1.0f64
             if a is .Some(i) { most = std.f64.max(most, c.rows_in(c.a[i], mut book)) }
             if b is .Some(j) { most = std.f64.max(most, c.rows_in(c.b[j], mut book)) }
-            most * CODE_LINE
+            most * DIFF_LINE
         }
     }
 }
@@ -254,14 +325,14 @@ pub fn Changes.page(c: Changes, i: u64, mut book: layout.Book) -> page.Page need
     let new = page.Page { w, h }
     let ink = tints(c.look)
     let end = if i + 1 < c.starts.len() { c.starts[i + 1].0 } else { c.rows.len() }
-    let y = if i == 0 { CODE_TOP } else { 0.0 }
+    let y = if i == 0 { EDGE } else { 0.0 }
     for k in c.starts[i].0..end {
         let tall = c.height_of(k, mut book)
         match c.rows[k] {
-            .Same => c.say("The text is the same. Only its line endings or permissions changed.", c.look.muted, y, tall, mut out, mut book)
+            .Same => c.say(if c.moved { "The text is the same. The file was renamed or moved." } else { "The text is the same. Only its line endings or permissions changed." }, c.look.muted, y, tall, mut out, mut book)
             .More { n, key } => {
                 out.ops.push(fill_rect(0.0, y + 2.0, w, tall - 4.0, 0.0, c.look.subtle))
-                c.say(if n == 1 { "Show 1 unchanged line" } else { "Show $n unchanged lines" }, c.look.accent, y, tall, mut out, mut book)
+                c.say(if n == 1 { "Show 1 unchanged line" } else { "Show ${grouped(n)} unchanged lines" }, c.look.muted, y, tall, mut out, mut book)
                 out.links.push(page.Link { x: 0.0, y: y, w: w, h: tall, url: "#unfold:$key" })
             }
             .Lines { a, b, changed, mate } => {
@@ -297,24 +368,24 @@ pub fn Changes.page(c: Changes, i: u64, mut book: layout.Book) -> page.Page need
 /// Behind the words of a line that changed, where the line takes one row.
 priv fn Changes.mark(c: Changes, r: (u64, u64), left: f64, y: f64, long: u64, color: svg.Rgba8, mut out: page.Page) {
     if long.to_f64() * c.em > c.inner() { return }
-    out.ops.push(fill_rect(left + c.gutter + r.0.to_f64() * c.em, y, (r.1 - r.0).to_f64() * c.em, CODE_LINE, 0.0, color))
+    out.ops.push(fill_rect(left + c.gutter + r.0.to_f64() * c.em, y, (r.1 - r.0).to_f64() * c.em, DIFF_LINE, 0.0, color))
 }
 
 /// A line and its number. The number goes on `under`, which has no words to select.
 priv fn Changes.line(c: Changes, l: str, state: Option<Coder>, n: u64, left: f64, y: f64, para: u32, mut out: page.Page, mut under: page.Page, mut book: layout.Book) needs { layout.FontFiles } {
-    let up = half_leading(book, book.pick(CODE_FAMILY, false, false), c.style.size, CODE_LINE)
+    let up = half_leading(book, book.pick(CODE_FAMILY, false, false), c.style.size, DIFF_LINE)
     let lexer = state
     let spans: Vec<syntax.Span> = []
-    let one = code_para(c.em * 4.0, CODE_LINE)
+    let one = code_para(c.em * 4.0, DIFF_LINE)
     add_code(mut lexer, shown_line(l), c.style, c.look, mut spans, mut one)
     let set = layout.set(one, c.inner(), mut book)
     let _ = layout.draw(set, 0, set.lines.len(), left + c.gutter, y - up, mut out, .Some(para))
     let words = "${n + 1}"
-    let small = code_para(c.em, CODE_LINE)
-    small.text(words, layout.Style { size: c.style.size * 0.88, color: c.look.muted, ..c.style.clone() })
+    let small = code_para(c.em, DIFF_LINE)
+    small.text(words, layout.Style { color: c.look.muted, ..c.style.clone() })
     let number = layout.set(small, 1000.0, mut book)
     let aside = page.Page { w: out.w, h: out.h }
-    let _ = layout.draw(number, 0, number.lines.len(), left + c.gutter - (words.len().to_f64() * 0.88 + 1.6) * c.em, y - up + 0.9, mut aside, .None)
+    let _ = layout.draw(number, 0, number.lines.len(), left + c.gutter - words.len().to_f64() * c.em - 9.0, y - up, mut aside, .None)
     under.ops.append_move(std.mem.take(mut aside.ops))
 }
 
@@ -326,3 +397,6 @@ priv fn Changes.say(c: Changes, text: str, color: svg.Rgba8, y: f64, tall: f64, 
     let _ = layout.draw(set, 0, set.lines.len(), 0.0, y + (tall - set.height()) / 2.0, mut aside, .None)
     out.ops.append_move(std.mem.take(mut aside.ops))
 }
+
+/// 12345 as "12,345".
+priv fn grouped(n: u64) -> str { if n < 1000 { "$n" } else { "${grouped(n / 1000)},${std.text.join(["000"[0..3 - "${n % 1000}".len()].clone(), "${n % 1000}"], "")}" } }

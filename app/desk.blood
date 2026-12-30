@@ -140,6 +140,7 @@ pub fn draw_svg(path: str, places: Places, share: |u32, u32| -> f32) -> Fitting 
 
 /// The width of a text page, in points: 820 window units.
 priv const TEXT_W: f64 = 615.0
+priv const SMALL_W: f64 = 450.0
 
 /// Shows a text, code or Markdown file.
 pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs { std.tasks.Tasks, std.sys.Fs } {
@@ -154,7 +155,7 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
     let ext = ext_of(path)
     provide { DiskFonts, Beside(dir_name(path), d.places) } {
         if ext == "md" || ext == "markdown" {
-            let r = textpage.markdown(text, look, TEXT_W, mut book)
+            let r = textpage.markdown(text, look, if s.small { SMALL_W } else { TEXT_W }, mut book)
             for p in r.doc.pages { d.lay(mut s, p.w, p.h); d.made[d.made.len() - 1] = true }
             for h in r.headings { s.heads.push(Lead { title: h.text.clone(), depth: std.num.max(h.level, 1) - 1, page: h.page.to_u64(), down: h.y }) }
             s.codes = r.code.clone()
@@ -179,16 +180,16 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
 }
 
 /// Shows a file beside what it was in the last commit. False when they aren't both text.
-pub fn Desk.open_changes(mut d: Desk, mut s: State, before: [u8], now: [u8], path: str, unfolded: Vec<u64>) -> bool needs { std.sys.Fs } {
+pub fn Desk.open_changes(mut d: Desk, mut s: State, before: [u8], now: [u8], path: str, mut diff: Diff) -> bool needs { std.sys.Fs } {
     if looks_binary(before) || looks_binary(now) { return false }
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
-    s.code = true
     s.gutter = 0.0
     s.code_w = viewer_w(s)
     d.whole_lines = false
     let look = if s.dark { textpage.dark() } else { textpage.light() }
-    let c = provide { DiskFonts } { textpage.Changes.open(letters.decode(before), letters.decode(now), base_name(path), look, (s.code_w * 0.75).to_f64(), unfolded, mut book) }
+    let c = provide { DiskFonts } { textpage.Changes.open(letters.decode(before), letters.decode(now), base_name(path), look, ((s.code_w - LANE - 2.0 * MARGIN).floor() * 0.75).to_f64(), diff.unfolded, diff.moved, mut book) }
+    diff.steps = c.steps.clone()
     for i in 0..c.count() {
         let (w, h) = c.size(i)
         s.doc.pages.push(page.Page { w: w, h: h })
@@ -382,6 +383,23 @@ pub fn Desk.go_to_line(mut d: Desk, mut s: State, line: u64) needs { std.tasks.T
     if line_beside(s.doc.pages[i], y) is .Some((a, b)) { s.selected = .Some(Range { from: Spot { page: i, span: a, at: 0 }, to: Spot { page: i, span: b, at: s.doc.pages[i].spans[b].text.len() } }) }
 }
 
+/// Back from the editor, the line that was at its top is at the top here.
+pub fn Desk.stay_at(mut d: Desk, mut s: State, at: (u64, f64, f64)) needs { std.sys.Fs } {
+    if s.leaves.is_empty() { return }
+    let laid: Option<(u64, f64)> = .None
+    if d.whole_lines && d.plain.is_some() && at.0 > 0 {
+        if d.book_out() is .Some(book) {
+            if d.plain is .Some(p) { laid = .Some(provide { DiskFonts } { p.top_of(at.0, mut book) }) }
+            d.book_in(move book)
+        }
+    }
+    s.scroll = match laid {
+        .Some(p) => top_of(s, p.0) + (p.1 + at.1).to_f32() * shown_zoom(s) * 4.0 / 3.0
+        .None => at.2.to_f32() * std.f32.max(content_h(s) - viewer_h(s), 0.0)
+    }
+    settle(mut s)
+}
+
 /// The editor as the window shows it now, if that has changed since it was last drawn.
 /// The line of the file at the top of the view, from 0, and how far into it that is, in points.
 pub fn Desk.line_in_view(mut d: Desk, s: State) -> Option<(u64, f64)> needs { std.sys.Fs } {
@@ -402,14 +420,21 @@ pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> need
     let w = viewer_w(s)
     let h = viewer_h(s) - STATUS_H
     let .Some(t) = std.mem.take(mut s.edit) else { return .None }
-    let cols = std.f64.max((w.to_f64() / unit - t.gutter()) / CELL - 2.0, 10.0).to_u64()
+    if !t.measured { if d.book_out() is .Some(book) { t.cell = provide { DiskFonts } { cell_of(mut book) }; d.book_in(move book); t.measured = true } }
+    let cols = std.f64.max((w.to_f64() / unit - t.gutter() - 12.0) / t.cell, 10.0).to_u64()
     t.wide = w.to_f64() / unit
     t.tall = h.to_f64() / unit
     t.lay_out(cols)
     if std.mem.take(mut t.start_at) is .Some((line, down)) {
         let k = std.num.min(line, t.e.lines.len() - 1)
         t.e.put(Pos { line: k, at: 0 }, false)
-        t.scroll = t.tops[k].to_f64() * ROW + 6.0 + down
+        t.scroll = t.tops[k].to_f64() * ROW + ABOVE + down
+    }
+    if std.mem.take(mut t.start_share) is .Some(share) {
+        t.scroll = share * std.f64.max(t.height() - t.tall, 0.0)
+        // The caret is in view, so the first key doesn't jump back up.
+        let k = t.top_line().0
+        t.e.put(Pos { line: if share > 0.0 { std.num.min(k + 1, t.e.lines.len() - 1) } else { k }, at: 0 }, false)
     }
     t.keep_in(h.to_f64() / unit)
     let shot = EditShot { looked: t.e.looked, side: t.side, wrap: t.wrap, on_clash: t.on_clash, clashes: t.clash.len(), rev: t.e.rev, caret: t.e.caret, anchor: t.e.anchor, scroll: t.scroll, w: w, h: h, sharp: zoom * s.scale, dark: s.dark }
