@@ -896,6 +896,20 @@ static bool g_arrows_turned;
 
 void pv_shell_turn_arrows(uint32_t on) { g_arrows_turned = on != 0u; }
 
+static HCURSOR g_pointer;
+
+void pv_shell_pointer(uint32_t kind) {
+    g_pointer = kind == 0u ? NULL : LoadCursorW(NULL, (LPCWSTR)(kind == 1u ? IDC_IBEAM : IDC_HAND));
+    HWND w = ui_window();
+    POINT at;
+    if (w != NULL && GetCursorPos(&at) && WindowFromPoint(at) == w) SetCursor(g_pointer != NULL ? g_pointer : LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+}
+
+uint32_t pv_shell_still(void) {
+    BOOL moves = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0) && !moves ? 1u : 0u;
+}
+
 static LRESULT CALLBACK making_proc(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_CREATEWND) {
         wchar_t name[32];
@@ -985,21 +999,28 @@ static HRESULT STDMETHODCALLTYPE target_drop(IDropTarget *me, IDataObject *data,
     return S_OK;
 }
 
+// A step of a pinch counts for an eighth of a turn at most, so a sudden one doesn't jump.
+static int pinch_step(int turn) { return turn > 15 ? 15 : turn < -15 ? -15 : turn; }
+
 // A touchpad tells of a movement in many small turns of a wheel, and sends them faster than a window is drawn. Those
 // that wait become one. Its turns are meant for programs that go three lines of text for a whole one, which is half as
 // far as ours do for a mouse. A pinch, which comes with Ctrl, is told as it is.
 static WPARAM wheel_of(HWND w, UINT msg, WPARAM wp) {
     static int left[2];
     int turn = GET_WHEEL_DELTA_WPARAM(wp);
+    bool pinch = GET_KEYSTATE_WPARAM(wp) & MK_CONTROL;
     INPUT_MESSAGE_SOURCE from = { 0 };
     bool pad = turn % WHEEL_DELTA != 0 || (GetCurrentInputMessageSource(&from) && from.deviceType == IMDT_TOUCHPAD);
     if (!pad) return wp;
+    if (pinch) turn = pinch_step(turn);
     MSG next;
     while (PeekMessageW(&next, w, msg, msg, PM_NOREMOVE) && GET_KEYSTATE_WPARAM(next.wParam) == GET_KEYSTATE_WPARAM(wp) && abs(turn) < 8 * WHEEL_DELTA) {
         if (!PeekMessageW(&next, w, msg, msg, PM_REMOVE)) break;
-        turn += GET_WHEEL_DELTA_WPARAM(next.wParam);
+        turn += pinch ? pinch_step(GET_WHEEL_DELTA_WPARAM(next.wParam)) : GET_WHEEL_DELTA_WPARAM(next.wParam);
     }
-    if (!(GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) {
+    // A whole turn would pass for the mouse's.
+    if (pinch && turn % WHEEL_DELTA == 0) turn += turn > 0 ? -1 : 1;
+    if (!pinch) {
         int *rest = &left[msg == WM_MOUSEHWHEEL];
         turn += *rest;
         *rest = turn % 2;
@@ -1022,6 +1043,7 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         return 0;
     }
     if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) wp = wheel_of(w, msg, wp);
+    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && g_pointer != NULL) { SetCursor(g_pointer); return TRUE; }
     if (msg == WM_RBUTTONDOWN) return 0;
     if (msg == WM_RBUTTONUP) {
         add_press(w, PRESS_RIGHT, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));

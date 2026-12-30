@@ -2,7 +2,7 @@
 /// for every file at the end. In a narrow window words go first, then the page.
 namespace paperview
 
-priv const TOOLS_PAD: f32 = 10.0
+priv const TOOLS_PAD: f32 = 8.0
 pub const ROW_H: f32 = 40.0
 
 pub fn tools_h(s: State) -> f32 {
@@ -54,13 +54,14 @@ fn in_middle(s: State) -> Vec<Part> {
 
 priv fn at_end(s: State) -> Vec<Part> {
     let out: Vec<Part> = []
-    if s.folder.is_none() && s.compare.is_none() {
+    let single = s.folder.is_none() && s.compare.is_none()
+    if single {
         if s.changed || s.turn != 0 { out.push(.Word { key: "save", text: "Save", msg: .Save, main: true }) }
         if s.pdf.on && s.arrange.is_none() { out.push(named("done", "Done", .EditToggle)) }
         if s.arrange.is_some() { out.push(named("done", "Done", .Pages { act: .Shut })) }
-        if s.arrange.is_none() && !s.pdf.on { out.push(.Tool { key: "beside", art: "beside", msg: .MenuBeside, on: false }) }
     }
     if has_said(s) && !s.pdf.on { out.push(.Both { key: "agents", art: "note", text: if said_here(s) > 0 { "${said_here(s)}" } else { "" }, msg: .Agents { ask: .Panel }, on: panel_shown(s) }) }
+    if single && s.arrange.is_none() && !s.pdf.on { out.push(.Tool { key: "beside", art: "beside", msg: .MenuBeside, on: false }) }
     if findable(s) && !s.pdf.on { out.push(.Tool { key: "find", art: "find", msg: if s.find.is_some() { .FindClose } else { .FindOpen }, on: false }) }
     out.push(.Tool { key: "dots", art: "dots", msg: .MenuMore, on: false })
     out
@@ -106,10 +107,10 @@ pub fn tools_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let w = pane_w(s)
     v.stack("tools", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
         let line = ui.Box { w: .Hug, h: .Fixed { pt: ROW_H - 1.0 }, gap: PART_GAP, align: .Center }
-        v.row("start", ui.Box { pad: ui.Insets { left: TOOLS_PAD - DOCK_PAD }, ..line }) { mut v => for i in 0..t.start.len() { part(s, t.start[i], i, mut v, l) } }
-        if t.more.len() > 0 { v.row("more", ui.Box { w: .Hug, h: .Fixed { pt: h - 1.0 }, gap: PART_GAP, align: .Center, pad: ui.Insets { left: TOOLS_PAD - DOCK_PAD, top: ROW_H - 4.0 } }) { mut v => for i in 0..t.more.len() { part(s, t.more[i], i, mut v, l) } } }
+        v.row("start", ui.Box { pad: ui.Insets { left: TOOLS_PAD }, ..line }) { mut v => for i in 0..t.start.len() { part(s, t.start[i], i, mut v, l) } }
+        if t.more.len() > 0 { v.row("more", ui.Box { w: .Hug, h: .Fixed { pt: h - 1.0 }, gap: PART_GAP, align: .Center, pad: ui.Insets { left: TOOLS_PAD, top: ROW_H - 4.0 } }) { mut v => for i in 0..t.more.len() { part(s, t.more[i], i, mut v, l) } } }
         v.row("mid", ui.Box { pad: ui.Insets { left: snap(s, mid_left(t, w) + DOCK_PAD) }, ..line }) { mut v => for i in 0..t.mid.len() { part(s, t.mid[i], i, mut v, l) } }
-        v.row("end", ui.Box { pad: ui.Insets { left: snap(s, w - parts_w(t.end) + DOCK_PAD) }, ..line }) { mut v => for i in 0..t.end.len() { part(s, t.end[i], i, mut v, l) } }
+        v.row("end", ui.Box { pad: ui.Insets { left: snap(s, w - parts_w(t.end) + 2.0 * DOCK_PAD - TOOLS_PAD) }, ..line }) { mut v => for i in 0..t.end.len() { part(s, t.end[i], i, mut v, l) } }
         v.col("under", ui.Box { h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
     }
 }

@@ -30,20 +30,20 @@ test "an agent shows a file at a place, comments on it, and is told what it can'
         s.frame.active = false
         let desk = Desk {}
         assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/long.txt\",\"line\":200,\"end_line\":201}")) == "{\"id\":1,\"value\":{\"path\":\"/d/long.txt\",\"line\":200,\"endLine\":201,\"offered\":false,\"lost\":[]}}"
-        assert s.path == "/d/long.txt" && s.scroll > 1000.0 && s.agents.passing.is_some() && !s.agents.open
+        assert s.path == "/d/long.txt" && s.scroll > 1000.0 && s.agents.passing.is_some() && s.right != .Agents
         // The marked lines are in view, and only as high as two lines.
         let .Some(x) = std.mem.take(mut s.agents.passing) else { assert false; return }
         let y = top_of(s, x.spots[0].0) + x.spots[0].1.y.to_f32() * shown_zoom(s) * 4.0 / 3.0
         assert y > s.scroll && y < s.scroll + viewer_h(s) && x.spots[0].1.h > 20.0 && x.spots[0].1.h < 50.0
 
         assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"comment\":\"Look here.\"}", "7")) == "{\"id\":7,\"value\":{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"offered\":false,\"lost\":[]}}"
-        assert s.path == "/d/a.md" && s.agents.open && said_here(s) == 1 && s.agents.active == s.agents.items[0].about.id && s.agents.items[0].spots.len() == 1
+        assert s.path == "/d/a.md" && s.right == .Agents && said_here(s) == 1 && s.agents.active == s.agents.items[0].about.id && s.agents.items[0].spots.len() == 1
 
         assert till_answered(mut s, mut r, mut desk, ask("comment", "{\"comments\":[{\"path\":\"/d/a.md\",\"words\":\"the landlord\",\"text\":\"x\"},{\"path\":\"/d/a.md\",\"line\":1,\"text\":\"The title.\"},{\"path\":\"/d/two.csv\",\"cell\":\"B2:$$B$$3\",\"text\":\"Too much.\"}]}")) == "{\"id\":1,\"value\":{\"count\":2,\"lost\":[{\"words\":\"the landlord\"}]}}"
         let _ = desk.place_remarks(mut s)
         assert s.agents.all.len() == 3 && said_here(s) == 2 && s.agents.items[0].about.text == "The title."
 
-        s.agents.open = false
+        s.right = .None
         assert till_answered(mut s, mut r, mut desk, ask("show_files", "{\"message\":\"Both are ready.\",\"files\":[\"/d/two.csv\",\"/d/a.md\",\"/d/two.csv\"]}")) == "{\"id\":1,\"value\":{\"count\":2,\"offered\":false,\"lost\":[]}}"
         assert s.path == "/d/two.csv" && panel_shown(s) && s.agents.offers.len() == 1 && s.agents.offers[0].looked == ["/d/two.csv"] && marked_cells(s) == [((1u64, 1u64, 2u64, 1u64), false, false)]
 
@@ -167,7 +167,7 @@ test "marks lie on the words, in the page's picture, and a click opens what's sa
         assert !is_placed(s) && lit_on(s, 0) == 0
         assert desk.place_remarks(mut s) && is_placed(s) && !desk.place_remarks(mut s)
         // Down the page, what isn't there last.
-        assert std.text.join([r.about.id.clone() for r in s.agents.items], " ") == "3 1 0 2" && s.agents.items[3].lost && !s.agents.open
+        assert std.text.join([r.about.id.clone() for r in s.agents.items], " ") == "3 1 0 2" && s.agents.items[3].lost && s.right != .Agents
         assert s.agents.items[1].spots.len() == 1 && s.agents.items[2].spots[0].1 == Mark { x: 300.0, y: 400.0, w: 60.0, h: 80.0 }
         let was = lit_on(s, 0)
         let pixels = Vec.filled<u8>(600 * 800 * 4, 255)

@@ -61,6 +61,10 @@ void pv_shell_warm_up(void);
 void pv_shell_hide(void);
 // Swaps the left and right arrow keys, for text that reads from the right.
 void pv_shell_turn_arrows(uint32_t on);
+// The mouse's arrow while it's over the window: 0 the usual one, 1 for text, 2 a hand.
+void pv_shell_pointer(uint32_t kind);
+// 1 when the user asked Windows for fewer animations.
+uint32_t pv_shell_still(void);
 // A crash from here on goes to the log and starts the program again.
 uint32_t pv_shell_guard(const uint16_t *log, size_t log_n, const uint16_t *name, size_t name_n, uint32_t before);
 void pv_shell_guard_open(const uint16_t *path, size_t path_n);
@@ -103,6 +107,7 @@ uint32_t pv_shell_look_watch(const uint16_t *exe, size_t exe_n);
 uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on);
 void pv_shell_look_end(void);
 void pv_shell_look_closed(void);
+uint32_t pv_shell_look_minimize(uint64_t window);
 uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h);
 
 uint32_t pv_shell_set_icon(uint64_t window, uint32_t big, uint32_t px, const uint8_t *image, size_t n);

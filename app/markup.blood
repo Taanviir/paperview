@@ -245,7 +245,7 @@ pub fn type_on(mut s: State, k: u64, at: Option<(f64, f64)>, move first: Option<
     s.pdf.typing = .Some(Typing { id: s.stamps[k].id, e: move e, hit: hit, first: move first })
     s.picked = .Some(k)
     s.selected = .None
-    s.boxed = false
+    s.keyboard = .Page
     s.pdf.key = "typing ${s.stamps[k].id}"
 }
 
@@ -582,33 +582,12 @@ pub fn mark_selected(mut s: State, how: MarkHow) -> bool {
     let last: Option<u64> = .None
     for i in r.from.page..=r.to.page {
         if i >= s.doc.pages.len() { break }
-        let m = whole_lines(marks(s.doc.pages[i], i, r))
+        let m = marks(s.doc.pages[i], i, r)
         if m.len() > 0 { last = .Some(put_on(mut s, Stamp { kind: .Highlight { how: how, boxes: m, rgb: rgb, text: "" }, page: i, x: 0.0, y: 0.0, w: 0.0, h: 0.0 })) }
     }
     s.selected = .None
     s.picked = .None
     last.is_some()
-}
-
-/// The words of a line are marked together, with the room between them.
-pub fn whole_lines(all: Vec<Mark>) -> Vec<Mark> {
-    let out: Vec<Mark> = []
-    for m in all {
-        if out.len() > 0 {
-            let p = out[out.len() - 1]
-            let gap = std.f64.max(m.x - p.x - p.w, p.x - m.x - m.w)
-            if (m.y + m.h / 2.0 - p.y - p.h / 2.0).abs() < p.h * 0.4 && gap < p.h * 1.5 {
-                let left = std.f64.min(p.x, m.x)
-                let top = std.f64.min(p.y, m.y)
-                let right = std.f64.max(p.x + p.w, m.x + m.w)
-                let low = std.f64.max(p.y + p.h, m.y + m.h)
-                out[out.len() - 1] = Mark { x: left, y: top, w: right - left, h: low - top }
-                continue
-            }
-        }
-        out.push(m)
-    }
-    out
 }
 
 pub fn how_at(how: MarkHow) -> u64 { match how { .Highlight => 0, .Underline => 1, .Strike => 2 } }

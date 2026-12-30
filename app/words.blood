@@ -18,6 +18,70 @@ pub struct Find {
     pub now: u64 = 0
     /// Pages searched so far.
     pub read: u64 = 0
+    /// Whether the place to start at is known: the first from the top of the view on, or else the first of all.
+    pub placed: bool = false
+}
+
+/// How much a click takes: from there on, the word or the line it's on.
+@derive(Copy, Eq, Show)
+pub enum Grain { Letter, Word, Line }
+
+/// What the mouse is over on a page.
+@derive(Copy, Eq, Show)
+pub enum Pointer { Arrow, Text, Hand }
+
+priv fn goes_with(a: page.Span, b: page.Span, grain: Grain) -> bool {
+    if a.para != b.para { return false }
+    if new_line(a, b) { return grain == .Line && a.para.is_some() }
+    // Another column, or a cell of a table.
+    let apart = std.f64.max(b.x - a.x - a.w, a.x - b.x - b.w)
+    apart < b.h * (if grain == .Line { 1.5 } else { 0.2 })
+}
+
+/// The whole of what's at a place. A word can be in several pieces, and a line goes on to the end of its
+/// paragraph where the page knows of those.
+pub fn grain_at(p: page.Page, at: Spot, grain: Grain) -> Range {
+    if grain == .Letter || at.span >= p.spans.len() { return Range { from: at, to: at } }
+    let first = at.span
+    let last = at.span
+    while first > 0 && goes_with(p.spans[first - 1], p.spans[first], grain) { first -= 1 }
+    while last + 1 < p.spans.len() && goes_with(p.spans[last], p.spans[last + 1], grain) { last += 1 }
+    if grain == .Line { return Range { from: Spot { page: at.page, span: first, at: 0 }, to: Spot { page: at.page, span: last, at: p.spans[last].text.len() } } }
+    let text = ""
+    let starts: Vec<u64> = []
+    for k in first..=last { starts.push(text.len()); text.push(p.spans[k].text) }
+    let (a, b) = word_around(text, starts[at.span - first] + at.at)
+    let from = spot_in(starts, at.page, a, false)
+    let to = spot_in(starts, at.page, b, true)
+    Range { from: Spot { page: at.page, span: from.span + first, at: from.at }, to: Spot { page: at.page, span: to.span + first, at: to.at } }
+}
+
+priv fn in_word(all: Vec<std.text.Char>, k: u64) -> bool {
+    let c = all[k]
+    if std.text.is_alphanumeric(c) || c == '_' || is_sign(c) || c >= 0x300 && c < 0x370 { return true }
+    // As in don't, and in 3.14.
+    if k == 0 || k + 1 >= all.len() { return false }
+    let (a, b) = (all[k - 1], all[k + 1])
+    if c == '\'' || c == 0x2019 { return std.text.is_alphanumeric(a) && std.text.is_alphanumeric(b) }
+    (c == '.' || c == ',') && a >= '0' && a <= '9' && b >= '0' && b <= '9'
+}
+
+/// Where the word at byte `at` starts and ends. Between two, it's the one after. Signs and spaces stand alone.
+pub fn word_around(text: str, at: u64) -> (u64, u64) {
+    let marks: Vec<u64> = []
+    let letters: Vec<std.text.Char> = []
+    for i in 0..text.len() { if text.is_char_boundary(i) { marks.push(i); letters.push(std.text.decode_char(text, i).c) } }
+    marks.push(text.len())
+    let n = letters.len()
+    if n == 0 { return (0, 0) }
+    let k: u64 = 0
+    while k + 1 < n && marks[k + 1] <= at { k += 1 }
+    if !in_word(letters, k) && k > 0 && marks[k] == at && in_word(letters, k - 1) { k -= 1 }
+    if !in_word(letters, k) { return (marks[k], marks[k + 1]) }
+    let (a, b) = (k, k)
+    while a > 0 && in_word(letters, a - 1) { a -= 1 }
+    while b + 1 < n && in_word(letters, b + 1) { b += 1 }
+    (marks[a], marks[b + 1])
 }
 
 priv const MAX_HITS: u64 = 10000
@@ -131,9 +195,19 @@ pub fn marks(p: page.Page, i: u64, r: Range) -> Vec<Mark> {
         let b = if i == r.to.page && k == r.to.span { share_of(s.text, r.to.at) } else { 1.0 }
         if b <= a { continue }
         let left = if right_to_left(s.text) { 1.0 - b } else { a }
-        out.push(Mark { x: s.x + left * s.w, y: s.y, w: (b - a) * s.w, h: s.h })
+        let m = Mark { x: s.x + left * s.w, y: s.y, w: (b - a) * s.w, h: s.h }
+        if out.len() > 0 && !(p.spans[k - 1].text == "") && !new_line(p.spans[k - 1], s) { if with_gap(out[out.len() - 1], m) is .Some(both) { out[out.len() - 1] = both; continue } }
+        out.push(m)
     }
     out
+}
+
+/// Two pieces of a line as one, with the space between them.
+priv fn with_gap(a: Mark, b: Mark) -> Option<Mark> {
+    let apart = std.f64.max(b.x - a.x - a.w, a.x - b.x - b.w)
+    if apart > std.f64.max(a.h, b.h) || (a.h - b.h).abs() > a.h * 0.3 || (a.y - b.y).abs() > a.h * 0.3 { return .None }
+    let (x, y) = (std.f64.min(a.x, b.x), std.f64.min(a.y, b.y))
+    .Some(Mark { x: x, y: y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y })
 }
 
 priv fn share_of(s: str, at: u64) -> f64 { std.f64.min(room_of(s, at) / std.f64.max(room_of(s, s.len()), 0.1), 1.0) }
@@ -154,8 +228,9 @@ pub fn text_of(doc: page.Doc, r: Range, sides: bool = false) -> str {
             let s = spans[k]
             if sides && (s.para ?? 0) % 2 != side { continue }
             if k > first && new_line(spans[k - 1], s) {
-                while out.ends_with(" ") { out = out[0..(out.len() - 1)].clone() }
-                out.push("\n")
+                // The lines of a paragraph are one, wherever they broke here.
+                if s.para.is_some() && spans[k - 1].para == s.para { if !out.ends_with(" ") && !goes_on(out, s.text) { out.push(" ") } }
+                else { while out.ends_with(" ") { out = out[0..(out.len() - 1)].clone() }; out.push("\n") }
             }
             let a = if i == r.from.page && k == r.from.span { r.from.at } else { 0 }
             let b = if i == r.to.page && k == r.to.span { r.to.at } else { s.text.len() }
