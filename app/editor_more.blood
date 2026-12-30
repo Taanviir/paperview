@@ -52,6 +52,38 @@ pub fn Editor.copy_lines(mut e: Editor, down: bool) {
     e.put(Pos { line: caret.line + by, at: caret.at }, true)
 }
 
+pub fn Editor.picks_nothing(e: Editor) -> bool {
+    if e.anchor != e.caret { return false }
+    for o in e.others { if o.0 != o.1 { return false } }
+    true
+}
+
+/// What copying takes: what's selected at each caret, one to a line. With nothing selected it's the caret's line.
+pub fn Editor.copied(e: Editor) -> str {
+    if e.picks_nothing() { return "${e.lines[e.caret.line]}\n" }
+    let parts = [(o.0, o.1) for o in e.others]
+    parts.push((e.anchor, e.caret))
+    let spans = [if earlier(p.1, p.0) { (p.1, p.0) } else { (p.0, p.1) } for p in parts if p.0 != p.1]
+    spans.sort_by({ a, b => if earlier(a.0, b.0) { .Less } else if earlier(b.0, a.0) { .Greater } else { .Equal } })
+    std.text.join([e.between(s.0, s.1) for s in spans], "\n")
+}
+
+/// Puts text in from elsewhere. As many lines as there are carets go one to each, and a `whole` line goes in
+/// above the caret's.
+pub fn Editor.paste(mut e: Editor, text: str, whole: bool) {
+    if whole && e.others.is_empty() && e.anchor == e.caret {
+        e.note_carets()
+        let c = e.caret
+        e.put(Pos { line: c.line, at: 0 }, false)
+        e.replace(text, false)
+        e.put(Pos { line: c.line + 1, at: c.at }, false)
+        return
+    }
+    let lines = text.split("\n")
+    if e.others.is_empty() || lines.len() != e.others.len() + 1 { e.replace(text, false); return }
+    e.paste_each(lines)
+}
+
 /// Goes to a line, counted from 1. One past the end is the last.
 pub fn Editor.go_line(mut e: Editor, n: u64) {
     e.one_caret()

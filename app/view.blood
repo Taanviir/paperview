@@ -825,18 +825,22 @@ pub fn keys_shown(s: State) -> Vec<u64> {
 
 /// The file was changed by another program too: each place is settled on its own, or all at once.
 priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
-    v.row("clash", ui.Box { style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
+    // The amber of something that needs a choice.
+    let (back, letters) = if s.dark { (0x4a3a12u32, 0xffe9b0u32) } else { (0xfff4d6u32, 0x4d3800u32) }
+    let ink = ui.Color.from_rgb(letters, 1.0)
+    let warm = Look { text: ui.Color.from_rgb(0x1f1f23, 1.0), pop: ui.Color.from_rgb(0xffffff, 1.0), panel: ui.Color.from_rgb(0xfffaf0, 1.0), line: ui.Color.from_rgb(0xdcc27a, 1.0), hover: ui.Color.with_alpha(ink, 0.1), active: ui.Color.with_alpha(ink, 0.18), ..l }
+    v.row("clash", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(back, 1.0)), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
         let n = d.clash.len()
-        v.text("say", if n == 0 { "Another program changed this file." } else { "Another program changed this file. Change ${d.on_clash + 1} of $n" }, text_of_size(mut v, 13.0, l.sel_fg))
+        v.text("say", if n == 0 { "This file changed on disk while you were editing it." } else { "This file changed on disk while you were editing it. Change ${d.on_clash + 1} of $n" }, text_of_size(mut v, 13.0, ink))
         if n > 0 {
-            word(mut v, "mine", "Keep mine", l, .ClashTake { mine: true, all: false })
-            word(mut v, "theirs", "Use theirs", l, .ClashTake { mine: false, all: false })
-            tool(mut v, "up", "above", l, .ClashStep { forward: false })
-            tool(mut v, "down", "below", l, .ClashStep { forward: true })
+            word(mut v, "mine", "Keep mine", warm, .ClashTake { mine: true, all: false })
+            word(mut v, "theirs", "Take disk", warm, .ClashTake { mine: false, all: false })
+            tool(mut v, "up", "above", warm, .ClashStep { forward: false })
+            tool(mut v, "down", "below", warm, .ClashStep { forward: true })
         }
         v.space()
-        word(mut v, "allmine", "Keep all mine", l, .ClashTake { mine: true, all: true })
-        word(mut v, "alltheirs", "Use all theirs", l, .ClashTake { mine: false, all: true })
+        word(mut v, "allmine", "Keep all mine", warm, .ClashTake { mine: true, all: true })
+        word(mut v, "alltheirs", "Take all from disk", warm, .ClashTake { mine: false, all: true })
     }
     if d.clash.is_empty() { return }
     let c = d.clash[d.on_clash]
@@ -847,6 +851,13 @@ priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
+/// How much is selected, and at how many carets.
+fn also_said(e: Editor) -> str {
+    let n = letters_in(e.selected())
+    for o in e.others { n += letters_in(e.between(first_of(o.0, o.1), last_of(o.0, o.1))) }
+    "${if n > 0 { " (${grouped(n.to_f64(), 0, 0, true)} selected)" } else { "" }}${if e.others.len() > 0 { ", ${e.others.len() + 1} cursors" } else { "" }}"
+}
+
 /// Where the caret is, and how the file is kept.
 priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
     let f = d.e.format
@@ -855,16 +866,35 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
     v.rect("over", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     v.row("line", ui.Box { h: .Fixed { pt: STATUS_H - 1.0 }, gap: 14.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: v.style(ui.Style { bg: .Some(l.panel) }) }) { mut v =>
         let at = d.e.caret
-        v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}", text_of_size(mut v, 12.0, l.muted))
+        v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}${also_said(d.e)}", text_of_size(mut v, 12.0, l.muted))
         v.space()
         v.text("kind", type_name(path).replace(" file", ""), text_of_size(mut v, 12.0, l.muted))
         v.text("how", "$letters $ends", text_of_size(mut v, 12.0, l.muted))
     }
 }
 
+/// The keys go to the text, so it has a caret.
+fn caret_shown(s: State) -> bool { s.edit.is_some() && !s.boxed && !s.side_focus && s.quick.is_none() && s.sheet == .None && !is_modal(s) }
+
 priv fn editor(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     v.stack("edit", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if !d.image.is_none() { v.image("text", ui.Size { w: d.px_w.to_f32() / s.scale, h: d.px_h.to_f32() / s.scale }, d.image) }
+        if d.lit && caret_shown(s) {
+            let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+            let ink = v.style(ui.Style { bg: .Some(l.text) })
+            let all: Vec<Pos> = [d.e.caret]
+            for o in d.e.others { all.push(o.1) }
+            let n: u64 = 0
+            for c in all {
+                let (row, cell) = d.seen_at(c)
+                let (x, y) = (d.gutter() + cell.to_f64() * d.cell - d.side, row.to_f64() * ROW + ABOVE - d.scroll + 1.5)
+                if x < d.gutter() - 1.0 || y < -ROW || y > d.tall || n > 300 { continue }
+                n += 1
+                let (top, high) = (std.f64.max(y, 0.0), 12.0 + std.f64.min(y, 0.0))
+                if high <= 0.0 { continue }
+                v.row_at("caret", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, (x * unit).to_f32() - 0.6), top: snap(s, (top * unit).to_f32()) } }) { mut v => v.rect("c", ui.Box { w: .Fixed { pt: std.f32.max(snap(s, 1.2), 1.0 / s.scale) }, h: .Fixed { pt: snap(s, (high * unit).to_f32()) }, style: ink }) }
+            }
+        }
     }
     v.on_input { move e =>
         // What can be folded shows while the mouse is over the numbers.
@@ -878,7 +908,7 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
     let sel = e.mods.shift
     let ctrl = e.mods.cmd
     let act: EditAct = match e.kind {
-        .Text { text } => return if ctrl { .None } else { .Some(.EditType { text: text.clone() }) }
+        .Text { text } => return if ctrl || e.mods.opt && std.os.linux() { .None } else { .Some(.EditType { text: text.clone() }) }
         .Wheel { dy, .. } => {
             if ctrl { return .Some(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
             if sel { return .Some(.Edit { act: .Side { dx: dy * WHEEL } }) }
@@ -888,7 +918,7 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
         .Down { button: .Left, .. } if e.mods.opt => .Block { x: e.x, y: e.y, start: true }
         .Down { button: .Left, clicks } => .Point { x: e.x, y: e.y, clicks: clicks, select: sel }
         .Move if dragging && e.mods.opt => .Block { x: e.x, y: e.y, start: false }
-        .Move => if dragging { .Point { x: e.x, y: e.y, clicks: 1, select: true } } else { return .None }
+        .Move => if dragging { .Point { x: e.x, y: e.y, clicks: 0, select: true } } else { return .None }
         .Up { .. } => return .Some(.PointUp)
         .Key { key, .. } => match key {
             .Left | .Right if e.mods.opt => return .None

@@ -13,11 +13,21 @@ priv fn drop_preview(mut s: State) {
 /// Lays the edited Markdown out as it reads. The old pages' pictures go once the new ones are here.
 priv fn make_preview(mut s: State, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, winshell.Host } {
     let .Some(d) = s.edit else { return }
-    let o = State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true }
+    let o = State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, small: true }
     let text = d.e.text()
-    drop_preview(mut s)
     desk.clear()
     desk.open_text(mut o, std.bytes.of_str(text).view_of(), s.path)
+    // The pictures there were stay up until the new ones are drawn, so nothing flashes.
+    if s.preview.len() > 0 {
+        for i in 0..std.num.min(o.leaves.len(), s.preview[0].leaves.len()) {
+            let was = s.preview[0].leaves[i]
+            o.leaves[i].image = was.image
+            o.leaves[i].px_w = was.px_w
+            o.leaves[i].px_h = was.px_h
+            s.preview[0].leaves[i].image = ui.ImageId.none()
+        }
+    }
+    drop_preview(mut s)
     s.preview.push(move o)
 }
 
@@ -1270,14 +1280,17 @@ priv fn add_photo(mut s: State, places: Places, path: str) needs { std.tasks.Tas
 priv fn clip_edit(mut s: State, act: EditAct) needs { winshell.Host } {
     if is_typing(s) { clip_typing(mut s, act); return }
     let .Some(d) = std.mem.take(mut s.edit) else { return }
+    d.used = true
+    d.lit = true
     if act is .Paste {
         let got: Option<str> = try winshell.Host.clipboard_text()
-        if got is .Some(t) { d.e.replace(if d.e.format.ending == .Mixed { t } else { t.replace("\r\n", "\n").replace("\r", "\n") }, false) }
+        if got is .Some(t) { let text = if d.e.format.ending == .Mixed { t } else { t.replace("\r\n", "\n").replace("\r", "\n") }; d.e.paste(text, text == d.whole) }
     } else {
-        let text = d.e.selected()
+        let whole = d.e.picks_nothing()
+        let text = d.e.copied()
         if text != "" {
             let sent = try winshell.Host.set_clipboard_text(if d.e.format.ending == .Mixed { text } else { text.replace("\n", "\r\n") })
-            if sent is .Err(_) { s.toast = "It couldn't be copied." } else if act is .Cut { d.e.replace("", false) }
+            if sent is .Err(_) { s.toast = "It couldn't be copied." } else { d.whole = if whole { text } else { "" }; if act is .Cut { if whole { d.e.delete_lines() } else { d.e.replace("", false) } } }
         }
     }
     d.lay_out(d.cols)
@@ -1931,6 +1944,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             sh.on_close(.Close)
             sh.on_change { w => .Resized { w: w.w, h: w.h, scale: w.scale } }
             if s.changed && s.edit.is_none() { sh.every("work", std.time.millis(1500), .KeepWork) }
+            if s.edit is .Some(d) { if caret_shown(s) { sh.every("blink", std.time.millis(600), .Blink) }; if d.pull.is_some() { sh.every("pull", std.time.millis(16), .Edit { act: .Pull }) } }
             if s.edit.is_some() { sh.every("edit", std.time.millis(2000), .EditWatch) }
             if stirred(s) { sh.every("rest", std.time.millis(2500), .Rest) }
             sh.every("news", std.time.millis(if s.update is .Asking || s.update is .Getting { .. } { 400 } else { 60000 }), .Tick)

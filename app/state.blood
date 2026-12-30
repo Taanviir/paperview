@@ -202,6 +202,8 @@ pub enum Msg {
     FlipDiff
     OnlyChanged
     EditType { text: str }
+    /// The caret goes, or comes back.
+    Blink
     EditWatch
     KeepWork
     ReadAloud
@@ -671,6 +673,8 @@ pub struct State {
     pub differ_on: Option<Range> = .None
     /// What's written over it while it's compared.
     pub head: str = ""
+    /// It's what the text beside it makes, in half the window.
+    pub small: bool = false
     /// `beside` holds a file of its own, not one that's compared with.
     pub pair: bool = false
     /// This is that file, and where its part of the window starts.
@@ -1069,6 +1073,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .EditType { text } if is_typing(s) => type_text(mut s, text)
         .EditType { text } => {
             if std.mem.take(mut s.edit) is .Some(d) {
+                d.used = true
+                d.lit = true
                 d.e.typed(text)
                 d.lay_out(d.cols)
                 d.show_caret(d.tall)
@@ -1076,6 +1082,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.edit = .Some(move d)
             }
         }
+        .Blink => { if std.mem.take(mut s.edit) is .Some(d) { d.lit = d.used || !d.lit; d.used = false; s.edit = .Some(move d) } }
         .EditWatch => s.todo.push(.EditWatch)
         .KeepWork => s.todo.push(.KeepWork)
         .ReadAloud => { if s.aloud.is_some() { s.aloud = .None } else { start_aloud(mut s) } }
@@ -1301,6 +1308,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if presenting(s) { return }
             if (s.doc.pages.is_empty() || (s.what == .Picture)) && s.web.is_none() && s.table.is_none() { return }
             if s.find is .None { s.find = .Some(Find {}) }
+            // What's selected in the text is what's most likely looked for.
+            let picked = match s.edit { .Some(d) => if d.e.selected().contains("\n") { "" } else { d.e.selected() }, .None => "" }
+            if picked != "" { on(mut s, .FindText { text: picked }, mut cmds) }
             into_box(mut s)
             cmds.focus(find_field())
         }
@@ -1325,6 +1335,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Password { text } => { if s.password.is_some() { s.password = .Some(text.clone()) } }
         .PointUp => {
             s.held_text = false
+            if std.mem.take(mut s.edit) is .Some(d) { d.pull = .None; s.edit = .Some(move d) }
             let made = release_pdf(mut s)
             open_choices(mut s)
             // A click on a sentence goes on from there.
