@@ -51,6 +51,9 @@ if (!still) setInterval(() => { if (document.hidden) return; for (const n of liv
 // The app's own drawings, from app/art.blood.
 const ART = { search: "<circle cx='11' cy='11' r='7'/><path d='m20 20-4-4'/>", edit: "<path d='M4 20h4L19 9l-4-4L4 16z'/><path d='m13 7 4 4'/>", mark: "<path d='M3 17c3-1 5-9 7-9s-2 9 0 9 3-4 4.5-4-.5 3 1 3 3-1.5 5.5-1.5'/><path d='M3 21h18'/>", aloud: "<path d='M11 5 6.5 9H3v6h3.5l4.5 4z'/><path d='M15 9.5a4 4 0 0 1 0 5'/><path d='M18 7a8 8 0 0 1 0 10'/>", less: "<path d='M6 12h12'/>", more: "<path d='M6 12h12M12 6v12'/>", least: "<path d='M5 12h14'/>", most: "<rect x='5' y='5' width='14' height='14'/>", shut: "<path d='m5 5 14 14M19 5 5 19'/>" };
 const art = (n) => `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">${ART[n]}</svg>`;
+// The app's file icons, in the order of KINDS.
+const MARKS = [, ["#d93a32", "<path d='M7.5 18.5c3-1.5 4.5-5 4.5-8.5 0 4 2 6 4.8 6.2-3-.4-6.3.3-9.3 2.3z'/>"], ["#2f6fd6", "<path d='m7.5 11.5 2 7 2.5-6 2.5 6 2-7'/>"], ["#23935a", "<path d='M7.5 11.5h9v7h-9zM7.5 15h9M12 11.5v7'/>"], ["#d9622b", "<path d='M9 19v-7.5h3.5a2.4 2.4 0 0 1 0 4.8H9'/>"], ["#8f58d1", "<path d='m7 18.5 3.3-4.5 2.4 3 1.5-1.8 2.8 3.3z' fill='#fff'/><circle cx='9' cy='10' r='.7' fill='#fff'/>"], ["#c93f8c", "<path d='M9.8 11.2v6.6l5.2-3.3z' fill='#fff'/>"], ["#6f7b8c", "<path d='M7.5 11.5h9M7.5 15h9M7.5 18.5h5'/>"]];
+const fileArt = (i) => `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g stroke="none"><path fill="${MARKS[i][0]}" d="M6 1.5h8.5L20.5 7.5V20a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 20V4A2.5 2.5 0 0 1 6 1.5z"/><path fill="#fff" fill-opacity=".45" d="M14.5 1.5v4a2 2 0 0 0 2 2h4z"/></g><g stroke="#fff" stroke-width="1.9">${MARKS[i][1]}</g></svg>`;
 const KINDS = [, ['PDF'], ['Word', 'document'], ['Excel', 'spreadsheet'], ['PowerPoint', 'slides'], ['Photo'], ['Video'], ['Notes']];
 const title = (i) => `<b>${KINDS[i].join(' ')}</b><i>›</i><span>${FILES[i][0]}</span>`;
 const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is what's inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
@@ -68,7 +71,7 @@ function go(i) {
 const tabs = FILES.map(([name], i) => {
   if (!KINDS[i]) return null;
   const b = document.createElement('button');
-  b.type = 'button'; b.title = name; b.textContent = KINDS[i][0];
+  b.type = 'button'; b.title = name; b.innerHTML = `${fileArt(i)}<span>${KINDS[i][0]}</span>`;
   b.onclick = () => go(i);
   $('files').append(b);
   return b;
