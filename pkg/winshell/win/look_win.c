@@ -291,6 +291,21 @@ void pv_shell_look_closed(void) {
     if (w != NULL) (void)PostMessageW(w, CLOSED, 0u, 0);
 }
 
+// Whether the window has a button in the taskbar. Windows only looks at that while it's hidden.
+static void in_taskbar(HWND me, bool on) {
+    LONG_PTR ex = GetWindowLongPtrW(me, GWL_EXSTYLE), own = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    (void)ShowWindow(me, SW_HIDE);
+    (void)SetWindowLongPtrW(me, GWL_EXSTYLE, on ? (ex & ~own) | WS_EX_APPWINDOW : (ex & ~(LONG_PTR)WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW);
+}
+
+uint32_t pv_shell_look_minimize(uint64_t window) {
+    HWND me = (HWND)(uintptr_t)window;
+    NEED(IsWindow(me));
+    in_taskbar(me, true);
+    (void)ShowWindow(me, SW_SHOWMINNOACTIVE);
+    return 0u;
+}
+
 // As large as the file asks for and the screen has room for, around the middle of where it was.
 uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h) {
     HWND me = (HWND)(uintptr_t)window;
@@ -298,6 +313,7 @@ uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more
     RECT now;
     POINT mouse;
     MONITORINFO m = { .cbSize = sizeof m };
+    if (IsIconic(me)) { in_taskbar(me, false); (void)ShowWindow(me, SW_SHOWNOACTIVATE); }
     bool there = IsWindowVisible(me) && GetWindowRect(me, &now);
     if (!there && !GetCursorPos(&mouse)) mouse = (POINT){ 0, 0 };
     if (!GetMonitorInfoW(there ? MonitorFromRect(&now, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(mouse, MONITOR_DEFAULTTONEAREST), &m)) return GetLastError();

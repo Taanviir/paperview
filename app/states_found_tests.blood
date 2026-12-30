@@ -1,0 +1,546 @@
+/// Wrong combinations of `State` that can be reached today, from the review in `.work/review/states.md`. Each test
+/// passes while its bug is there: whoever fixes one turns its last assertion round.
+namespace paperview
+
+priv fn a_pdf(n: u64) -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/b.pdf" }
+    s.tree.root = "/d"
+    for (p, dir) in [("/d/sub", true), ("/d/a.pdf", false), ("/d/b.pdf", false), ("/d/c.pdf", false)] { s.tree.rows.push(Row { path: p.clone(), name: base_name(p), depth: 0, is_dir: dir }) }
+    for _ in 0..n { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    s
+}
+
+priv fn cards(n: u64) -> Folder { Folder { dir: "/d", cards: [Card { path: "/d/$i.txt", name: "$i.txt", is_dir: false } for i in 0..n] } }
+
+priv fn press_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    let w = ui.Scene.open<Msg>(4096, s.win_w, s.win_h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: key, mods: mods }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+}
+
+// ---- the keyboard's place ----
+
+test "keys don't reach a list that's hidden, and do once it's back" {
+    let s = a_pdf(3)
+    send(mut s, .Click { row: 2 })
+    send(mut s, .Sidebar)
+    assert !side_shown(s)
+    for key in [ui.KeyIn.Delete, ui.KeyIn.F { n: 2 }, ui.KeyIn.Down] { press_key(mut s, key, ui.Mods {}) }
+    assert s.todo.is_empty() && !is_modal(s) && s.side_next == "" && s.scroll > 0.0
+    send(mut s, .Sidebar)
+    press_key(mut s, .Delete, ui.Mods {})
+    assert s.todo == [Todo.CloseFile, .Delete { paths: ["/d/b.pdf"], for_good: false }]
+}
+
+test "while presenting, keys go to the pages and not to the list" {
+    let s = a_pdf(3)
+    send(mut s, .Click { row: 2 })
+    send(mut s, .Present)
+    press_key(mut s, .Down, ui.Mods {})
+    press_key(mut s, .Delete, ui.Mods {})
+    press_key(mut s, .Enter, ui.Mods {})
+    assert s.screen == .Present { at: 2 } && s.side_next == "" && s.todo.is_empty()
+}
+
+test "Enter in the password's box opens the file, also when that was clicked in the list" {
+    let s = a_pdf(0)
+    send(mut s, .Click { row: 2 })
+    s.password = .Some("")
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: content_id().child("viewer").child("locked").child("row").child("password") }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Commit { text: "secret" }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.password == .Some("secret") && in_box(s)
+    press_key(mut s, .Enter, ui.Mods {})
+    assert s.todo == [Todo.Unlock]
+}
+
+test "a box over the list gives the keyboard back, and one that was clicked doesn't" {
+    let s = a_pdf(3)
+    send(mut s, .Click { row: 2 })
+    send(mut s, .RenameOn)
+    to_box(mut s)
+    assert in_box(s) && list_marked(s) && !on_list(s)
+    s.over = .None
+    from_box(mut s)
+    assert on_list(s)
+    send(mut s, .FindOpen)
+    send(mut s, .FindClose)
+    from_box(mut s)
+    assert s.keyboard == .Page
+}
+
+test "found: a page number left half typed takes the Enter meant for the search" {
+    let s = a_pdf(3)
+    send(mut s, .GoPageAsk)
+    send(mut s, .GoPageText { text: "3" })
+    send(mut s, .QuickOpen)
+    if std.mem.take(mut s.quick) is .Some(q) { q.query = "c"; q.files = ["/d/c.pdf"]; q.pick(); s.quick = .Some(move q) }
+    send(mut s, .Enter)
+    assert s.quick.is_some() && s.todo.is_empty() && s.scroll > 0.0
+}
+
+test "found: Esc in the find box takes back a cut first, and the box stays" {
+    let s = a_pdf(3)
+    send(mut s, .Cut { paths: ["/d/a.pdf"] })
+    send(mut s, .FindOpen)
+    send(mut s, .Escape)
+    assert s.find.is_some() && s.cut.is_empty()
+}
+
+test "found: the row the keys have left still opens" {
+    let s = a_pdf(3)
+    s.keyboard = .List
+    s.side_on = "/d/a.pdf"
+    send(mut s, .SideMove { by: 1 })
+    send(mut s, .SideMove { by: 1 })
+    send(mut s, .SideMove { by: -3 })
+    assert s.side_on == "/d/sub"
+    send(mut s, .SideShow)
+    assert s.todo == [Todo.OpenPath { path: "/d/c.pdf", how: How { step: true, quiet: true } }]
+}
+
+test "keys don't get past the signature's dialog" {
+    let s = a_pdf(3)
+    s.signable = true
+    send(mut s, .Sign)
+    press_key(mut s, .PageDown, ui.Mods {})
+    press_key(mut s, .Char { ch: 'g' }, ui.Mods { cmd: true })
+    assert s.scroll == 0.0 && s.todo.is_empty() && s.over is .Sign(_)
+    press_key(mut s, .Escape, ui.Mods {})
+    assert s.over is .None && s.pdf.on
+}
+
+test "found: putting away the bar for marking up goes on taking letters" {
+    let s = a_pdf(1)
+    s.what = .Word
+    s.signable = true
+    send(mut s, .MarkUp)
+    send(mut s, .AddText { date: false })
+    send(mut s, .MarkUp)
+    assert !marking(s) && s.picked.is_none() && is_typing(s)
+}
+
+// ---- a folder in front of the file ----
+
+test "found: beside a comparison or an edited page, the cards keep to the left half of the window" {
+    let s = a_pdf(3)
+    s.folder = .Some(cards(30))
+    let whole = across(s)
+    s.compare = .Some(Compare { path: "/d/a.pdf", open_is_old: true })
+    let half = across(s)
+    s.compare = .None
+    s.preview.push(State {})
+    assert whole == 4 && half == 1 && across(s) == 1
+}
+
+test "found: when the page behind the cards asks for the internet, clicks land 40 points off" {
+    provide { webview.Host.Memory } {
+        let s = a_pdf(0)
+        s.path = "/d/a.html"
+        s.folder = .Some(cards(30))
+        let (x, y) = (side_room(s) + 60.0, s.win_h - viewer_h(s) + SHELF + 5.0)
+        assert under(s, x, y) == .Card { i: 0 }
+        s.web = .Some(Web { handle: webview.Host.open(0, "/d/a.html")?, now: webview.State { wants: .Some("example.com") } })
+        assert under(s, x, y) == .Nothing
+        let low = y + CARD_H + CARD_GAP + 10.0
+        assert under(s, x, low) == .Card { i: 0 }
+        s.web = .None
+        assert under(s, x, low) == .Card { i: 4 }
+    }
+}
+
+test "found: keys for the file work on it out of sight, behind the cards" {
+    let s = a_pdf(3)
+    s.folder = .Some(cards(3))
+    send(mut s, .FindOpen)
+    // The box has no place to show in, and takes the keyboard all the same.
+    assert s.find.is_some() && in_box(s) && find_box(s).2 == 0.0
+    s.find = .None
+    from_box(mut s)
+    send(mut s, .GoPageAsk)
+    send(mut s, .Enter)
+    // The first Enter on a card does nothing.
+    assert s.todo.is_empty() && s.folder.is_some()
+    send(mut s, .CompareWith)
+    assert match s.quick { .Some(q) => q.without == "/d/b.pdf", .None => false }
+    s.quick = .None
+    s.what = .Text
+    send(mut s, .EditAsk)
+    assert s.todo == [Todo.Edit] && s.folder.is_some()
+}
+
+test "found: editing starts behind the cards" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/b.txt", std.bytes.of_str("one\n"))?
+        let s = a_pdf(1)
+        s.path = "/d/b.txt"
+        s.what = .Text
+        s.folder = .Some(cards(3))
+        send(mut s, .EditAsk)
+        start_edit(mut s)
+        assert s.edit.is_some() && s.folder.is_some()
+        // And going up to the folder this one is in works no more.
+        s.todo.clear()
+        press_key(mut s, .Up, ui.Mods { opt: true })
+        assert s.todo.is_empty()
+    }
+}
+
+test "Ctrl+G at a folder with no file open stays there" {
+    let s = State { win_w: 1100.0, win_h: 760.0 }
+    s.tree.root = "/d"
+    s.folder = .Some(cards(3))
+    send(mut s, .Browse)
+    assert s.folder.is_some()
+}
+
+test "the cards' pictures are let go of, however the cards go away" {
+    for how in [Msg.Escape, .Browse, .CloseFile, .Present, .Sign] {
+        let s = a_pdf(3)
+        s.signable = true
+        let f = cards(1)
+        f.cards[0].image = ui.ImageId { raw: 7 }
+        s.folder = .Some(move f)
+        send(mut s, how.clone())
+        assert s.folder.is_none() && s.loose == [ui.ImageId { raw: 7 }]
+    }
+}
+
+test "found: a question about a link has no place to show over the cards" {
+    let s = a_pdf(3)
+    s.folder = .Some(cards(3))
+    s.update = .Out { version: "9.9.9" }
+    send(mut s, .UpdateGo)
+    assert s.link.is_some() && dock_parts(s).is_empty()
+}
+
+// ---- two in one place ----
+
+test "one panel at a time is open at the right" {
+    let s = a_pdf(0)
+    s.path = "/d/a.csv"
+    s.table = .Some(TableInfo { names: ["S"], row: .Some(1), xs: [0.0, 10.0], ys: [0.0, 10.0] })
+    s.right = .Row
+    assert info_room(s) == 0.0 && row_w(s) == 300.0
+    send(mut s, .Info)
+    assert info_room(s) == 300.0 && row_w(s) == 0.0
+    send(mut s, .Info)
+    assert info_room(s) == 0.0 && row_w(s) == 0.0 && s.right == .None
+    // Behind a folder there's nothing at the right for Esc to close.
+    send(mut s, .Info)
+    s.folder = .Some(cards(3))
+    send(mut s, .Escape)
+    assert s.folder.is_none() && s.right == .Details
+}
+
+test "found: text is edited in half a window, with nothing in the other half" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/b.txt", std.bytes.of_str("one\n"))?
+        let s = a_pdf(1)
+        s.path = "/d/b.txt"
+        s.what = .Text
+        s.compare = .Some(Compare { path: "/d/a.txt", open_is_old: true })
+        send(mut s, .EditAsk)
+        assert s.todo == [Todo.Edit]
+        start_edit(mut s)
+        assert s.edit.is_some() && s.compare.is_some() && s.preview.is_empty() && viewer_w(s) < pane_w(s) / 2.0 + 1.0
+    }
+}
+
+test "a double-click on the second file's video leaves its bar, and plays on" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/d/v.mp4", media.Clip { duration: 9.0 })
+        let s = a_pdf(3)
+        s.win_w = 1400.0
+        s.beside.push(State { path: "/d/v.mp4", aside: true, sidebar: false, playing: .Some(Playing { handle: media.Player.open("/d/v.mp4")?, now: media.State { has_video: true, duration: 9.0 } }) })
+        s.pair = true
+        fit_aside(mut s)
+        assert tools_h(s.beside[0]) == 40.0
+        send(mut s, .Aside { act: std.Box.new(Msg.Cinema) })
+        assert !in_cinema(s.beside[0]) && tools_h(s.beside[0]) == 40.0 && s.beside[0].todo == [Todo.Player { ask: .PlayPause }]
+    }
+}
+
+test "a page beside the open file goes from under the settings" {
+    let s = a_pdf(3)
+    s.win_w = 1400.0
+    s.beside.push(State { path: "/d/a.html", aside: true, sidebar: false })
+    s.pair = true
+    send(mut s, .Settings)
+    fit_aside(mut s)
+    assert s.sheet != .None && s.beside[0].covered
+    s.sheet = .None
+    s.over = .Sure(Question { ask: "", why: "", yes: "", then: .Switch })
+    fit_aside(mut s)
+    assert s.beside[0].covered
+}
+
+test "found: thinking about comparing closes the second file" {
+    let s = a_pdf(3)
+    s.beside.push(State { path: "/d/a.pdf", aside: true })
+    s.pair = true
+    send(mut s, .CompareWith)
+    send(mut s, .Escape)
+    assert !s.pair && s.compare.is_none()
+}
+
+test "a presentation goes back to a full screen" {
+    let s = a_pdf(3)
+    send(mut s, .FullScreen)
+    send(mut s, .Present)
+    send(mut s, .PresentStep { forward: true })
+    assert slide_at(s) == 1
+    send(mut s, .Escape)
+    assert s.screen == .Full
+    send(mut s, .FullScreen)
+    send(mut s, .Present)
+    send(mut s, .Escape)
+    assert s.screen == .Window
+}
+
+test "found: Esc while a box is being drawn makes a form's field of it" {
+    let s = a_pdf(1)
+    s.fit = false
+    s.pdf.on = true
+    s.signable = true
+    send(mut s, .Pdf { act: .Pick { tool: .Box } })
+    let (x, y) = (page_left(s, 0) + 100.0, top_of(s, 0) + 100.0)
+    send(mut s, .Point { x: x, y: y, clicks: 1 })
+    send(mut s, .Escape)
+    send(mut s, .Point { x: x + 80.0, y: y + 60.0, clicks: 0 })
+    assert s.stamps.len() == 1 && s.stamps[0].kind is .Field { .. }
+}
+
+// ---- left over ----
+
+test "found: a tip stays when its button has gone" {
+    let s = a_pdf(3)
+    s.compare = .Some(Compare { path: "/d/a.pdf", open_is_old: true })
+    send(mut s, .Tip { text: "Close (Esc)", x: 500.0, y: 700.0, w: 30.0, h: 30.0 })
+    send(mut s, .TipOn)
+    send(mut s, .CompareEnd)
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Move { x: 600.0, y: 300.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert match s.tip { .Some(t) => t.shown, .None => false }
+}
+
+test "yes to a question about one file is for that file, whichever is open by then" {
+    let s = a_pdf(3)
+    s.history = true
+    send(mut s, .History { ask: .Forget { path: "/d/b.pdf" } })
+    assert match s.over { .Sure(q) => q.ask.contains("b.pdf"), _ => false }
+    // Another file that was slow to read comes up.
+    s.path = "/d/c.pdf"
+    send(mut s, .Sure)
+    assert s.todo == [Todo.History { ask: .Forget { path: "/d/b.pdf" } }]
+}
+
+test "found: a file that takes long to open can't be called off" {
+    let s = a_pdf(3)
+    s.coming = .Some(Coming { path: "/d/slow.pdf" })
+    send(mut s, .Escape)
+    send(mut s, .CloseFile)
+    s.folder = .Some(cards(3))
+    send(mut s, .CloseFile)
+    assert s.coming.is_some()
+}
+
+test "an agent's file doesn't take a signature that's being drawn away" {
+    let s = a_pdf(3)
+    s.signable = true
+    send(mut s, .Sign)
+    send(mut s, .PadPoint { x: 5.0, y: 5.0, down: true })
+    assert in_the_middle(s)
+}
+
+// ---- answers from elsewhere ----
+
+test "a video on a slide keeps its place when another is clicked before it plays" {
+    let s = a_pdf(1)
+    s.what = .Slides
+    s.unpacking = ""
+    for (n, x) in [("a", 10.0f64), ("b", 300.0f64)] { s.doc.pages[0].links.push(page.Link { x: x, y: 10.0, w: 50.0, h: 50.0, url: "${slides.CLIP}$n.mp4" }) }
+    follow_link(mut s, "${slides.CLIP}a.mp4")
+    s.unpacking = "/tmp/1/a.mp4"
+    follow_link(mut s, "${slides.CLIP}b.mp4")
+    assert match s.clip_at { .Some(c) => c.1.x == 10.0, .None => false }
+}
+
+test "work is still unsaved when its file is renamed and the copy then fails" {
+    let s = a_pdf(3)
+    s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 1.0, y: 1.0, w: 9.0, h: 9.0 })
+    s.saving = .Some(Saving { to: "/d/new.pdf", of: "/d/b.pdf" })
+    follow_move(mut s, "/d/b.pdf", "/d/z.pdf")
+    copied(mut s, "/d/new.pdf", false)
+    assert s.toast.contains("couldn't be saved") && s.stamps.len() == 1 && s.changed
+    send(mut s, .Close)
+    assert !s.quitting && leaving(s) == .Some(.Quit)
+}
+
+test "Save on closing two files saves both" {
+    let s = a_pdf(3)
+    s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 1.0, y: 1.0, w: 9.0, h: 9.0 })
+    s.what = .Pages
+    s.signable = true
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Host.Memory } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/notes.txt", std.bytes.of_str("one"))?
+        let t = State { path: "/d/notes.txt" }
+        start_edit(mut t)
+        if std.mem.take(mut t.edit) is .Some(d) { d.e.typed("typed "); s.drafts.push(Draft { path: "/d/notes.txt", edit: move d }) }
+        s.changed = true
+        send(mut s, .Close)
+        assert leaving(s) == .Some(.Quit)
+        save_all(mut s)
+        assert std.sys.Fs.read_text("/d/notes.txt")? == "typed one" && s.drafts.is_empty()
+        // It asks for the copy's name, and closes once that's written.
+        assert s.over is .Move(p) && match p.copy { .Some(c) => c.leave == .Some(.Quit), .None => false }
+        s.over = .None
+        s.changed = false
+        s.saving = .Some(Saving { to: "/d/new.pdf", of: "/d/b.pdf", then: .Some(.Quit) })
+        copied(mut s, "/d/new.pdf", true)
+        assert s.quitting
+    }
+}
+
+test "a picture chosen for one file doesn't land on the next" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Clock.Live, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory } {
+        std.sys.Fs.write_atomic("/a.png", image.png_encode(image.Image { w: 9, h: 6, pixels: Vec.filled<u8>(9 * 6 * 4, 255) })?.view_of())?
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        // Linux's dialog doesn't hold up the window, so another file can be open when it's answered.
+        for (of, n) in [("/d/a.pdf", 0u64), ("/d/b.pdf", 1u64)] {
+            let s = a_pdf(1)
+            s.fit = false
+            chosen(mut s, Desk {}, jobs, .Photo { of: of.clone() }, "/a.png")
+            assert s.stamps.len() == n && s.changed == (n == 1)
+        }
+    }
+}
+
+test "found: back to a file that's gone, then forward, is the file that's open" {
+    let s = State { path: "/d/b.pdf", past: ["/d/gone.pdf"] }
+    send(mut s, .Back)
+    // It can't be opened, so nothing else changes.
+    s.todo.clear()
+    assert s.past.is_empty() && s.ahead == ["/d/b.pdf"]
+    send(mut s, .Forward)
+    assert s.todo == [Todo.OpenPath { path: "/d/b.pdf", how: How { step: true, way: .Forward } }]
+}
+
+// ---- the file read again, as when another program saves it ----
+
+/// Two pages, or more, as a file.
+priv fn pdf_of(n: u64) -> Vec<u8> { pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 } for _ in 0..n] }, paint.Faces.new(), pdfsave.Extras {}) }
+
+/// What the loop does for `.Reload`.
+priv fn read_again(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+    keep_spot(mut s)
+    let path = s.path.clone()
+    let (front, sheet) = (std.mem.take(mut s.folder), s.sheet)
+    open_path(mut s, mut r, mut desk, path, "", How {}, .None)
+    s.folder = move front
+    s.sheet = sheet
+    back_to_spot(mut s)
+    if presenting(s) { show_presented(mut s) }
+}
+
+test "found: a file saved by another program takes away what the user was at" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write_atomic("/d/a.pdf", pdf_of(5).view_of())?
+        std.sys.Fs.write("/d/a.py", std.bytes.of_str("x = 1\n"))?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = State { win_w: 1100.0, win_h: 800.0, linux: true }
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
+        // The find box, the tools for editing, and the dialog a signature's being drawn in.
+        send(mut s, .FindOpen)
+        send(mut s, .FindText { text: "rent" })
+        send(mut s, .CheckDisk)
+        assert s.todo.contains(Todo.CheckDisk)
+        read_again(mut s, mut r, mut desk)
+        assert s.find.is_none()
+        send(mut s, .EditToggle)
+        assert s.pdf.on
+        read_again(mut s, mut r, mut desk)
+        assert !s.pdf.on
+        send(mut s, .Sign)
+        send(mut s, .PadPoint { x: 5.0, y: 5.0, down: true })
+        s.todo.clear()
+        send(mut s, .CheckDisk)
+        assert s.todo == [Todo.CheckDisk]
+        read_again(mut s, mut r, mut desk)
+        // The signature's dialog and what's drawn in it stay, until it's about another file.
+        assert s.over is .Sign(p) && p.strokes.len() == 1
+        let other = "/d/a.py"
+        open_path(mut s, mut r, mut desk, other, "", How {}, .None)
+        assert s.over is .None
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
+        // Half written, as while it's being made anew, it takes the good one away.
+        std.sys.Fs.write_atomic("/d/a.pdf", b"%PDF-1.7\n1 0 obj\n"[..])?
+        read_again(mut s, mut r, mut desk)
+        assert s.leaves.is_empty() && s.note != ""
+        // Wrapping the lines of code ends a comparison.
+        open_path(mut s, mut r, mut desk, "/d/a.py", "", How {}, .None)
+        s.code = true
+        s.compare = .Some(Compare { path: "/d/b.py", open_is_old: true })
+        s.todo.clear()
+        send(mut s, .WrapCode)
+        assert s.todo == [Todo.Reload]
+        read_again(mut s, mut r, mut desk)
+        assert s.compare.is_none()
+    }
+}
+
+test "a presentation goes to the last page when the file has become shorter" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write_atomic("/d/a.pdf", pdf_of(5).view_of())?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = State { win_w: 1100.0, win_h: 800.0, linux: true }
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
+        send(mut s, .Present)
+        for _ in 0..4u64 { send(mut s, .PresentStep { forward: true }) }
+        std.sys.Fs.write_atomic("/d/a.pdf", pdf_of(2).view_of())?
+        send(mut s, .CheckDisk)
+        assert s.todo.contains(Todo.CheckDisk)
+        read_again(mut s, mut r, mut desk)
+        assert slide_at(s) == 1 && s.leaves.len() == 2
+        let w = ui.Scene.open<Msg>(4096, 1100.0, 800.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        send(mut s, .PresentStep { forward: false })
+        assert slide_at(s) == 0
+    }
+}
+
+test "found: a turning picture goes on turning over the next one" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        std.sys.Fs.make_dir_all("/d")?
+        for n in ["a", "b"] { std.sys.Fs.write_atomic("/d/$n.png", image.png_encode(image.Image { w: 90, h: 60, pixels: Vec.filled<u8>(90 * 60 * 4, 255) })?.view_of())? }
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = State { win_w: 1100.0, win_h: 800.0, linux: true }
+        let desk = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        s.turn_seen = true
+        turn(mut s, mut r, mut desk, 1)
+        assert s.spin.is_some()
+        // A menu of the first file is up, and a tip.
+        let m = more_menu(s)
+        show_menu(mut s, move m, 10.0, 10.0)
+        open_path(mut s, mut r, mut desk, "/d/b.png", "", How {}, .None)
+        assert s.path == "/d/b.png" && s.spin.is_some() && s.over is .Menu(_)
+    }
+}

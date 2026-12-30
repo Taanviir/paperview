@@ -26,10 +26,13 @@ fn act(mut v: ui.View<Msg>, key: str, i: Option<u64>, name: str, sort: Sort, dow
 @inline
 fn act_on(mut v: ui.View<Msg>, key: str, i: Option<u64>, name: str, sort: Sort, down: bool, b: ui.Box, st: ui.Style, move msg: Msg, hears: bool, input: |move ui.InputEvent| -> ui.Reply<Msg>, inside: |mut ui.View<Msg>|) {
     let outer = ui.Box { w: b.w, h: b.h, style: v.style(ui.Style { opacity: st.opacity, clip_children: st.clip_children }) }
-    let face = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0), font: font(1.0), color: .Some(ui.Color.clear()), bg: .Some(st.bg ?? ui.Color.clear()), hover_bg: st.hover_bg, pressed_bg: st.pressed_bg, radius: st.radius, border: st.border, hover_border: st.hover_border, border_w: st.border_w, clip_children: true })
-    let room = ui.Box { w: b.w, h: if b.h is .Hug { .Hug } else { .Fill }, gap: b.gap, align: b.align, justify: b.justify, pad: b.pad, style: v.style(ui.Style { pad: st.pad }) }
     let whole = if i is .Some(n) { if key == "" { v.open_stack_ix(n, outer) } else { v.open_stack_at(key, n, outer) } } else { v.open_stack(key, outer) }
+    let face = v.style(ui.Style { focus_for: v.scope_id().child("press"), pad: ui.Insets.xy(0.0, 0.0), font: font(1.0), color: .Some(ui.Color.clear()), bg: .Some(st.bg ?? ui.Color.clear()), hover_bg: st.hover_bg, pressed_bg: st.pressed_bg, radius: st.radius, border: st.border, hover_border: st.hover_border, border_w: st.border_w, shadow_blur: st.shadow_blur, shadow_dy: st.shadow_dy, shadow_alpha: st.shadow_alpha, clip_children: true })
+    let room = ui.Box { w: b.w, h: if b.h is .Hug { .Hug } else { .Fill }, gap: b.gap, align: b.align, justify: b.justify, pad: b.pad, style: v.style(ui.Style { pad: st.pad }) }
+    let same = msg.clone()
     v.button_box("press", name, .Fill, .Fill, face, move msg)
+    // Before what Enter and Space do for the page.
+    for k in [ui.KeyIn.Enter, ui.KeyIn.Space] { v.on_key(k, ui.Mods {}, .ByKey { act: std.Box.new(same.clone()) }) }
     if hears { v.on_input { move e => input(move e) } }
     match sort {
         .Plain => {}
@@ -99,8 +102,8 @@ fn tip_of(key: str, name: str) -> str {
         "back" => "Back (Alt+←)"
         "forward" => "Forward (Alt+→)"
         "sign" => "Mark up"
-        "above" => "Previous (Shift+F3)"
-        "below" => "Next (F3)"
+        "above" => "Previous match (Shift+Enter)"
+        "below" => "Next match (Enter)"
         "close" => "Close (Esc)"
         "bin" => "Remove (Delete)"
         "play" => "Play (Space)"
@@ -123,14 +126,34 @@ fn tool(mut v: ui.View<Msg>, key: str, name: str, l: Look, move msg: Msg) { tool
 fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) { icon_button(mut v, key, name, TOOL, ui.Insets.xy(6.5, 6.5), tip_of(key, name), on, l, move msg) }
 
 fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Insets, tip: str, on: bool, l: Look, move msg: Msg) {
-    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 6.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e =>
-        match e.kind {
-            .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
-            .Leave => .Send(.TipOff)
-            _ => .Pass
-        }
-    }) { mut v =>
+    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 6.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e => tip_reply(e, tip, l) }) { mut v =>
         icon(mut v, "i", side, l.art, .Tools, tool_at(name))
+    }
+}
+
+/// Asks for the tooltip of what the mouse has come to rest on, and lets go of it when it leaves or is pressed.
+fn tip_reply(e: ui.InputEvent, tip: str, l: Look) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
+        .Leave => .Send(.TipOff)
+        _ => .Pass
+    }
+}
+
+/// What a word in a bar does, where it doesn't say enough.
+fn word_tip(key: str) -> str {
+    match key {
+        "page" => "Go to page (Ctrl+Shift+G)"
+        "fit" => "Fit to the window, or actual size (Ctrl+0, Ctrl+1)"
+        "save" => "Save (Ctrl+S)"
+        "extract" => "Save the selected pages as a PDF of their own"
+        "add" => "Add the pages of another PDF, or drop one here"
+        "restore" => "Make the file this version again"
+        "every" => "Put a copy at the same spot on every other page"
+        "voice" => "Voice"
+        "family" => "Font"
+        "kind" => "Kind of field"
+        _ => ""
     }
 }
 
@@ -152,7 +175,7 @@ priv const TIP_PAD: f32 = 8.0
 priv fn tip_view(s: State, t: Tip, mut v: ui.View<Msg>, l: Look) {
     let (x, y, w, h) = tip_box(s, t)
     v.row("tip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.pop), radius: 4.0, border: .Some(l.line), border_w: 1.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.14 }) }) { mut v =>
+        v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(l.pop), radius: 4.0, border: .Some(l.line), border_w: 1.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.14 }) }) { mut v =>
             let ink = text_of_size(mut v, 12.0, l.text)
             if h < 30.0 { v.text("n", t.text, ink) } else { v.text_box("n", t.text, .Fixed { pt: w - 2.0 * TIP_PAD }, .Hug, ink) }
         }
@@ -189,7 +212,7 @@ priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("si
 
 priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
     let current = r.path == s.path && s.folder.is_none()
-    let on = s.side_focus && (if s.side_on == "" { current } else { s.side_on == r.path })
+    let on = list_marked(s) && (if s.side_on == "" { current } else { s.side_on == r.path })
     let mark = changed_file(s, r.path)
     let tint = match mark { .Some(f) => if f.letter == "!" || f.kind == .Deleted { l.gone } else if f.kind == .New { l.fresh } else { l.edited }, .None => if r.is_dir && s.git.folders.contains(r.path) { l.edited } else { l.text } }
     let count = if r.is_dir { match repo_at(s, r.path) { .Some(g) => g.files.len(), .None => 0 } } else { 0 }
@@ -269,20 +292,20 @@ priv fn side_line(s: State, mut v: ui.View<Msg>, key: str, y: f32, l: Look) { v.
 fn faint(mut v: ui.View<Msg>, key: str, side: f32, art: str, l: Look) { v.row(key, ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: 0.62 }) }) { mut v => icon(mut v, "i", side, l.art, .Tools, tool_at(art)) } }
 
 fn side_tool(mut v: ui.View<Msg>, key: str, art: str, tip: str, on: bool, l: Look, move msg: Msg) {
-    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }, ui.Style { radius: 5.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, true, { move e =>
-        match e.kind {
-            .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
-            .Leave => .Send(.TipOff)
-            _ => .Pass
-        }
-    }) { mut v => faint(mut v, "i", 16.0, art, l) }
+    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }, ui.Style { radius: 5.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, true, { move e => tip_reply(e, tip, l) }) { mut v => faint(mut v, "i", 16.0, art, l) }
+}
+
+/// What's seen of a scrollbar, in the wider part that can be grabbed.
+fn thumb_face(mut v: ui.View<Msg>, w: f32, h: f32, seen_w: f32, seen_h: f32, l: Look) {
+    v.row("thumb", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v => v.rect("seen", ui.Box { w: .Fixed { pt: seen_w }, h: .Fixed { pt: seen_h }, style: v.style(ui.Style { inherit_hover: true, bg: .Some(l.scroll), hover_bg: .Some(l.scroll_on), pressed_bg: .Some(l.scroll_on), radius: 3.0 }) }) }
 }
 
 /// A scrollbar at the right of a view, when there's more than fits.
 fn thumb(mut v: ui.View<Msg>, what: Scroller, w: f32, top: f32, room: f32, long: f32, at: f32, l: Look) {
     let .Some((h, y)) = thumb_of(room, long, at) else { return }
-    v.row("bar", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - 7.0, top: top + y } }) { mut v =>
-        v.rect("thumb", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.muted, 0.35)), hover_bg: .Some(ui.Color.with_alpha(l.muted, 0.7)), pressed_bg: .Some(l.muted), radius: 3.0 }) })
+    let wide: f32 = if what == .Side { 9.0 } else { 12.0 }
+    v.row("bar", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w - wide, top: top + y } }) { mut v =>
+        thumb_face(mut v, wide, h, wide - (if what == .Side { 4.0 } else { 6.0 }), h, l)
         v.decorative()
         v.on_drag { e =>
             match e.kind {
@@ -297,8 +320,8 @@ fn thumb(mut v: ui.View<Msg>, what: Scroller, w: f32, top: f32, room: f32, long:
 /// The same along the bottom.
 fn thumb_across(mut v: ui.View<Msg>, room: f32, top: f32, wide: f32, at: f32, l: Look) {
     let .Some((w, x)) = thumb_of(room, wide, at) else { return }
-    v.row("low", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: top - 8.0 } }) { mut v =>
-        v.rect("thumb", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.muted, 0.35)), hover_bg: .Some(ui.Color.with_alpha(l.muted, 0.7)), pressed_bg: .Some(l.muted), radius: 3.0 }) })
+    v.row("low", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: top - 12.0 } }) { mut v =>
+        thumb_face(mut v, w, 12.0, w, 6.0, l)
         v.decorative()
         v.on_drag { e =>
             match e.kind {
@@ -371,26 +394,26 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
     let st = v.style(ui.Style { bg: .Some(if code { ui.Color.from_rgb(if s.dark { 0x232328 } else { 0xffffff }, 1.0) } else { l.bg }), clip_children: true })
     v.col("viewer", ui.Box { style: st, h: .Fill }) { mut v =>
         if s.leaves.is_empty() {
-            let note = if s.note == "" { "Drop a file or folder here" } else { s.note.clone() }
             if s.password is .Some(typed) {
-                v.col("locked", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
-                    v.text("say", "${from_left(base_name(s.path))} needs a password.", v.style(ui.Style { font: font(14.0), color: .Some(l.text) }))
-                    type_box(s, .Password, "password", "Password", typed, .Fixed { pt: 260.0 }, 34.0, field_style(mut v, l), mut v)
+                quiet_page(s, "locked", file_art(s.path), if s.note == "" { "This PDF needs a password" } else { "That isn't the password" }, if s.looking { "Open it in Paperview to type it." } else { "" }, mut v, l) { mut v =>
+                    type_box(s, .Password, "password", "Password", dotted(typed), .Fixed { pt: 220.0 }, 29.0, v.style(ui.Style { bg: .Some(l.pop), radius: 6.0, border: .Some(l.line), pressed_border: .Some(l.accent), border_w: 1.0, color: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0) }), mut v)
                     primary(mut v, "unlock", "Open", l, .Enter)
-                    if s.note != "" { v.text("wrong", s.note, v.style(ui.Style { font: font(13.0), color: .Some(l.muted) })) }
                 }
                 return
             }
-            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 14.0 }) { mut v =>
-                if s.path != "" { icon(mut v, "art", LARGE, l.art, .Large, file_art(s.path)) }
-                v.text("say", note, v.style(ui.Style { font: font(14.0), color: .Some(l.muted) }))
-                if s.path == "" { primary(mut v, "pick", "Open a file or folder", l, .QuickOpen); word(mut v, "settings", "Settings", l, .Settings) }
-                else {
-                    v.row("do", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-                        word(mut v, "show", in_folder(s), l, .Reveal)
-                        word(mut v, "usual", "Open in its usual app", l, .OpenUsual { path: s.path.clone() })
-                    }
+            if s.path != "" {
+                quiet_page(s, "empty", file_art(s.path), cannot_open(s.path), s.note, mut v, l) { mut v =>
+                    word(mut v, "usual", "Open in its usual app", l, .OpenUsual { path: s.path.clone() })
+                    word(mut v, "show", in_folder(s), l, .Reveal)
                 }
+                return
+            }
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+                v.row("sign", ui.Box { w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 56.0 } }) { mut v => if !s.app_art.is_none() { v.image("i", ui.Size { w: 56.0, h: 56.0 }, s.app_art) } }
+                v.text("say", if s.note == "" { "Drop a file or a folder here" } else { s.note.clone() }, strong_of(mut v, 15.0, l.text))
+                v.spacer("gap", .Fill, .Fixed { pt: 2.0 })
+                primary(mut v, "pick", "Open a file or folder", l, .QuickOpen)
+                act(mut v, "settings", .None, "Settings", .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, .Settings) { mut v => v.text("w", "Settings", text_of_size(mut v, 13.0, l.muted)) }
             }
             return
         }
@@ -436,12 +459,15 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                         // A touchpad would go through all of the slides at once.
                         if presenting(s) { .Take }
                         else if e.mods.cmd { .Send(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
-                        else if e.mods.shift { .Send(.ScrollX { dx: dy * WHEEL }) }
-                        else if dx != 0.0 && dy == 0.0 { .Send(.ScrollX { dx: dx * WHEEL }) }
+                        else if e.mods.shift { .Send(.ScrollX { dx: (if dy == 0.0 { dx } else { dy }) * WHEEL }) }
+                        else if dx != 0.0 { .Send(.Pan { dx: dx * WHEEL, dy: dy * WHEEL }) }
+                        else if (dy / 24.0).round() == dy / 24.0 { .Send(.Glide { dy: dy * WHEEL }) }
                         else { .Send(.Scroll { dy: dy * WHEEL }) }
                     }
+                    .Down { button: .Left, clicks } if e.mods.shift && clicks == 1 && !s.pdf.on => .Send(.PointOn { x: e.x, y: e.y })
                     .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
-                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { .Pass }
+                    .Leave => if s.pointer == .Arrow { .Pass } else { .Send(.Pointer { over: .Arrow }) }
+                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { let over = pointer_at(s, e.x, e.y); if over == s.pointer { .Pass } else { .Send(.Pointer { over: over }) } }
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
                     .Text { .. } | .Key { .. } if is_typing(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
                     _ => .Pass
@@ -458,6 +484,30 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
             highlight_pop(s, mut v, l)
             if s.noted is .Some(n) { note_bubble(s, n.0, n.1, n.2, mut v, l) }
         }
+    }
+}
+
+/// What stands in for a file when there's nothing of it to show: its sign, what's the matter, and what can be done.
+priv fn quiet_page(s: State, key: str, art: u64, title: str, why: str, mut v: ui.View<Msg>, l: Look, row: |mut ui.View<Msg>|) {
+    let w = std.f32.min(460.0, viewer_w(s) - 48.0)
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        v.row("art", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 10.0 }, style: v.style(ui.Style { opacity: 0.8 }) }) { mut v => icon(mut v, "i", 44.0, l.art, .Large, art) }
+        v.text_box("say", title, .Fixed { pt: w }, .Hug, v.style(ui.Style { font: ui.Font.sized(15.0, STRONG), color: .Some(l.text), text_align: .Some(.Center) }))
+        if why != "" { v.text_box("why", why, .Fixed { pt: std.f32.min(w, 360.0) }, .Hug, v.style(ui.Style { font: font(13.0), color: .Some(l.muted), text_align: .Some(.Center) })) }
+        if !s.looking { v.row("row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 10.0 } }) { mut v => row(mut v) } }
+    }
+}
+
+priv fn cannot_open(path: str) -> str {
+    match kind_of(path) {
+        .Word => "This document can't be opened"
+        .Pdf => "This PDF can't be opened"
+        .Slides => "This presentation can't be opened"
+        .Sheet => "This spreadsheet can't be opened"
+        .Image => "This picture can't be opened"
+        .Mail => "This email can't be opened"
+        .Media => "This can't be played"
+        _ => if ext_of(path) == "zip" { "This zip file can't be opened" } else { "This file can't be shown" }
     }
 }
 
@@ -523,10 +573,16 @@ priv fn highlight_pop(s: State, mut v: ui.View<Msg>, l: Look) {
     if m.is_empty() { return }
     let unit = shown_zoom(s) * 4.0 / 3.0
     let end = m[m.len() - 1]
-    let x = page_left(s, i) + (end.x + end.w).to_f32() * unit + 8.0
+    let x = page_left(s, i) + (end.x + end.w).to_f32() * unit + 6.0
     let y = top_of(s, i) - s.scroll + (end.y + end.h).to_f32() * unit + 6.0
     if y < 0.0 || y > viewer_h(s) - 40.0 { return }
-    v.row("pop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: if x > viewer_w(s) - 200.0 { viewer_w(s) - 200.0 } else if x < 0.0 { 0.0 } else { x }, top: y } }) { mut v => v.row("p", ui.Box { w: .Hug, style: pop_style(mut v, l, ui.Insets.xy(4.0, 4.0)) }) { mut v => for p in [Part.Both { key: "hl", art: "marker", text: "Highlight", msg: .Highlight, on: false }, .Tool { key: "ul", art: "underline", msg: .MarkSelected { how: .Underline }, on: false }, .Tool { key: "so", art: "strike", msg: .MarkSelected { how: .Strike }, on: false }] { part(s, p, 0, mut v, l) } } }
+    v.row("pop", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(std.f32.min(x, viewer_w(s) - 236.0), 0.0), top: y } }) { mut v =>
+        v.row("p", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { radius: 9.0, shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.15, ..popped(l, ui.Insets.xy(4.0, 4.0)) }) }) { mut v =>
+            for (key, text, msg) in [("hl", "Highlight", Msg.Highlight), ("ul", "Underline", Msg.MarkSelected { how: .Underline }), ("so", "Strike out", Msg.MarkSelected { how: .Strike })] {
+                act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center }, ui.Style { radius: 5.0, pad: ui.Insets.xy(10.0, 0.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, msg.clone()) { mut v => v.text("w", text, text_of_size(mut v, 12.0, l.text)) }
+            }
+        }
+    }
 }
 
 /// The sheet, the row being read, and the bar under them.
@@ -546,10 +602,63 @@ priv fn table(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     sheet_bar(s, t, mut v, l)
 }
 
+priv fn under_mouse(s: State, t: TableInfo, x: f32, y: f32) -> TableGrip {
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let (px, py) = (x.to_f64() / unit, y.to_f64() / unit)
+    if s.compare.is_some() || !t.has(px, py) { return .None }
+    if edge_under(t, px, py) is .Some(c) { return .Edge { col: c } }
+    let p = t.parts()
+    let (row, col) = cell_under(t, px, py)
+    if py < p.cells_y { return if px < p.cells_x { .None } else { .Cols { col: col } } }
+    if px < p.cells_x { if row >= t.pin.to { .Rows { row: row } } else { .None } } else { .Cells { row: row, col: col } }
+}
+
+/// The letter's edge or the row's number that the mouse is on: left, top, width and height.
+priv fn hover_box(s: State, t: TableInfo, what: TableGrip) -> (f32, f32, f32, f32) {
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let p = t.parts()
+    let (x, y, w, h) = match what {
+        .Edge { col } => (t.xs[col + 1] + (if col < t.frozen_cols { p.cells_x } else { p.dx }), p.top, 0.0f64, HEAD_H)
+        .Rows { row } | .Cells { row, .. } => (p.left, t.ys[row] + p.dy, t.head_w, t.ys[row + 1] - t.ys[row])
+        .Cols { col } => (t.xs[col] + (if col < t.frozen_cols { p.cells_x } else { p.dx }), p.top, t.xs[col + 1] - t.xs[col], HEAD_H)
+        .None => (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    }
+    ((x * unit).to_f32(), (y * unit).to_f32(), (w * unit).to_f32(), (h * unit).to_f32())
+}
+
+priv fn tint(s: State, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, x), top: snap(s, y) } }) { mut v => v.rect("r", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(c) }) }) }
+}
+
+/// Tints the row the mouse is on, its number and its column's letter, or shows the edge that can be dragged.
+priv fn hovered(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    if t.hover == .None { return }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let p = t.parts()
+    let (x, y, w, h) = hover_box(s, t, t.hover)
+    match t.hover {
+        .Edge { .. } => tint(s, mut v, "edge", x - 2.0, y, 2.0, h, l.accent)
+        .Cells { row, .. } | .Rows { row } if row >= t.pin.to => {
+            let top = std.f32.max(y, (p.pin_end * unit).to_f32())
+            let left = (p.cells_x * unit).to_f32()
+            tint(s, mut v, "number", x, top, w, y + h - top, ui.Color.with_alpha(l.accent, 0.14))
+            tint(s, mut v, "row", left, top, std.f32.min((std.f64.max(t.xs[t.xs.len() - 1] + p.dx, p.fixed_x) * unit).to_f32(), viewer_w(s)) - left, y + h - top, ui.Color.with_alpha(l.accent, 0.06))
+        }
+        _ => {}
+    }
+    if t.hover is .Cells { col, .. } {
+        let (cx, cy, cw, ch) = hover_box(s, t, .Cols { col: col })
+        let left = std.f32.max(cx, ((if col < t.frozen_cols { p.cells_x } else { p.fixed_x }) * unit).to_f32())
+        tint(s, mut v, "letter", left, cy, cx + cw - left, ch, ui.Color.with_alpha(l.accent, 0.14))
+    }
+}
+
 priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let h = table_h(s)
     v.stack("table", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if !t.image.is_none() { v.image("cells", ui.Size { w: t.px_w.to_f32() / s.scale, h: t.px_h.to_f32() / s.scale }, t.image) }
+        if t.grip == .None { hovered(s, t, mut v, l) }
         let (wide, tall) = sheet_long(s)
         // The two workbooks of a comparison move together, so one bar does.
         if !s.passive {
@@ -566,7 +675,11 @@ priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
             }
             .Down { .. } | .Up { .. } | .Move if s.passive => .Pass
             .Down { button: .Left, clicks } => .Send(.TablePoint { x: e.x, y: e.y, clicks: clicks, more: e.mods.shift })
-            .Move => if t.grip != .None { .Send(.TablePoint { x: e.x, y: e.y, clicks: 0, more: false }) } else { .Pass }
+            .Move => if t.grip != .None { .Send(.TablePoint { x: e.x, y: e.y, clicks: 0, more: false }) } else {
+                let what = under_mouse(s, t, e.x, e.y)
+                if what == t.hover { .Pass } else { let b = hover_box(s, t, what); .Send(.TableHover { what: what, x: e.rect.x + b.0, y: e.rect.y + b.1, w: b.2, h: b.3 }) }
+            }
+            .Leave => if t.hover == .None { .Pass } else { .Send(.TableHover { what: .None, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) }
             .Up { .. } => if t.grip != .None { .Send(.TableUp) } else { .Pass }
             _ => .Pass
         }
@@ -578,8 +691,7 @@ priv fn scrollbar(s: State, mut v: ui.View<Msg>, l: Look) {
     if thumb <= 0.0 { return }
     let at = 2.0 + room * s.scroll / (content_h(s) - viewer_h(s))
     v.row("bar", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: viewer_w(s) - 12.0, top: at } }) { mut v =>
-        let ink = ui.Color.with_alpha(l.muted, 0.55)
-        v.rect("thumb", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: thumb }, style: v.style(ui.Style { bg: .Some(ink), hover_bg: .Some(l.muted), pressed_bg: .Some(l.muted), radius: 4.5 }) })
+        thumb_face(mut v, 12.0, thumb, 6.0, thumb, l)
         v.decorative()
         v.on_drag { e =>
             match e.kind {
@@ -591,23 +703,36 @@ priv fn scrollbar(s: State, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
+/// The page's question, over the page.
+priv fn web_ask(s: State, d: webview.Dialog, mut v: ui.View<Msg>, l: Look) {
+    let (x, y, w, h) = web_ask_box(s)
+    v.row("webask", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 8.0, style: pop_style(mut v, l, ui.Insets.xy(18.0, 14.0)) }) { mut v =>
+            v.text("title", "This page says", strong_of(mut v, 13.0, l.text))
+            v.text_box("say", cut(d.message, 600), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+            if d.kind == .Prompt { type_box(s, .Reply, "reply", "Answer", match s.web { .Some(p) => p.reply.clone(), .None => "" }, .Fill, 32.0, field_style(mut v, l, match s.web { .Some(p) => p.reply.clone(), .None => "" }), mut v) }
+            v.space()
+            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                v.space()
+                if d.kind != .Alert { word(mut v, "no", "Cancel", l, .Web { ask: .Answer { yes: false } }) }
+                primary(mut v, "yes", "OK", l, .Web { ask: .Answer { yes: true } })
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+}
+
+fn reply_field() -> ui.Id { ui.key("win").child("webask").child("box").child("reply") }
+
 /// What the page asks for, over the clear place it shows through.
 priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
-    let bar = ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }
-    let say = ui.Style { font: font(13.0), color: .Some(l.sel_fg) }
-    if w.now.wants is .Some(site) && may_go_online(s) {
-        v.row("webbar", ui.Box { style: v.style(bar), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
-            word(mut v, "allow", "Allow internet", l, .Web { ask: .Allow })
-            v.text("say", "This page wants to use the internet ($site). It could send out what's in its folder.", v.style(say))
+    let online = w.now.wants.is_some() && may_go_online(s)
+    if web_bars(s) > 0.0 {
+        v.row("webbar", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 0.0), clip_children: true }), h: .Fixed { pt: web_bars(s) - 1.0 }, gap: 10.0, align: .Center }) { mut v =>
+            v.text("say", if online { "This page wants to load from the internet: ${w.now.wants ?? ""}." } else { "This page is empty. It may be part of an app that needs its own server to run." }, text_of_size(mut v, 13.0, l.text))
+            if online { tip_word(mut v, "allow", "Allow", "For this file, until you close Paperview", l, .Web { ask: .Allow }) } else { tip_word(mut v, "code", "Show the code", "", l, .Web { ask: .Code }) }
         }
-    }
-    if w.now.dialog is .Some(d) {
-        v.row("webask", ui.Box { style: v.style(bar), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
-            if d.kind == .Prompt { type_box(s, .Reply, "reply", "Answer", w.reply, .Fixed { pt: 220.0 }, 30.0, field_style(mut v, l), mut v) }
-            word(mut v, "yes", "OK", l, .Web { ask: .Answer { yes: true } })
-            if d.kind != .Alert { word(mut v, "no", "Cancel", l, .Web { ask: .Answer { yes: false } }) }
-            v.text("say", "The page says: ${d.message}", v.style(say))
-        }
+        v.rect("webline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     }
     if w.now.failed is .Some(why) {
         v.col("webfail", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(l.bg) }) }) { mut v =>
@@ -617,7 +742,15 @@ priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
         }
         return
     }
-    v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) })
+    web_hole(s, mut v, l)
+}
+
+/// The page shows through here. While it's hidden, what's behind the window would. On Linux the page lies over this,
+/// which shows until the page does.
+priv fn web_hole(s: State, mut v: ui.View<Msg>, l: Look) {
+    let bare = web_place(s).visible && !s.linux
+    let paper = web_place(s).visible && s.letter.is_none()
+    v.rect("hole", ui.Box { h: .Fill, style: v.style(if bare { ui.Style { vibrancy: true } } else { ui.Style { bg: .Some(if paper { ui.Color.from_rgb(0xffffff, 1.0) } else { l.bg }) } }) })
 }
 
 priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
@@ -625,7 +758,7 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
     let (first, end) = card_rows(s, f)
     v.stack("folder", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if f.cards.is_empty() {
-            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("say", "This folder is empty.", v.style(ui.Style { font: font(14.0), color: .Some(l.muted) })) }
+            quiet_page(s, "nothing", folder_art(false), "This folder is empty", "", mut v, l) { _ => {} }
             return
         }
         let left = cards_left(s)
@@ -637,7 +770,7 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
                 }
             }
         }
-        thumb(mut v, .Cards, viewer_w(s) - 4.0, 0.0, viewer_h(s), folder_h(s, f), f.scroll, l)
+        thumb(mut v, .Cards, viewer_w(s), 0.0, viewer_h(s), folder_h(s, f), f.scroll, l)
     }
     v.on_input { move e =>
         match e.kind {
@@ -650,7 +783,7 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
 
 priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     let c = f.cards[i]
-    let on = i == f.on && !s.side_focus
+    let on = i == f.on && !list_marked(s)
     let picked = f.picked.contains(c.path)
     let target = c.is_dir && drop_on(s) == c.path
     let now = on || picked || c.path == s.path
@@ -723,16 +856,16 @@ struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
 const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "", does: "Files and folders" },
-    KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path", main: true },
+    KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path to open anything", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
-    KeyRow { keys: "Alt+↑ Alt+↓", does: "Previous and next file", when: "file", main: true },
+    KeyRow { keys: "Alt+↑ Alt+↓", does: "Previous or next file", when: "file", main: true },
     KeyRow { keys: "Alt+↑", does: "Up to the folder it's in", when: "folder" },
-    KeyRow { keys: "Alt+← Alt+→", does: "Back and forward", main: true },
+    KeyRow { keys: "Alt+← Alt+→", does: "Back and forward, as the mouse's side buttons do", main: true },
     KeyRow { keys: "Ctrl+Enter", does: "In the search: show the file beside the open one", when: "file", main: true },
     KeyRow { keys: "Ctrl+W", does: "Close the file", when: "file" },
     KeyRow { keys: "Ctrl+Shift+E", does: "Show the file in its folder", when: "file" },
     KeyRow { keys: "Ctrl+B", does: "Show or hide the sidebar", main: true },
-    KeyRow { keys: "F5", does: "Read the file and the folder again" },
+    KeyRow { keys: "F5", does: "Refresh the file and folder" },
     KeyRow { keys: "Ctrl+Shift+N", does: "New folder", when: "folder" },
     KeyRow { keys: "Ctrl+X, Ctrl+V", does: "Move: cut, then paste in another folder", when: "folder" },
     KeyRow { keys: "Ctrl+M", does: "Move to a folder picked by name", when: "folder" },
@@ -740,21 +873,21 @@ const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "F2", does: "Rename", when: "folder", main: true },
     KeyRow { keys: "Delete", does: "Delete the selected files or folders", when: "folder", main: true },
     KeyRow { keys: "Ctrl+click", does: "Select more than one", when: "folder" },
-    KeyRow { keys: "Ctrl+Shift+O", does: "Open the folder you're browsing in the sidebar", when: "folder" },
+    KeyRow { keys: "Ctrl+Shift+O", does: "Show the folder being browsed in the sidebar", when: "folder" },
     KeyRow { keys: "", does: "Reading" },
     KeyRow { keys: "Ctrl+F", does: "Find", when: "find", main: true },
-    KeyRow { keys: "F3, Shift+F3", does: "Next and previous match", when: "find" },
-    KeyRow { keys: "← →", does: "Previous and next page, or sideways on a wide one", when: "pages", main: true },
-    KeyRow { keys: "← →", does: "Previous and next picture", when: "picture", main: true },
+    KeyRow { keys: "F3", does: "Next match (with Shift, the one before)", when: "find" },
+    KeyRow { keys: "← →", does: "Previous or next page, or sideways on a wide one", when: "pages", main: true },
+    KeyRow { keys: "← →", does: "Previous or next picture", when: "picture", main: true },
     KeyRow { keys: "Ctrl+Shift+G", does: "Go to page", when: "pages" },
     KeyRow { keys: "← → ↑ ↓", does: "From cell to cell (with Shift, pick several)", when: "sheet", main: true },
     KeyRow { keys: "Ctrl+← → ↑ ↓", does: "To the end of the filled cells", when: "sheet" },
-    KeyRow { keys: "Ctrl+Page Up, Ctrl+Page Down", does: "The sheet before and after", when: "sheet" },
+    KeyRow { keys: "Ctrl+Page Up, Ctrl+Page Down", does: "The sheet before or after", when: "sheet" },
     KeyRow { keys: "Double-click", does: "Only the rows with this value, or where a total comes from", when: "sheet" },
-    KeyRow { keys: "Ctrl++ Ctrl+-", does: "Zoom", when: "zoom", main: true },
+    KeyRow { keys: "Ctrl++ Ctrl+-", does: "Zoom, or pinch", when: "zoom", main: true },
     KeyRow { keys: "Ctrl+0", does: "Fit to the window", when: "zoom", main: true },
     KeyRow { keys: "Ctrl+1", does: "Actual size", when: "zoom" },
-    KeyRow { keys: "Ctrl+R, Ctrl+Shift+R", does: "Turn it, or the selected pages", when: "picture pdf" },
+    KeyRow { keys: "Ctrl+R", does: "Turn it, or the selected pages (with Shift, the other way)", when: "picture pdf" },
     KeyRow { keys: "Alt+Z", does: "Wrap long lines, or leave them whole", when: "code" },
     KeyRow { keys: "Ctrl+C", does: "Copy the open picture, or the selected text", when: "picture" },
     KeyRow { keys: "Ctrl+A", does: "Select everything", when: "find" },
@@ -765,22 +898,22 @@ const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "Ctrl+Shift+U", does: "Read aloud, from here or the selection", when: "aloud", main: true },
     KeyRow { keys: "Space", does: "Pause, or go on", when: "aloud" },
     KeyRow { keys: "Ctrl+← Ctrl+→", does: "A sentence back or on", when: "aloud" },
-    KeyRow { keys: "Ctrl+↑ Ctrl+↓", does: "Faster and slower", when: "aloud" },
+    KeyRow { keys: "Ctrl+↑ Ctrl+↓", does: "Faster or slower", when: "aloud" },
     KeyRow { keys: "", does: "Playing" },
     KeyRow { keys: "Space", does: "Play or pause", when: "media", main: true },
     KeyRow { keys: "← →", does: "5 seconds back or on", when: "media" },
-    KeyRow { keys: "Ctrl+↑ Ctrl+↓", does: "Faster and slower", when: "media" },
+    KeyRow { keys: "Ctrl+↑ Ctrl+↓", does: "Faster or slower", when: "media" },
     KeyRow { keys: "F, M, C", does: "In a video: full screen, mute, subtitles", when: "media" },
     KeyRow { keys: "", does: "Working on a file" },
     KeyRow { keys: "Ctrl+E", does: "Edit a PDF or a text file", when: "edit pdf", main: true },
     KeyRow { keys: "Ctrl+S", does: "Save", when: "edit sign", main: true },
     KeyRow { keys: "Ctrl+D", does: "Compare with another file", when: "compare", main: true },
-    KeyRow { keys: "F7, Shift+F7", does: "Next and previous change", when: "changes" },
+    KeyRow { keys: "F7", does: "Next change (with Shift, the one before)", when: "changes" },
     KeyRow { keys: "Ctrl+Shift+V", does: "The page or its code", when: "web" },
     KeyRow { keys: "Ctrl+P", does: "Print", when: "print", main: true },
     KeyRow { keys: "Ctrl+Shift+S", does: "Export as PDF", when: "print" },
     KeyRow { keys: "Ctrl+H", does: "While editing a PDF: find and replace", when: "pdf" },
-    KeyRow { keys: "Ctrl+Z, Ctrl+Y", does: "Undo and redo, on a page", when: "sign" },
+    KeyRow { keys: "Ctrl+Z", does: "Undo the last change in a PDF (Ctrl+Y makes it again)", when: "sign" },
     KeyRow { keys: "Delete", does: "Remove what you placed, or the selected pages", when: "sign" },
     KeyRow { keys: "Alt+← Alt+→", does: "Move the selected pages", when: "paging" },
     KeyRow { keys: "Ctrl+D", does: "While editing: a cursor at the next same word", when: "typing", main: true },
@@ -880,7 +1013,7 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// The keys go to the text, so it has a caret.
-fn caret_shown(s: State) -> bool { s.edit.is_some() && !s.boxed && !s.side_focus && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.frame.active }
+fn caret_shown(s: State) -> bool { s.edit.is_some() && s.keyboard == .Page && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.frame.active }
 
 /// The caret in the window's pixels, and how high it is. No height when there's none.
 fn caret_place(s: State) -> (i32, i32, i32) {
@@ -986,8 +1119,14 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
     .Some(.Edit { act: act })
 }
 
-fn field_style(mut v: ui.View<Msg>, l: Look) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(l.hover), radius: 7.0, color: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0) })
+/// `text` is what's in it: what stands in for nothing is quieter.
+fn field_style(mut v: ui.View<Msg>, l: Look, text: str) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(l.pop), radius: 6.0, border: .Some(l.line), pressed_border: .Some(l.accent), border_w: 1.0, color: .Some(if text == "" { l.muted } else { l.text }), caret_ink: .Some(l.text), pad: ui.Insets.xy(9.0, 6.0) })
+}
+
+/// A field that's the whole of what it's in, so it needs no edge.
+fn bare_field(mut v: ui.View<Msg>, l: Look, text: str, pad: ui.Insets) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if text == "" { l.muted } else { l.text }), caret_ink: .Some(l.text), pad: pad })
 }
 
 /// The words found and selected on page `i`, marked over its picture.
@@ -1034,7 +1173,7 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
         for k in 0..f.hits.len() {
             if f.hits[k].from.page > i { break }
             if f.hits[k].to.page < i { continue }
-            let ink = if k == f.now { ui.Color.from_rgb(0xff7a00, 0.6) } else { ui.Color.from_rgb(0xffcc00, 0.5) }
+            let ink = if k == f.now { ui.Color.from_rgb(0xff8c00, 0.75) } else { ui.Color.from_rgb(0xffd600, 0.45) }
             for m in marks(p, i, f.hits[k]) { mark(mut v, "f", n, m, unit, ink); n += 1 }
             if n > 500 { break }
         }
@@ -1054,8 +1193,8 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
     if s.aloud is .Some(a) {
         if a.at < a.pieces.len() && (a.phase == .Reading || a.phase == .Paused) {
             let n: u64 = 0
-            for m in heard_marks(a, p, i, a.pieces[a.at].from, a.pieces[a.at].to) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.12)); n += 1 }
-            if a.word is .Some(w) { for m in heard_marks(a, p, i, w.0, w.1) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.3)); n += 1 } }
+            for m in heard_marks(a, p, i, a.pieces[a.at].from, a.pieces[a.at].to) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.14)); n += 1 }
+            if a.word is .Some(w) { for m in heard_marks(a, p, i, w.0, w.1) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.38)); n += 1 } }
         }
     }
     for k in 0..s.stamps.len() {
@@ -1065,7 +1204,7 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
     if s.pdf.on { block_frame(s, i, unit, mut v) }
     if s.selected is .Some(r) {
         let n: u64 = 0
-        for m in marks(p, i, r) { mark(mut v, "s", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.28)); n += 1 }
+        for m in marks(p, i, r) { mark(mut v, "s", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.3)); n += 1 }
     }
 }
 
@@ -1122,56 +1261,39 @@ priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, placed: f32, mut v: ui.View
 priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let more = s.drafts.len() + (if s.changed { 1 } else { 0 })
     let one = if s.edit.is_none() && s.drafts.len() == 1 { base_name(s.drafts[0].path) } else { base_name(s.path) }
-    v.col("leave", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
-        v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 18.0, style: st }) { mut v =>
-            v.text("say", if leaving(s) == .Some(.Quit) && more > 1 { "Save your changes to $more files?" } else { "Save your changes to ${shorten(one, 30)}?" }, strong_of(mut v, 15.0, l.text))
-            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-                word(mut v, "drop", "Don't save", l, .Leave)
-                v.space()
-                word(mut v, "stay", "Cancel", l, .Stay)
-                primary(mut v, "save", if s.edit.is_some() || !s.changed { "Save" } else { "Save a copy" }, l, .Save)
-            }
-        }
-        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    question(s, "leave", if leaving(s) == .Some(.Quit) && more > 1 { "Save your changes to $more files?" } else { "Save your changes to ${shorten(one, 30)}?" }, "", mut v, l) { mut v =>
+        word(mut v, "drop", "Don't save", l, .Leave)
+        v.space()
+        word(mut v, "stay", "Cancel", l, .Stay)
+        primary(mut v, "save", if s.edit.is_some() || !s.changed { "Save" } else { "Save a copy" }, l, .Save)
     }
-    v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
 }
 
 /// Asked before anything is deleted that can't be brought back.
-priv fn delete_view(paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
-    v.col("delete", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
-        v.col("box", ui.Box { w: .Fixed { pt: 400.0 }, gap: 12.0, style: st }) { mut v =>
-            v.text("say", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, strong_of(mut v, 15.0, l.text))
-            v.text("why", "It can't be brought back.", text_of_size(mut v, 13.0, l.muted))
-            v.row("buttons", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.space()
-                word(mut v, "go", "Delete", l, .DeleteDone)
-                primary(mut v, "stay", "Cancel", l, .Escape)
-            }
-        }
-        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+priv fn delete_view(s: State, paths: Vec<str>, mut v: ui.View<Msg>, l: Look) {
+    question(s, "delete", if paths.len() == 1 { "Delete ${shorten(base_name(paths[0]), 30)} for good?" } else { "Delete ${paths.len()} items for good?" }, "It can't be brought back.", mut v, l) { mut v =>
+        v.space()
+        word(mut v, "go", "Delete", l, .DeleteDone)
+        primary(mut v, "stay", "Cancel", l, .Escape)
     }
-    v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
 }
 
 /// Asked before something Paperview keeps goes for good.
-priv fn sure_view(q: Question, mut v: ui.View<Msg>, l: Look) {
-    v.col("sure", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
-        v.col("box", ui.Box { w: .Fixed { pt: 420.0 }, gap: 12.0, style: st }) { mut v =>
-            v.text("say", q.ask, strong_of(mut v, 15.0, l.text))
-            v.text_box("why", q.why, .Fill, .Hug, text_of_size(mut v, 13.0, l.muted))
-            v.row("buttons", ui.Box { gap: 8.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                v.space()
-                word(mut v, "go", q.yes, l, .Sure)
-                primary(mut v, "stay", "Cancel", l, .Escape)
-            }
-        }
-        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+priv fn sure_view(s: State, q: Question, mut v: ui.View<Msg>, l: Look) {
+    question(s, "sure", q.ask, q.why, mut v, l) { mut v =>
+        v.space()
+        word(mut v, "go", q.yes, l, .Sure)
+        primary(mut v, "stay", "Cancel", l, .Escape)
     }
-    v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// A question over the window, and the buttons that answer it.
+priv fn question(s: State, key: str, ask: str, why: str, mut v: ui.View<Msg>, l: Look, buttons: |mut ui.View<Msg>|) {
+    dialog(s, key, 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
+        v.text_box("say", ask, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
+        if why != "" { v.row("why", ui.Box { pad: ui.Insets { top: 4.0 } }) { mut v => v.text_box("t", why, .Fill, .Hug, text_of_size(mut v, 13.0, l.muted)) } }
+        v.row("buttons", ui.Box { gap: 6.0, pad: ui.Insets { top: 16.0 } }) { mut v => buttons(mut v) }
+    }
 }
 
 /// Something that's on or off.
@@ -1192,16 +1314,25 @@ fn check_box(mut v: ui.View<Msg>, key: str, text: str, on: bool, l: Look, move m
 
 /// The one button a bar is about.
 fn primary(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
-    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), bg: .Some(ui.Color.from_rgb(0x2b5fd9, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x224fbb, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0x224eb5, 1.0)) }, move msg) { mut v =>
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), bg: .Some(l.main), hover_bg: .Some(l.main_on), pressed_bg: .Some(l.main_on) }, move msg) { mut v =>
         v.text("w", text, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
     }
 }
 
 /// A button with a word on it.
 fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
-    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), bg: .Some(l.pop), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.panel), pressed_bg: .Some(l.line) }, move msg) { mut v =>
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg) { mut v =>
         v.text("w", text, v.style(ui.Style { font: font(13.0), color: .Some(l.text) }))
     }
+}
+
+/// The same, smaller, with a tooltip.
+priv fn tip_word(mut v: ui.View<Msg>, key: str, text: str, tip: str, l: Look, move msg: Msg) {
+    act_on(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 25.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg, true, { move e => match e.kind {
+        .Move => if tip == "" || l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
+        .Leave => .Send(.TipOff)
+        _ => .Pass
+    } }) { mut v => v.text("w", text, text_of_size(mut v, 13.0, l.text)) }
 }
 
 /// Where a signature is drawn, loaded or picked. Its sizes are the original's.
@@ -1296,28 +1427,26 @@ pub fn frame_slot(s: State) -> ui.ExternalSlot { ui.ExternalSlot { raw: if s.asi
 
 priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
     let st = v.style(ui.Style { bg: .Some(if in_cinema(s) || p.now.has_video && p.shown { ui.Color.from_rgb(0x000000, 1.0) } else { l.bg }), clip_children: true })
-    let bar = !in_cinema(s) || !p.now.playing || stirred(s)
+    let bar = bar_shown(s, p)
     v.stack("player", ui.Box { style: st, h: .Fill }) { mut v =>
         let room_w = if in_cinema(s) { s.win_w } else { viewer_w(s) }
         let room_h = if in_cinema(s) { s.win_h } else if p.now.has_video { viewer_h(s) } else { viewer_h(s) - PLAYER_BAR }
         v.col("stage", ui.Box { h: .Fixed { pt: room_h }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-            if p.now.failed is .Some(why) {
-                v.text("why", why, text_of_size(mut v, 14.0, l.muted))
-            } else if p.now.has_video && p.shown {
+            if p.now.has_video && p.shown {
                 let w = p.now.width.to_f32()
                 let h = p.now.height.to_f32()
                 let z = if room_w / w < room_h / h { room_w / w } else { room_h / h }
                 v.image("frame", ui.Size { w: w * z, h: h * z }, ui.ImageId.external(frame_slot(s)))
             } else if !p.now.has_video {
                 icon(mut v, "note", LARGE, l.art, .Large, file_art(s.path))
-                v.text("song", from_left(base_name(s.path)), text_of_size(mut v, 16.0, l.text))
+                v.text("song", from_left(base_name(s.path)), strong_of(mut v, 16.0, l.text))
                 if p.now.ready && is_film(s.path) { v.text("why", "Only the sound plays here: this PC can't decode the picture.", text_of_size(mut v, 13.0, l.muted)) }
             }
         }
         v.on_input { move e =>
             match e.kind {
-                .Down { button: .Left, clicks } => .Send(if clicks == 2 { Msg.Cinema } else { .Player { ask: .PlayPause } })
-                .Move => if in_cinema(s) && !stirred(s) { .Send(.Stir) } else { .Pass }
+                .Down { button: .Left, clicks } => .Send(.Film { clicks: clicks })
+                .Move => if p.now.has_video && s.controls != Controls.fresh() { .Send(.Stir { on_bar: false }) } else { .Pass }
                 _ => .Pass
             }
         }
@@ -1333,10 +1462,10 @@ priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-/// 1 is "1x", and 1.25 is "1.25x".
+/// 1 is "1×", and 1.25 is "1.25×".
 pub fn times(n: f64) -> str {
     let h = (n * 100.0 + 0.5).to_u64()
-    if h % 100 == 0 { "${h / 100}x" } else if h % 10 == 0 { "${h / 100}.${h / 10 % 10}x" } else { "${h / 100}.${h / 10 % 10}${h % 10}x" }
+    if h % 100 == 0 { "${h / 100}×" } else if h % 10 == 0 { "${h / 100}.${h / 10 % 10}×" } else { "${h / 100}.${h / 10 % 10}${h % 10}×" }
 }
 
 /// The words to show now. Where two overlap, the one that began first is at the bottom.
@@ -1358,8 +1487,7 @@ fn slider(key: str, w: f32, share: f32, mut v: ui.View<Msg>, l: Look, send: |f32
         v.row("knob", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at * (w - 14.0) } }) { mut v => v.rect("k", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 7.0 }) }) }
         v.decorative()
     }
-    v.on_input { move e => if e.kind is .Down { .. } { .Send(send(std.f32.clamp((e.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .Pass } }
-    v.on_drag { e => if e.kind is .Move { .Some(send(std.f32.clamp((e.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .None } }
+    v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(send(std.f32.clamp((e.x - e.rect.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .None } }
 }
 
 fn seek_bar(p: Playing, w: f32, mut v: ui.View<Msg>, l: Look) {
@@ -1384,7 +1512,7 @@ fn side_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Something of Paperview's is open that's typed in, or used with the keys.
-pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || s.boxed || s.find.is_some() || s.side_focus || s.sheet != .None }
+pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || in_box(s) || s.find.is_some() || on_list(s) || s.sheet != .None || web_asks(s).is_some() }
 
 /// A menu, over a clear sheet that closes it.
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
@@ -1399,8 +1527,7 @@ priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
                     act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(11.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .MenuPick { index: i }) { mut v =>
                         if e.icon != "" { icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon)) }
                         v.text("n", e.label, text_of_size(mut v, 13.0, l.text))
-                        v.space()
-                        if e.key != "" { v.text("k", e.key, text_of_size(mut v, 12.0, l.muted)) }
+                        if e.key != "" { v.space(); v.text("k", e.key, text_of_size(mut v, 12.0, l.muted)) }
                     }
                 }
             }
@@ -1414,25 +1541,21 @@ priv fn menu_line(m: Menu, i: u64, mut v: ui.View<Msg>, l: Look) {
 }
 
 priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
-    v.col("ask", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
-        let st = v.style(grown(ui.Style { bg: .Some(l.pop), radius: 14.0, pad: ui.Insets.xy(20.0, 18.0), shadow_blur: 30.0, shadow_dy: 8.0, shadow_alpha: 0.3 }, l.moves.dialog, 0.97))
-        v.col("box", ui.Box { w: .Fixed { pt: 380.0 }, gap: 12.0, style: st }) { mut v =>
-            let (title, hint, yes) = match a.kind {
-                .Rename { path } => ("Rename ${shorten(base_name(path), 34)}", "New name", "Rename")
-                .NewFolder { dir } => ("New folder in ${shorten(base_name(dir), 30)}", "Name", "Create")
-                .GoLine => ("Go to line", "Line number", "Go")
-            }
-            v.text("t", title, strong_of(mut v, 15.0, l.text))
-            type_box(s, .Ask, "q", hint, a.text, .Fill, 34.0, field_style(mut v, l), mut v)
-            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-                v.space()
-                word(mut v, "no", "Cancel", l, .Escape)
-                primary(mut v, "yes", yes, l, .AskDone)
-            }
+    dialog(s, "ask", 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
+        let (title, hint, yes) = match a.kind {
+            .Rename { path } => ("Rename ${shorten(base_name(path), 34)}", "New name", "Rename")
+            .NewFolder { dir } => ("New folder in ${shorten(base_name(dir), 30)}", "Name", "Create")
+            .GoLine => ("Go to line", "Line number", "Go")
         }
-        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+        v.text("t", title, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
+        v.spacer("over", .Fill, .Fixed { pt: 12.0 })
+        type_box(s, .Ask, "q", hint, a.text, .Fill, 31.0, field_style(mut v, l, a.text), mut v)
+        v.row("buttons", ui.Box { gap: 6.0, pad: ui.Insets { top: 16.0 } }) { mut v =>
+            v.space()
+            word(mut v, "no", "Cancel", l, .Escape)
+            primary(mut v, "yes", yes, l, .AskDone)
+        }
     }
-    v.on_input { move e => match e.kind { .Down { .. } => .Send(.Escape), .Wheel { .. } => .Take, _ => .Pass } }
 }
 
 /// Going anywhere by name or by path.
@@ -1442,7 +1565,7 @@ priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
     v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: top }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: st }) { mut v =>
-            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(12.0, 10.0) })
+            let plain = bare_field(mut v, l, p.text, ui.Insets.xy(12.0, 10.0))
             let hint = if p.copy.is_some() { "Type a name, or a folder's name" } else { "Move ${if p.moving.len() == 1 { "it" } else { "${p.moving.len()} items" }} to: type a folder's name or a path" }
             type_box(s, .Panel, "q", hint, p.text, .Fill, SEARCH_HEAD - 1.0, plain, mut v)
             v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
@@ -1475,7 +1598,8 @@ priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
 
 /// The first start: which folders to keep at hand, what opens with Paperview, and the look.
 priv fn setup_view(s: State, x: Setup, mut v: ui.View<Msg>, l: Look) {
-    v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: v.style(ui.Style { bg: .Some(l.bg) }) }) { mut v =>
+    v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 18.0, style: v.style(ui.Style { bg: .Some(l.bg), overlay: true }) }) { mut v =>
+        top_keys(s, mut v)
         let (title, say) = if x.step == 0 { ("Welcome to Paperview", "Pick the folders you use most") } else { ("Open your files with Paperview", "In Windows Settings, click a type such as .pdf and pick Paperview") }
         if x.step == 1 { v.row("kinds", ui.Box { w: .Hug, gap: 10.0 }) { mut v => for i in 2..8u64 { icon(mut v, "k$i", 44.0, l.art, .Large, i) } } }
         v.text("t", title, strong_of(mut v, 26.0, l.text))
@@ -1533,26 +1657,29 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => info_panel(s, mut v, l) } }
         if panel_shown(s) && info_room(s) == 0.0 { v.row("agentsover", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => agents_panel(s, mut v, l) } }
         dock_view(s, mut v, l)
-        if s.tool is .Sign(p) { signature_pad(s, p, mut v, l) }
-        if s.sheet is .Settings { .. } { settings_view(s, mut v, l) } else if s.sheet is .Keys { .. } { keys_view(s, mut v, l) }
+        // A browser sets what's in a dialog in plain black or white.
+        let over = Look { text: ui.Color.from_rgb(if s.dark { 0xffffff } else { 0x000000 }, 1.0), ..l }
+        if s.sheet is .Settings { .. } { settings_view(s, mut v, over) } else if s.sheet is .Keys { .. } { keys_view(s, mut v, over) }
+        if web_asks(s) is .Some(d) { web_ask(s, d, mut v, over) }
         if s.find is .Some(f) { find_view(s, f, mut v, l) }
         if side_shown(s) && is_narrow(s) && !presenting(s) && !in_cinema(s) { side_drawer(s, mut v, l) }
-        if s.tip is .Some(t) { if t.shown && !is_modal(s) { tip_view(s, t, mut v, l) } }
+        if s.over is .Sign(p) { signature_pad(s, p, mut v, over) }
+        if s.tip is .Some(t) { if t.shown && (!is_modal(s) || s.over is .Sign(_)) { tip_view(s, t, mut v, l) } }
         if s.frame.over && !is_modal(s) { drop_view(s, mut v, l) }
         if toast_of(s) != "" {
             let t = toast_box(s)
             v.row("toast", ui.Box { w: .Hug, h: .Hug, style: v.style(fading(8.0)), pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
-                v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.text), radius: 9.0, clip_children: true }) }) { mut v => v.text_box("say", from_left(toast_of(s)), .Hug, .Hug, text_of_size(mut v, 13.0, l.panel)) }
+                v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), radius: 8.0, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.14 }) }) { mut v => v.text_box("say", from_left(toast_of(s)), .Fixed { pt: t.2 - 2.0 * TOAST_PAD + 1.0 }, .Hug, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0))) }
             }
         }
         if s.quick is .Some(q) { search_view(s, q, mut v, l) }
         if s.over is .Menu(m) { menu_view(m, mut v, l) }
-        if s.over is .Ask(a) { ask_view(a, s, mut v, l) }
+        if s.over is .Ask(a) { ask_view(a, s, mut v, over) }
         if s.over is .Move(p) { panel_view(s, p, mut v, l) }
-        if leaving(s).is_some() { leave_view(s, mut v, l) }
+        if leaving(s).is_some() { leave_view(s, mut v, over) }
         if s.over is .Colours(c) { colours_view(s, c, mut v, l) }
-        if s.over is .Delete(p) { delete_view(p, mut v, l) }
-        if s.over is .Sure(q) { sure_view(q, mut v, l) }
+        if s.over is .Delete(p) { delete_view(s, p, mut v, over) }
+        if s.over is .Sure(q) { sure_view(s, q, mut v, over) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
         frame_buttons(s, mut v, l)
     }
@@ -1569,22 +1696,25 @@ priv fn drop_view(s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// What fills the window beside the list and under the bars.
 fn content(s: State, mut v: ui.View<Msg>, l: Look) {
-    if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
+    if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); web_hole(s, mut v, l) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
 }
 
 /// The keys while a menu or a dialog is open: its own, and none of what's behind it.
-priv fn top_keys(s: State, mut v: ui.View<Msg>) {
+fn top_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Escape)
     v.key(.Enter, ui.Mods {}, .Enter)
     if (s.over is .Menu(_)) {
-        v.key(.Down, ui.Mods {}, .MenuStep { down: true })
-        v.key(.Up, ui.Mods {}, .MenuStep { down: false })
+        for (k, down) in [(ui.KeyIn.Down, true), (ui.KeyIn.Tab, true), (ui.KeyIn.Up, false)] { v.key(k, ui.Mods {}, .MenuStep { down: down }) }
+        v.key(.Tab, ui.Mods { shift: true }, .MenuStep { down: false })
     } else if (s.over is .Move(_)) {
         v.key(.Down, ui.Mods {}, .PanelMove { down: true })
         v.key(.Up, ui.Mods {}, .PanelMove { down: false })
         v.key(.Tab, ui.Mods {}, .PanelInto)
-    }
+    } else { tab_keys(mut v) }
 }
+
+/// Last, as a table, the search and a menu have a use of their own for Tab.
+fn tab_keys(mut v: ui.View<Msg>) { v.key(.Tab, ui.Mods {}, .TabOn { back: false }); v.key(.Tab, ui.Mods { shift: true }, .TabOn { back: true }) }
 
 /// Plus is on the same key as = with Shift, or on one of its own.
 fn zoom_keys(mut v: ui.View<Msg>) {
@@ -1594,9 +1724,10 @@ fn zoom_keys(mut v: ui.View<Msg>) {
 }
 
 /// With the settings or the shortcuts open, nothing reaches the file behind them.
-priv fn sheet_keys(s: State, mut v: ui.View<Msg>) {
+fn sheet_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     v.key(.Escape, ui.Mods {}, .Escape)
+    tab_keys(mut v)
     v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
     v.key(.F { n: 1 }, ui.Mods {}, .AtOnce { what: .Keys })
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
@@ -1608,7 +1739,7 @@ priv fn pdf_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     v.key(.Char { ch: 'b' }, ctrl, .Pdf { act: .Bold })
     v.key(.Char { ch: 'i' }, ctrl, .Pdf { act: .Italic })
-    if is_typing(s) || s.boxed { return }
+    if is_typing(s) || in_box(s) { return }
     v.key(.Char { ch: 'h' }, ctrl, .Pdf { act: .Replace })
     v.key(.Char { ch: 'y' }, ctrl, .Pdf { act: .Redo })
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Pdf { act: .Redo })
@@ -1659,12 +1790,12 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.F { n: n }, ui.Mods {}, plain.clone())
         v.key(.F { n: n }, ui.Mods { shift: true }, shifted.clone())
     }
-    if (s.folder.is_some() || s.side_focus) && !over(s) && !s.boxed {
+    if (s.folder.is_some() || on_list(s)) && !over(s) && !in_box(s) {
         v.key(.Char { ch: 'x' }, ctrl, .CutOn)
         v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
-        if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .RenameOn) }
+        if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .AtOnce { what: .Rename }) }
     }
-    if s.side_focus && s.quick.is_none() && !s.boxed {
+    if on_list(s) && s.quick.is_none() && !in_box(s) {
         side_keys(s, mut v)
     } else if s.folder.is_some() && s.quick.is_none() {
         v.key(.Space, ctrl, .CardSelect)
@@ -1682,11 +1813,11 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'v' }, both, .Web { ask: .Code })
     v.key(.Char { ch: 's' }, ctrl, .Save)
     v.key(.Char { ch: 'u' }, both, .ReadAloud)
-    if !s.boxed && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
+    if !in_box(s) && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
     if !elsewhere { v.key(.Escape, ui.Mods {}, .Escape) }
     if !writes { v.key(.Enter, ui.Mods {}, .Enter) }
     if s.quick.is_some() { v.key(.Enter, ctrl, .QuickBeside) }
-    else if s.boxed && s.edit.is_some() && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
+    else if in_box(s) && s.edit.is_some() && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
     v.key(.Char { ch: 'p' }, ctrl, .Print)
     // These would take the key from a text box that's being typed in.
     if inside(s) {
@@ -1701,23 +1832,25 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Left, ctrl, .AloudStep { forward: false })
         v.key(.Right, ctrl, .AloudStep { forward: true })
     }
-    if s.playing.is_some() && !over(s) && s.folder.is_none() && !s.side_focus && !s.boxed {
+    if s.playing.is_some() && !over(s) && s.folder.is_none() && !on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'f' }, ui.Mods {}, .Cinema)
         v.key(.Char { ch: 'm' }, ui.Mods {}, .Player { ask: .Mute })
         v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
     }
     if presenting(s) {
+        v.key(.Home, ui.Mods {}, .Edge { end: false })
+        v.key(.End, ui.Mods {}, .Edge { end: true })
         for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
         for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
-    } else if s.side_focus && !s.boxed {
+    } else if on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
-    } else if s.boxed {
+    } else if in_box(s) {
         // A box of one line has no use for these.
         if s.find.is_some() && s.edit.is_none() && s.web.is_none() && s.quick.is_none() {
             v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
             v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
-            v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
-            v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
+            v.key(.Down, ui.Mods {}, .Glide { dy: 60.0 })
+            v.key(.Up, ui.Mods {}, .Glide { dy: -60.0 })
         }
     } else if writes || elsewhere {
     } else if !over(s) && s.folder.is_none() && s.edit.is_none() && s.quick.is_none() && s.password.is_none() {
@@ -1731,12 +1864,15 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
             v.key(.Home, ui.Mods {}, .Edge { end: false })
             v.key(.End, ui.Mods {}, .Edge { end: true })
+            v.key(.Home, ctrl, .Edge { end: false })
+            v.key(.End, ctrl, .Edge { end: true })
         }
         let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
         // They move what's selected on a PDF instead.
         if s.pdf.on && s.picked.is_some() || s.table.is_some() && !reading { return }
-        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
-        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
+        v.key(.Space, ui.Mods { shift: true }, .PageTurn { down: false })
+        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { by: 1 } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Glide { dy: 60.0 } })
+        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { by: -1 } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Glide { dy: -60.0 } })
         if s.table.is_none() { v.key(.Right, ui.Mods {}, .Arrow { right: true }); v.key(.Left, ui.Mods {}, .Arrow { right: false }) }
     }
 }
@@ -1744,7 +1880,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
 priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
     v.col("root", ui.Box { style: v.style(ui.Style { bg: if s.web.is_some() || s.pair && s.beside[0].web.is_some() { .None } else { .Some(l.bg) } }), h: .Fill }) { mut v =>
         if s.looking { glance_keys(s, mut v); glance_bar(s, mut v, l); v.row("body", ui.Box { h: .Fill }) { mut v => v.col("main", ui.Box { h: .Fill }) { mut v => content(s, mut v, l) } }; return }
-        if is_modal(s) { top_keys(s, mut v) } else { app_keys(s, mut v) }
+        if is_modal(s) { top_keys(s, mut v) } else { app_keys(s, mut v); tab_keys(mut v) }
         let whole = presenting(s) || in_cinema(s)
         if !whole { bar(s, mut v, l) }
         v.row("body", ui.Box { h: .Fill }) { mut v =>
@@ -1755,7 +1891,7 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
                 v.row("under", ui.Box { h: .Fill }) { mut v =>
                     v.col("main", ui.Box { h: .Fill }) { mut v =>
                         if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }
-                        if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x101012, 1.0), ..l }); return }
+                        if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x111111, 1.0), ..l }); return }
                         if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
                         if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
                         content(s, mut v, l)

@@ -26,7 +26,7 @@ pub fn fit_aside(mut s: State) {
     o.scale = s.scale
     o.dark = s.dark
     o.art = s.art
-    o.covered = leaving(s).is_some() || (s.over is .Delete(_)) || (s.over is .Sure(_)) || (s.over is .Ask(_)) || (s.over is .Move(_))
+    o.covered = leaving(s).is_some() || (s.over is .Delete(_)) || (s.over is .Sure(_)) || (s.over is .Ask(_)) || (s.over is .Move(_)) || (s.over is .Sign(_)) || s.sheet != .None
     if moved { settle(mut o); if o.table.is_some() { slide(mut o, 0.0, 0.0) } }
     s.beside.push(move o)
 }
@@ -40,7 +40,7 @@ pub fn shut_aside(mut s: State) {
         if o.playing is .Some(p) { s.todo.push(.AsideQuiet { player: p.handle }) }
     }
     s.pair = false
-    s.keys_beside = false
+    if s.keyboard == .Beside { s.keyboard = .Page }
     settle(mut s)
 }
 
@@ -53,12 +53,13 @@ pub fn on_aside(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             on(mut s, move m, mut cmds)
             return
         }
+        // It doesn't fill the screen, so a double-click is two clicks.
+        .Cinema => { on_aside(mut s, .Player { ask: .PlayPause }, mut cmds); return }
         _ => {}
     }
     let .Some(o) = s.beside.try_pop() else { return }
-    s.side_focus = false
-    if m is .Point { clicks, .. } && clicks > 0 { s.keys_beside = true }
-    if m is .TablePoint { clicks, .. } && clicks > 0 { s.keys_beside = true }
+    let clicked = match m { .Point { clicks, .. } => clicks > 0, .TablePoint { clicks, .. } => clicks > 0, _ => false }
+    if clicked { s.keyboard = .Beside } else if s.keyboard != .Beside { off_list(mut s) }
     on(mut o, move m, mut cmds)
     if o.toast != "" { s.toast = std.mem.take(mut o.toast) }
     if o.link.is_some() { s.link = std.mem.take(mut o.link) }
@@ -66,7 +67,7 @@ pub fn on_aside(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// Whether what's pressed goes to the second file.
-pub fn aside_has_keys(s: State) -> bool { s.pair && s.keys_beside && !s.side_focus && !s.boxed && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.folder.is_none() && aside_w(s) > 0.0 }
+pub fn aside_has_keys(s: State) -> bool { s.pair && s.keyboard == .Beside && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.folder.is_none() && aside_w(s) > 0.0 }
 
 priv fn aside_keys(o: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
@@ -83,8 +84,8 @@ priv fn aside_keys(o: State, mut v: ui.View<Msg>) {
     v.key(.End, ui.Mods {}, .Edge { end: true })
     v.key(.Space, ui.Mods {}, .Space)
     if o.table.is_some() { return }
-    v.key(.Down, ui.Mods {}, if o.pack.is_some() { Msg.PackStep { down: true } } else { .Scroll { dy: 60.0 } })
-    v.key(.Up, ui.Mods {}, if o.pack.is_some() { Msg.PackStep { down: false } } else { .Scroll { dy: -60.0 } })
+    v.key(.Down, ui.Mods {}, if o.pack.is_some() { Msg.PackStep { by: 1 } } else { .Scroll { dy: 60.0 } })
+    v.key(.Up, ui.Mods {}, if o.pack.is_some() { Msg.PackStep { by: -1 } } else { .Scroll { dy: -60.0 } })
     v.key(.Right, ui.Mods {}, .Arrow { right: true })
     v.key(.Left, ui.Mods {}, .Arrow { right: false })
 }

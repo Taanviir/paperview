@@ -130,7 +130,7 @@ pub fn totals(t: Table, b: (u64, u64, u64, u64)) -> Vec<(str, bool)> {
             filled += 1
             let date = c.kind == .Number && t.book.is_date(c.style)
             let worth: Option<f64> = if c.kind != .Number || date { .None } else { c.value }
-            let .Some(v) = worth else { if !date && looks_like_amount(c.text) { left += 1 }; continue }
+            let .Some(v) = worth else { if !date && (t.heads.is_none() || is_below(t, r)) && looks_like_amount(c.text) { left += 1 }; continue }
             sum += v
             count += 1
             let commas = t.sheet.has_commas(col)
@@ -279,6 +279,8 @@ priv fn where_from(mut t: Table, mut info: TableInfo, row: u64, col: u64) {
 pub fn Desk.say_cells(mut d: Desk, mut s: State) -> bool {
     let .Some(t) = d.table else { return false }
     let .Some(info) = std.mem.take(mut s.table) else { return false }
+    // Any of a merged cell's places stands for the first, which has its text.
+    if info.sel is .Some(b) { if one_cell(b) { let w = t.whole(b); info.sel = .Some((w.0, w.1, w.0, w.1)) } }
     let now = (info.active, info.sel, t.only.len())
     if info.said_for == .Some(now) || info.grip is .Edge { .. } { s.table = .Some(move info); return false }
     info.said_for = .Some(now)
@@ -332,15 +334,12 @@ priv fn Desk.read_row(mut d: Desk, mut s: State, row: u64) {
     info.row = .Some(row)
     info.sel = .Some((row, t.sheet.first_col, row, t.xs.len() - 2))
     info.said_for = .None
-    s.info = false
-    s.agents.open = false
+    let (x, unit) = (info.x, (shown_zoom(s) * 4.0 / 3.0).to_f64())
+    bring(mut info, row, info.first_col, viewer_w(s).to_f64() / unit, table_h(s).to_f64() / unit, true)
+    info.x = x
     s.table = .Some(move info)
-    let at = Spot { page: 0, span: row, at: 0 }
-    let x = match s.table { .Some(i) => i.x, .None => 0.0 }
-    let sel: Option<(u64, u64, u64, u64)> = match s.table { .Some(i) => i.sel, .None => .None }
-    show(mut s, Range { from: at, to: at })
-    // Looking for the row's first cell would lose the place across, and the row's own mark.
-    if std.mem.take(mut s.table) is .Some(i) { i.x = x; i.sel = sel; i.row = .Some(row); s.table = .Some(move i) }
+    s.right = .Row
+    slide(mut s, 0.0, 0.0)
 }
 
 /// Goes to the cells a formula reads, with only the rows it counts where that can be done.
@@ -416,7 +415,7 @@ pub fn Desk.cells(mut d: Desk, mut s: State, ask: CellAsk) needs { std.sys.Fs } 
 }
 
 /// How wide the row being read is, at the right of the sheet.
-pub fn row_w(s: State) -> f32 { match s.table { .Some(t) => if t.row.is_some() && s.compare.is_none() && pane_w(s) > 560.0 { snap(s, 290.0) } else { 0.0 }, .None => 0.0 } }
+pub fn row_w(s: State) -> f32 { match s.table { .Some(t) => if t.row.is_some() && s.compare.is_none() { snap(s, std.f32.min(300.0, pane_w(s) * 0.6)) } else { 0.0 }, .None => 0.0 } }
 
 priv fn saying_w(all: Vec<(str, bool)>) -> f32 { let w: f32 = 0.0; for p in all { w += wide_as(p.0) }; w }
 
@@ -436,32 +435,69 @@ pub fn tab_on(s: State, t: TableInfo) -> u64 {
     t.active
 }
 
-/// The sheets, and what's to be said about the cells picked.
-pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+priv fn bar_acts(s: State, t: TableInfo) -> Vec<(str, Msg)> {
     let acts: Vec<(str, Msg)> = []
     if s.compare.is_none() {
         if t.offers.len() > 0 { acts.push((offer_text(t.offers[0]), .Cells { ask: .First })) }
         if t.away.is_some() { acts.push(("Show them", .Cells { ask: .Source })) }
     }
-    let tags: f32 = 0.0
-    for o in t.only { tags += wide_as(shorten("${o.head} ${o.text}", 34)) + 38.0 }
-    let right = saying_w(t.says) + tags + 20.0
-    for a in acts { right += wide_as(a.0) + 30.0 }
-    let whole = pane_w(s)
-    let room = std.f32.max(whole - 16.0 - std.f32.min(right, whole * 0.75), 60.0)
-    // The sheet being shown stays in the row, however many come before it.
+    acts
+}
+
+/// What the names of the sheets have of the bar, beside what it says.
+priv fn tabs_room(s: State, t: TableInfo) -> f32 {
+    let right = saying_w(t.says) + 20.0
+    for o in t.only { right += wide_as(shorten("${o.head} ${o.text}", 34)) + 38.0 }
+    for a in bar_acts(s, t) { right += wide_as(a.0) + 30.0 }
+    std.f32.max(pane_w(s) - 16.0 - std.f32.min(right, pane_w(s) * 0.75), 60.0)
+}
+
+priv fn tab_room(s: State, name: str) -> f32 { tab_w(name) + (match s.compare { .Some(c) => if c.sheets.contains(name) { 12.0 } else { 0.0 }, .None => 0.0 }) }
+
+priv fn tabs_long(s: State, t: TableInfo) -> f32 { let w: f32 = 0.0; for n in tab_names(s, t) { w += tab_room(s, n) }; w }
+
+priv fn tab_under(s: State, t: TableInfo, x: f32) -> Option<u64> {
+    let at = -t.tabs
+    let names = tab_names(s, t)
+    for i in 0..names.len() { at += tab_room(s, names[i]); if x < at { return .Some(i) } }
+    .None
+}
+
+/// Moves the row of names, no further than they go.
+pub fn move_tabs(mut s: State, by: f32) {
+    let .Some(t) = std.mem.take(mut s.table) else { return }
+    t.tabs = std.f32.clamp(t.tabs + by, 0.0, std.f32.max(tabs_long(s, t) - tabs_room(s, t), 0.0))
+    s.table = .Some(move t)
+}
+
+/// Brings the open sheet's name into view, with some of the one beside it.
+pub fn bring_tab(mut s: State) {
+    let .Some(t) = s.table else { return }
     let names = tab_names(s, t)
     let on = tab_on(s, t)
-    let from: u64 = 0
-    loop {
-        let w: f32 = 0.0
-        for i in from..=on { w += tab_w(names[i]) }
-        if w <= room || from >= on { break }
-        from += 1
-    }
+    let at: f32 = 0.0
+    for i in 0..on { at += tab_room(s, names[i]) }
+    let edge: f32 = if tabs_room(s, t) > 300.0 { 70.0 } else { 0.0 }
+    let past = at + tab_room(s, names[on]) + edge - tabs_room(s, t)
+    let to = if at - edge < t.tabs { at - edge } else if past > t.tabs { past } else { t.tabs }
+    move_tabs(mut s, to - t.tabs)
+}
+
+/// The sheets, and what's to be said about the cells picked.
+pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    let acts = bar_acts(s, t)
+    let room = tabs_room(s, t)
+    let names = tab_names(s, t)
+    let on = tab_on(s, t)
     v.rect("edge", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     v.row("tabs", ui.Box { h: .Fixed { pt: tabs_h(s) - 1.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(8.0, 0.0), clip_children: true }) }) { mut v =>
-        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => if names.len() > 1 { for i in from..names.len() { sheet_tab(s, t, i, names[i], i == on, mut v, l) } } }
+        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => if names.len() > 1 { v.row("all", ui.Box { w: .Fixed { pt: tabs_long(s, t) - snap(s, t.tabs) }, h: .Fill, justify: .End }) { mut v => for i in 0..names.len() { sheet_tab(s, t, i, names[i], i == on, mut v, l) } } } }
+        // A mouse has one wheel, and the names go sideways.
+        v.on_input { move e => match e.kind {
+            .Wheel { dx, dy, .. } => .Send(.TabsBy { dx: (if dx != 0.0 { dx } else { dy }) * WHEEL })
+            .Move | .Leave => { let at = if e.kind == .Leave { Option<u64>.None } else { tab_under(s, t, e.x) }; if at == t.tab_near { .Pass } else { .Send(.TabNear { at: at }) } }
+            _ => .Pass
+        } }
         v.space()
         for i in 0..t.only.len() {
             let said = shorten("${t.only[i].head} ${tidy(t.only[i].text)}", 34)
@@ -483,11 +519,11 @@ pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
 priv fn sheet_tab(s: State, t: TableInfo, i: u64, name: str, on: bool, mut v: ui.View<Msg>, l: Look) {
     let hidden = i < t.hides.len() && t.hides[i]
     let changed = match s.compare { .Some(c) => c.sheets.contains(name), .None => false }
-    let w = tab_w(name) + (if changed { 12.0 } else { 0.0 })
-    let st = ui.Style { hover_bg: .Some(l.hover), opacity: if hidden { 0.7 } else { 1.0 }, clip_children: true }
+    let w = tab_room(s, name)
+    let st = ui.Style { opacity: if hidden { 0.7 } else { 1.0 }, clip_children: true }
     act(mut v, "", .Some(i), if hidden { "$name (hidden in this file)" } else { name }, .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fill }, st, .Tab { index: i }) { mut v =>
         v.row("name", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-            v.text("n", shorten(name, 27), v.style(ui.Style { font: ui.Font.sized(13.0, if hidden { slanted_face() } else { PLAIN }), color: .Some(if on { l.text } else { l.muted }) }))
+            v.text("n", shorten(name, 27), v.style(ui.Style { font: ui.Font.sized(13.0, if hidden { slanted_face() } else { PLAIN }), color: .Some(if on || t.tab_near == .Some(i) { l.text } else { l.muted }) }))
             if changed { v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(l.edited), radius: 3.0 }) }) }
         }
         v.rect("under", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if on { l.accent } else { ui.Color.clear() }) }) })
@@ -497,17 +533,17 @@ priv fn sheet_tab(s: State, t: TableInfo, i: u64, name: str, on: bool, mut v: ui
 /// One row, each value under its column's heading.
 pub fn row_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let slid = slid_by(s, l.moves.row, row_w(s))
-    v.row("row", ui.Box { w: .Fixed { pt: row_w(s) }, h: .Fixed { pt: table_h(s) }, pad: ui.Insets { left: slid }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.col("in", ui.Box { w: .Fixed { pt: row_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+    v.row("row", ui.Box { w: .Fixed { pt: row_w(s) }, h: .Fixed { pt: table_h(s) }, pad: ui.Insets { left: slid }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.col("in", ui.Box { w: .Fixed { pt: row_w(s) - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop), clip_children: true }) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-            v.text("t", shorten(t.title, 30), strong_of(mut v, 14.0, l.text))
+            v.text("t", cut(t.title, 30), strong_of(mut v, 14.0, l.text))
             v.space()
             tool(mut v, "close", "close", l, .Cells { ask: .RowShut })
         }
         v.scroll("values", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 14.0 } }) { mut v =>
             for i in 0..std.num.min(t.values.len(), 400) {
-                v.col_ix(i, ui.Box { gap: 1.0, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
-                    v.text_box("n", from_left(t.values[i].0), .Fill, .Hug, text_of_size(mut v, 11.5, l.muted))
-                    v.text_box("v", if t.values[i].1 == "" { "Empty" } else { cut(t.values[i].1, 3000) }, .Fill, .Hug, text_of_size(mut v, 13.0, if t.values[i].1 == "" { l.muted } else { l.text }))
+                v.col_ix(i, ui.Box { gap: 1.0, pad: ui.Insets { top: if i == 0 { 4.0 } else { 12.0 } } }) { mut v =>
+                    v.text_box("n", from_left(t.values[i].0), .Fill, .Hug, text_of_size(mut v, 12.0, l.muted))
+                    v.text_box("v", if t.values[i].1 == "" { "Empty" } else { cut(t.values[i].1, 3000) }, .Fill, .Hug, text_of_size(mut v, 14.0, if t.values[i].1 == "" { l.muted } else { l.text }))
                 }
             }
         }

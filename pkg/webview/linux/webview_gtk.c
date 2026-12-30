@@ -336,7 +336,7 @@ static void measure(Page *p) {
     Ask ask_page = (Ask)dlsym(RTLD_DEFAULT, "webkit_web_view_evaluate_javascript");
     void *finish = dlsym(RTLD_DEFAULT, "webkit_web_view_evaluate_javascript_finish");
     p->tall = ask_page != NULL && finish != NULL ? 0.0 : 1.0;
-    if (p->tall == 0.0) ask_page(p->web, "document.body ? document.body.offsetHeight : 1", -1, NULL, NULL, NULL, on_tall, finish);
+    if (p->tall == 0.0) ask_page(p->web, "(b=>!b?1:!b.innerText.trim()&&!b.querySelector('img,svg,canvas,video,iframe,input,button')?2:Math.max(b.offsetHeight,3))(document.body)", -1, NULL, NULL, NULL, on_tall, finish);
 }
 
 static void on_load(WebKitWebView *web, WebKitLoadEvent e, gpointer unused) {
@@ -539,6 +539,8 @@ static void cut_holes(Page *p) {
     }
     gdk_window_shape_combine_region(gtk_widget_get_window(p->window), shape, 0, 0);
     if (shape != NULL) cairo_region_destroy(shape);
+    // Where a hole was stays grey until the page is drawn there again.
+    gtk_widget_queue_draw(GTK_WIDGET(p->web));
     // What was under the page there is long gone, so Paperview draws it again.
     XClearArea(display(), parent, 0, 0, 0, 0, True);
     XFlush(display());
@@ -725,6 +727,7 @@ uint32_t pv_web_do(uint64_t handle, uint32_t what, double value) {
         case PV_RELOAD: p->loading = true; webkit_web_view_load_uri(p->web, p->url); return 0u;
         case PV_ZOOM: webkit_web_view_set_zoom_level(p->web, value); return 0u;
         case PV_BLUR: give_keys(p, false); return 0u;
+        case PV_MEASURE: measure(p); return 0u;
         case PV_STOP_FIND:
             g_clear_pointer(&p->term, g_free);
             p->matches = p->match_at = 0u;

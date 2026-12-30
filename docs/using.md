@@ -276,7 +276,7 @@ Paperview draws tables, task lists, footnotes, coloured code, pictures on your P
 
 An HTML file shows as a page. Ctrl+Shift+V shows its code instead.
 
-The page can use only the files in its own folder. The internet is off until you click **Allow internet**. It's off again once the page, or a script or style of it, changes. A page from an email or a zip never gets it.
+The page can use only the files in its own folder. The internet is off until you click **Allow**. It's off again once the page, or a script or style of it, changes. A page from an email or a zip never gets it.
 
 ## Reading aloud
 

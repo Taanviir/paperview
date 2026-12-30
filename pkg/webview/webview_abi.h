@@ -23,7 +23,7 @@ enum {
 };
 enum { PV_STOP = 0, PV_PASS = 1, PV_WANTS_WEB = 2, PV_PAGE = 3, PV_FILE = 4, PV_LINK = 5 };
 
-enum { PV_RELOAD = 0, PV_ZOOM = 1, PV_STOP_FIND = 2, PV_BLUR = 3 };
+enum { PV_RELOAD = 0, PV_ZOOM = 1, PV_STOP_FIND = 2, PV_BLUR = 3, PV_MEASURE = 4 };
 
 // What pv_web_state fills in.
 enum {
