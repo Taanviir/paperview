@@ -57,7 +57,41 @@ pub fn Library.add(mut l: Library, path: str, data: [u8]) {
             }
         }
         note_family(mut l, if better != "" { better } else { family })
-        enter(mut l, Entry { path: path.clone(), index, bold: bold || weight >= 600, italic: (selection & 1) != 0 || (style & 2) != 0, weight }, known)
+        let slanted = (selection & 1) != 0 || (style & 2) != 0
+        if weights_of(data, at) is .Some(w) { add_styles(mut l, path, data, at, index, w, slanted, known); continue }
+        enter(mut l, Entry { path: path.clone(), index, bold: bold || weight >= 600, italic: slanted, weight }, known)
+    }
+}
+
+/// A font with many weights is listed as a regular and a bold one, and as each style it names.
+priv fn add_styles(mut l: Library, path: str, data: [u8], at: u64, index: u32, w: Axis, slanted: bool, known: [str]) {
+    let last: f64 = 0.0
+    for want in [400.0f64, 700.0] {
+        let x = std.f64.clamp(want, w.low, w.high)
+        if x == last { continue }
+        last = x
+        enter(mut l, Entry { path: path.clone(), index: index | (BY_WEIGHT + x.to_u32()) << 16, bold: x >= 600.0, italic: slanted, weight: x.to_i32() }, known)
+    }
+    let names = find_table(data, at, 0x6e616d65)
+    let fvar = find_table(data, at, 0x66766172)
+    let axes = axes_of(data, fvar)
+    let families: Vec<str> = []
+    for id in [16u32, 1] { let f = english_name(data, names, id); if f != "" && !families.contains(f) { families.push(f) } }
+    let all = styles_of(data, fvar, axes.len())
+    for i in 0..all.len() {
+        let name = english_name(data, names, all[i].name)
+        if name == "" { continue }
+        // "Light Display" is also known as "Display Light".
+        let k: Option<u64> = try name.find(" ")
+        let turned = match k { .Some(i) => "${name[i + 1..]} ${name[0..i]}", .None => name.clone() }
+        let known: Vec<str> = []
+        for f in families { known.push("$f $name"); known.push("$f $turned") }
+        let (weight, italic) = (400i32, slanted)
+        for k in 0..axes.len() {
+            if axes[k].tag == WEIGHT { weight = std.f64.clamp(all[i].at[k], 1.0, 1000.0).to_i32() }
+            if axes[k].tag == ITALIC && all[i].at[k] > 0.0 || axes[k].tag == SLANT && all[i].at[k] != 0.0 { italic = true }
+        }
+        enter(mut l, Entry { path: path.clone(), index: index | (i + 1).to_u32() << 16, bold: weight >= 600, italic, weight }, known)
     }
 }
 
@@ -77,7 +111,7 @@ priv fn enter(mut l: Library, move e: Entry, names: [str]) {
 
 /// The list as text, for `read` to bring back while `stamp` still says it's right.
 pub fn Library.write(l: Library, stamp: str) -> str {
-    let out = "fonts 2 $stamp\n"
+    let out = "fonts 3 $stamp\n"
     for e in l.faces { out.push("F\t${packed_path(e.path)}\t${e.index}\t${e.bold}\t${e.italic}\t${e.weight}\n") }
     for f in l.families { out.push("A\t${packed_path(f)}\n") }
     for (key, ids) in l.names.entries() {
@@ -96,7 +130,7 @@ pub fn Library.read(text: str, stamp: str) -> Option<Library> {
     let l = Library {}
     let first = true
     for line in text.split("\n") {
-        if first { if line != "fonts 2 $stamp" { return .None }; first = false; continue }
+        if first { if line != "fonts 3 $stamp" { return .None }; first = false; continue }
         if line == "" { continue }
         let parts: Vec<str> = []
         for w in line.split("\t") { parts.push(w.clone()) }

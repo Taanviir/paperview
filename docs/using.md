@@ -23,7 +23,7 @@ Old .doc and .ppt files don't open.
 
 Equations in Word documents and slides show as they do on paper. Ctrl+F finds the letters and numbers in them.
 
-Slides use the fonts that came inside the file.
+Slides use the fonts that came inside the file. A font with many weights in one file shows at the weight the document asks for.
 
 Videos and sounds in slides have a play sign. Click one and it opens in the player. **Back to** at the left leads to the slides again.
 
