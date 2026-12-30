@@ -80,6 +80,18 @@ pub struct Updater {
 pub fn list_file() -> str needs { std.sys.Env } { join(home(), "releases.json") }
 pub fn setup_file() -> str needs { std.sys.Env } { join(join(home(), "update"), SETUP_FILE) }
 
+/// Whether the installer that was downloaded is the one with this checksum.
+priv fn is_setup(sha: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(setup_file())
+    match bytes { .Some(b) => hash_of(b.view_of()) == sha, .None => false }
+}
+
+/// Puts a new version in as Paperview closes, for someone who has updates come by themselves.
+pub fn Updater.put_in(u: Updater, s: State) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    if !s.auto_update || !s.installed || !(s.update is .Ready { .. }) { return }
+    if u.found is .Some(f) { if is_setup(f.sha) { let _: Option<()> = try winshell.Host.run_setup(setup_file(), false) } }
+}
+
 /// Asks again now, unless it's at it. By itself it only does so once the user has agreed to that.
 pub fn Updater.ask(mut u: Updater) { u.next = 0; u.asked = true }
 
@@ -91,17 +103,16 @@ pub fn Updater.step(mut u: Updater, mut s: State, now: i64, taken: bool) needs {
         if how != .Some(.Done) { s.update = .Failed; u.found = .None; return }
         if u.found is .Some(f) {
             // The checksum came from GitHub over its own connection. A file that isn't that is thrown away.
-            let bytes: Option<Vec<u8>> = try std.sys.Fs.read(setup_file())
-            let good = if bytes is .Some(b) { hash_of(b.view_of()) == f.sha } else { false }
-            if good { s.update = .Ready { version: f.version.clone() } } else { let _: Option<()> = try std.sys.Fs.remove(setup_file()); s.update = .Failed }
+            if is_setup(f.sha) { s.update = .Ready { version: f.version.clone() } } else { let _: Option<()> = try std.sys.Fs.remove(setup_file()); s.update = .Failed }
             return
         }
         let text: Option<str> = try std.sys.Fs.read_text(list_file())
         let _: Option<()> = try std.sys.Fs.remove(list_file())
         let .Some(t) = text else { s.update = .Failed; return }
         let .Some(got) = newest(t) else { s.update = .Failed; return }
-        let .Some(f) = got else { s.update = .Newest; return }
+        let .Some(f) = got else { let _: Option<()> = try std.sys.Fs.remove(setup_file()); s.update = .Newest; return }
         if !s.installed { s.update = .Out { version: f.version.clone() }; return }
+        if is_setup(f.sha) { s.update = .Ready { version: f.version.clone() }; u.found = .Some(f.clone()); return }
         let ready: Option<()> = try std.sys.Fs.make_dir_all(dir_name(setup_file()))
         let sent: Option<()> = if ready.is_some() { try winshell.Host.fetch(f.url, setup_file()) } else { .None }
         if sent.is_none() { s.update = .Failed; return }

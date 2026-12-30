@@ -38,9 +38,9 @@ Some things work only on Windows: Quick look, updating by itself, and choosing f
 
 Paperview looks for a new release when you click **Check for updates** in Settings. It only takes a release that has this version's installer, and there is none yet.
 
-In an installed copy you can switch on **Update automatically**. It then asks GitHub when it starts and every six hours.
+In an installed copy you can switch on **Update automatically**. It then asks GitHub when it starts and every six hours, and puts a new version in when you close Paperview.
 
-An installed copy downloads the update, checks that it arrived whole, and shows **Update** at the top. A copy from the zip shows **New version**, and you download that one yourself.
+An installed copy downloads the update, checks that it arrived whole, and shows **Update** at the top. It's kept until it's installed, so it isn't downloaded again. A copy from the zip shows **New version**, and you download that one yourself.
 
 ## Your settings
 
