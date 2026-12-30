@@ -1,5 +1,5 @@
-/// The panel at the right for agents: the files they'd like to show, and their comments on the open
-/// file in the order of the file. A click on one goes to its place.
+/// The panel at the right for agents: the files they'd like to show, and what they explain, in the order they
+/// told it. A click on a comment goes to its place, in whatever file it is.
 namespace paperview
 
 @derive(Eq)
@@ -8,6 +8,9 @@ pub enum AgentAsk {
     Go { id: str }
     Point { id: str }
     Remove { id: str }
+    /// Takes away all of the explanation this one is in.
+    Clear { id: str }
+    Step { forward: bool }
     Open { id: u64, file: u64 }
     Close { id: u64 }
     Switch
@@ -18,9 +21,7 @@ pub enum AgentAsk {
 pub fn panel_shown(s: State) -> bool { s.right == .Agents && has_said(s) && !presenting(s) && !in_cinema(s) && !s.looking && !s.passive }
 
 /// Whether there's anything to have in the panel.
-pub fn has_said(s: State) -> bool { s.agents.offers.len() > 0 || said_here(s) > 0 }
-
-pub fn said_here(s: State) -> u64 { if takes_marks(s) { s.agents.items.len() } else { 0 } }
+pub fn has_said(s: State) -> bool { s.agents.offers.len() > 0 || s.agents.walks.len() > 0 }
 
 /// One panel at a time, all in the same place.
 pub fn open_said(mut s: State) {
@@ -34,7 +35,9 @@ pub fn close_said(mut s: State) { if s.right == .Agents { shut_right(mut s) }; s
 pub fn on_agents(mut s: State, ask: AgentAsk) {
     match ask {
         .Panel => if panel_shown(s) { close_said(mut s) } else { open_said(mut s) }
-        .Go { id } => { s.agents.passing = .None; go_to_remark(mut s, id) }
+        .Go { id } => { s.agents.passing = .None; go_said(mut s, id) }
+        .Step { forward } => { s.agents.passing = .None; step_walk(mut s, forward) }
+        .Clear { id } => clear_walk(mut s, id)
         .Point { id } => s.agents.pointed = id.clone()
         .Remove { id } => drop_comments(mut s, [id.clone()])
         .Open { id, file } => open_offer(mut s, id, file)
@@ -71,30 +74,66 @@ pub fn agents_panel(s: State, mut v: ui.View<Msg>, l: Look) {
     v.row("agents", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, w) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
         v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
         v.col("all", ui.Box { w: .Fixed { pt: w - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
-            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Agents", strong_of(mut v, 14.0, l.text)); v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Esc)", false, l, .Agents { ask: .Panel }) } }
+            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Agents", strong_of(mut v, 14.0, l.text)); v.space(); walk_nav(s, mut v, l); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Esc)", false, l, .Agents { ask: .Panel }) } }
             v.scroll("in", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 7.0, right: 7.0, bottom: 20.0 } }) }) { mut v =>
-                for k in 0..s.agents.offers.len() { offer_view(s, s.agents.offers[k], k, mut v, l) }
-                if said_here(s) == 0 { return }
-                if s.agents.offers.len() > 0 { v.row("on", ui.Box { h: .Fixed { pt: 32.0 }, align: .End, pad: ui.Insets { left: 8.0, bottom: 4.0 } }) { mut v => v.text("t", "On this file", strong_of(mut v, 12.0, l.muted)) } }
-                for i in 0..std.num.min(s.agents.items.len(), 300) { said_view(s, s.agents.items[i], i, mut v, l) }
+                let shown: Vec<u64> = []
+                for k in 0..s.agents.offers.len() {
+                    let mine: Option<u64> = .None
+                    if s.agents.offers[k].comment != "" { for w in 0..s.agents.walks.len() { if has_step(s, w, s.agents.offers[k].comment) { mine = .Some(w) } } }
+                    offer_view(s, s.agents.offers[k], k, mine, mut v, l)
+                    if mine is .Some(w) { if !shown.contains(w) { shown.push(w); walk_view(s, w, mut v, l) } }
+                }
+                for w in 0..s.agents.walks.len() {
+                    if shown.contains(w) { continue }
+                    let first = said_id(s, w, 0)
+                    v.row_at("who", w, ui.Box { h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+                        agent_mark(mut v, "m", s.agents.walks[w].by, 16.0, l)
+                        v.text("n", s.agents.walks[w].by.name, strong_of(mut v, 13.0, l.text))
+                        v.space()
+                        if s.agents.walks[w].steps.len() > 1 { icon_button(mut v, "clear", "bin", FINE, ui.Insets.xy(5.0, 5.0), "Remove them all", false, l, .Agents { ask: .Clear { id: first } }) }
+                    }
+                    walk_view(s, w, mut v, l)
+                }
             }
         }
         v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
     }
 }
 
-priv fn offer_view(s: State, o: Showing, k: u64, mut v: ui.View<Msg>, l: Look) {
+priv fn has_step(s: State, w: u64, id: str) -> bool { for i in 0..s.agents.walks[w].steps.len() { if said_id(s, w, i) == id { return true } }; false }
+
+/// How far the user is, and the buttons to go on and back.
+priv fn walk_nav(s: State, mut v: ui.View<Msg>, l: Look) {
+    let .Some((k, on)) = walk_at(s) else { return }
+    let n = s.agents.walks[k].steps.len()
+    if n < 2 { return }
+    v.text("far", if on is .Some(i) { "${i + 1} of $n" } else { "$n" }, text_of_size(mut v, 12.0, l.muted))
+    v.row("nav", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 4.0, right: 4.0 }, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v =>
+        icon_button(mut v, "last", "above", FINE, ui.Insets.xy(6.0, 6.0), "Previous (Shift+F7)", false, l, .Agents { ask: .Step { forward: false } })
+        icon_button(mut v, "next", "below", FINE, ui.Insets.xy(6.0, 6.0), "Next (F7)", false, l, .Agents { ask: .Step { forward: true } })
+    }
+}
+
+priv fn walk_view(s: State, w: u64, mut v: ui.View<Msg>, l: Look) {
+    let n = s.agents.walks[w].steps.len()
+    v.col_at("walk", w, ui.Box { h: .Hug, pad: ui.Insets { bottom: 10.0 } }) { mut v => for i in 0..std.num.min(n, 300) { said_view(s, s.agents.all[s.agents.walks[w].steps[i]], i, n, mut v, l) } }
+}
+
+/// `walk` is the explanation that came with it, whose files are named there.
+priv fn offer_view(s: State, o: Showing, k: u64, walk: Option<u64>, mut v: ui.View<Msg>, l: Look) {
     v.col_at("offer", k, ui.Box { h: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
         if k > 0 { v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.rule) }) }) }
         v.row("who", ui.Box { h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
             agent_mark(mut v, "m", o.by, 16.0, l)
             v.text("n", o.by.name, strong_of(mut v, 13.0, l.text))
             v.space()
-            icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(5.0, 5.0), "Close", false, l, .Agents { ask: .Close { id: o.id } })
+            if walk.is_some() { icon_button(mut v, "clear", "bin", FINE, ui.Insets.xy(5.0, 5.0), "Remove them all", false, l, .Agents { ask: .Clear { id: o.comment.clone() } }) }
+            else { icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(5.0, 5.0), "Close", false, l, .Agents { ask: .Close { id: o.id } }) }
         }
         if o.message != "" { v.row("say", ui.Box { h: .Hug, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v => v.text_box("t", plain_words(o.message), .Fill, .Hug, text_of_size(mut v, 13.0, l.text)) } }
         for i in 0..o.files.len() {
             let path = o.files[i]
+            if walk is .Some(w) { if s.agents.walks[w].steps.any({ q => same_file(s.agents.all[q].path, path) }) { continue } }
             let here = same_file(path, s.path) && s.folder.is_none()
             act(mut v, "f", .Some(i), base_name(path), .One { on: here }, false, ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: if here { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if here { l.sel_bg } else { l.soft }), clip_children: true }, .Agents { ask: .Open { id: o.id, file: i } }) { mut v =>
                 file_icon(mut v, "i", file_art(path), l)
@@ -106,21 +145,24 @@ priv fn offer_view(s: State, o: Showing, k: u64, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-priv fn said_view(s: State, r: Remark, i: u64, mut v: ui.View<Msg>, l: Look) {
-    let c = r.about.clone()
+/// The most letters of one that isn't being read.
+priv const SHORT_SAID: u64 = 78
+
+priv fn said_view(s: State, c: Comment, i: u64, n: u64, mut v: ui.View<Msg>, l: Look) {
     let on = c.id == s.agents.active
     let under = c.id == s.agents.pointed
-    let tint = ui.Color.from_rgb(0xffcd28, if s.dark { 0.07 } else { 0.2 })
+    let tint = ui.Color.from_rgb(0xffcd28, if s.dark { 0.055 } else { 0.2 })
+    let text = plain_words(if n > 1 { without_number(c.text, i + 1) } else { c.text })
     v.stack_at("said", i, ui.Box { h: .Hug }) { mut v =>
-        act(mut v, "go", .None, "${c.by.name}: ${c.text}", .One { on: on }, false, ui.Box { h: .Hug, gap: 9.0 }, ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 8.0), bg: if on { .Some(tint) } else if under { .Some(l.soft) } else { .None }, hover_bg: .Some(if on { tint } else { l.soft }) }, .Agents { ask: .Go { id: c.id.clone() } }) { mut v =>
-            agent_mark(mut v, "m", c.by, 28.0, l)
+        act(mut v, "go", .None, "${if n > 1 { "${i + 1} of $n. " } else { "" }}${c.by.name}: $text", .One { on: on }, false, ui.Box { h: .Hug, gap: 9.0 }, ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 8.0), bg: if on { .Some(tint) } else if under { .Some(l.soft) } else { .None }, hover_bg: .Some(if on { tint } else { l.soft }) }, .Agents { ask: .Go { id: c.id.clone() } }) { mut v =>
+            if n > 1 { v.row("n", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 10.0, bg: .Some(if on { ui.Color.from_rgb(0xe89600, 1.0) } else { l.subtle }) }) }) { mut v => v.text("t", "${i + 1}", strong_of(mut v, 11.0, if on { ui.Color.from_rgb(0xffffff, 1.0) } else { l.muted })) } }
             v.col("t", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
-                v.text("n", c.by.name, strong_of(mut v, 13.0, l.text))
-                v.text_box("s", plain_words(c.text), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
-                if r.lost {
+                v.text("p", shorten(said_place(c), 36), text_of_size(mut v, 12.0, l.muted))
+                v.text_box("s", if on || n == 1 { text } else { cut(text, SHORT_SAID) }, .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+                for r in s.agents.items { if r.about.id == c.id && r.lost {
                     let what = if c.anchor.words != "" { c.anchor.words.clone() } else if c.anchor.cell != "" { c.anchor.cell.clone() } else if c.anchor.sheet != "" { c.anchor.sheet.clone() } else { std.text.join(c.anchor.quote, " ").trim() }
                     v.text_box("lost", "Not found in the file: ${cut(what, 120)}", .Fill, .Hug, text_of_size(mut v, 12.0, l.muted))
-                }
+                } }
             }
         }
         // Always there, as a row that changes under the mouse loses its click.

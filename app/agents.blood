@@ -52,6 +52,13 @@ pub struct Agents {
     pub rev: u64 = 0
     /// The comments are to be written down.
     pub unsaved: bool = false
+    /// One of the explanation the user is at.
+    pub walk: str = ""
+    /// What the panel has of `all`, and what that was found for.
+    pub walks: Vec<Tour> = []
+    pub walks_for: str = ""
+    /// What was taken away last.
+    pub dropped: Vec<Comment> = []
     pub offers: Vec<Showing> = []
     pub offered: u64 = 0
     /// Something came that the user hasn't seen.
@@ -322,6 +329,7 @@ priv fn show_for(mut s: State, to: Asker, move o: Showing, started: bool, made: 
     let by = o.by.clone()
     let path = o.files[0].clone()
     let n = o.files.len()
+    if o.comment != "" { s.agents.walk = o.comment.clone(); for c in s.agents.all { if c.id == o.comment { path = c.path.clone() } } }
     let nothing = s.path == "" && s.folder.is_none()
     if in_the_middle(s) || s.agents.opening.is_some() || (s.frame.active && !started && !nothing) {
         let fresh = !panel_shown(s)
@@ -350,6 +358,12 @@ priv fn open_offered(mut s: State, path: str, beside: bool) {
     s.todo.push(.OpenPath { path: path.clone(), how: How { outside: true } })
 }
 
+/// The first comment on a file of the explanation that `id` is in.
+priv fn first_there(s: State, id: str, path: str) -> str {
+    for w in walks_of(s.agents.all) { if w.steps.any({ i => s.agents.all[i].id == id }) { for i in w.steps { if same_file(s.agents.all[i].path, path) { return s.agents.all[i].id.clone() } } } }
+    ""
+}
+
 /// Opens one of the files in the panel.
 pub fn open_offer(mut s: State, id: u64, file: u64) {
     if in_the_middle(s) && s.compare.is_none() { s.toast = "Finish what you're doing first."; return }
@@ -361,7 +375,7 @@ pub fn open_offer(mut s: State, id: u64, file: u64) {
         path = s.agents.offers[k].files[file].clone()
         if !s.agents.offers[k].looked.contains(path) { s.agents.offers[k].looked.push(path.clone()) }
         beside = s.agents.offers[k].message != "" || s.agents.offers[k].files.len() > 1
-        if s.agents.offers[k].comment != "" || s.agents.offers[k].place.is_some() { go = .Some(GoTo { path: path.clone(), comment: s.agents.offers[k].comment.clone(), place: s.agents.offers[k].place.clone() }) }
+        if s.agents.offers[k].comment != "" || s.agents.offers[k].place.is_some() { go = .Some(GoTo { path: path.clone(), comment: first_there(s, s.agents.offers[k].comment, path), place: s.agents.offers[k].place.clone() }) }
     }
     if path == "" { return }
     open_offered(mut s, path, beside)
@@ -403,7 +417,7 @@ priv fn answer_to(mut s: State, mut d: Desk, to: Asker, by: By, q: agents.Questi
             let made: Vec<str> = if list.is_empty() { [] } else { add_comments(mut s, by, list, now)? }
             let message = a.message ?? ""
             let n = files.len()
-            show_for(mut s, to, Showing { id: 0, by: by.clone(), message: message[0..byte_of(message, 500)].clone(), files: files }, started, made, "", .Some(n), now)
+            show_for(mut s, to, Showing { id: 0, by: by.clone(), message: message[0..byte_of(message, 500)].clone(), files: files, comment: if made.is_empty() { "" } else { made[0].clone() } }, started, made, "", .Some(n), now)
         }
         "comment" => {
             let list = (a.comments ?? []).clone()
@@ -413,6 +427,9 @@ priv fn answer_to(mut s: State, mut d: Desk, to: Asker, by: By, q: agents.Questi
             need_files(s, all)?
             let made = add_comments(mut s, by, list, now)?
             call_user(mut s, by, false)
+            s.agents.walk = made[0].clone()
+            s.agents.active = ""
+            if in_the_middle(s) { s.agents.fresh = true } else { open_said(mut s) }
             s.agents.checks.push(Check { to: to, path: s.path.clone(), made: made, says: "", count: .Some(made.len()), left: true, until: now + LITTLE_PATIENCE })
         }
         "whats_open" => {
@@ -465,7 +482,7 @@ pub fn follow_agents(mut s: State, ready: bool, now: i64) {
         let (place, comment, path) = (o.offer.place.clone(), o.offer.comment.clone(), o.path.clone())
         if place.is_some() || comment != "" { s.agents.go = .Some(GoTo { path: path.clone(), comment: comment, place: place }) }
         s.agents.checks.push(Check { to: o.to, path: s.path.clone(), made: o.made.clone(), says: o.says.clone(), count: o.count, until: now + LITTLE_PATIENCE })
-        if o.listed { let x = Showing { id: 0, by: o.offer.by.clone(), message: o.offer.message.clone(), files: o.offer.files.clone(), looked: [path] }; offer(mut s, move x, false); open_said(mut s) }
+        if o.listed { let x = Showing { id: 0, by: o.offer.by.clone(), message: o.offer.message.clone(), files: o.offer.files.clone(), looked: [path], comment: o.offer.comment.clone() }; offer(mut s, move x, false); open_said(mut s) }
     }
     let left: Vec<Check> = []
     for c in move std.mem.take(mut s.agents.checks) {

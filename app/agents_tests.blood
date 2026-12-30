@@ -52,11 +52,11 @@ test "an agent shows a file at a place, comments on it, and is told what it can'
         s.right = .None
 
         assert till_answered(mut s, mut r, mut desk, ask("show_file", "{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"comment\":\"Look here.\"}", "7")) == "{\"id\":7,\"value\":{\"path\":\"/d/a.md\",\"words\":\"see the END\",\"offered\":false,\"lost\":[]}}"
-        assert s.path == "/d/a.md" && s.right == .Agents && said_here(s) == 1 && s.agents.active == s.agents.items[0].about.id && s.agents.items[0].spots.len() == 1
+        assert s.path == "/d/a.md" && s.right == .Agents && s.agents.items.len() == 1 && s.agents.active == s.agents.items[0].about.id && s.agents.items[0].spots.len() == 1
 
         assert till_answered(mut s, mut r, mut desk, ask("comment", "{\"comments\":[{\"path\":\"/d/a.md\",\"words\":\"the landlord\",\"text\":\"x\"},{\"path\":\"/d/a.md\",\"line\":1,\"text\":\"The title.\"},{\"path\":\"/d/two.csv\",\"cell\":\"B2:$$B$$3\",\"text\":\"Too much.\"}]}")) == "{\"id\":1,\"value\":{\"count\":2,\"lost\":[{\"words\":\"the landlord\"}]}}"
         let _ = desk.place_remarks(mut s)
-        assert s.agents.all.len() == 3 && said_here(s) == 2 && s.agents.items[0].about.text == "The title."
+        assert s.agents.all.len() == 3 && s.agents.items.len() == 2 && s.agents.items[0].about.text == "The title."
 
         s.right = .None
         assert till_answered(mut s, mut r, mut desk, ask("show_files", "{\"message\":\"Both are ready.\",\"files\":[\"/d/two.csv\",\"/d/a.md\",\"/d/two.csv\"]}")) == "{\"id\":1,\"value\":{\"count\":2,\"offered\":false,\"lost\":[]}}"
@@ -68,7 +68,7 @@ test "an agent shows a file at a place, comments on it, and is told what it can'
         let id = s.agents.items[0].about.id.clone()
         on_agents(mut s, .Remove { id: id })
         let _ = desk.place_remarks(mut s)
-        assert said_here(s) == 0 && s.agents.unsaved
+        assert s.agents.items.len() == 0 && s.agents.unsaved
         write_comments(mut s)
         assert read_comments().len() == 2
     }
@@ -203,7 +203,7 @@ test "marks lie on the words, in the page's picture, and a click opens what's sa
         s.agents.all.push(Comment { id: "9", path: "/d/a.pdf", text: "New.", anchor: Anchor { words: "The rent" } })
         s.agents.rev += 1
         let _ = desk.place_remarks(mut s)
-        assert panel_shown(s) && said_here(s) == 5
+        assert panel_shown(s) && s.agents.items.len() == 5
         on(mut s, .Info, mut sink)
         assert !panel_shown(s) && info_shown(s)
         s.screen = .Present { at: 0 }
@@ -233,5 +233,49 @@ test "cells with a comment are drawn so" {
         t.said = [((1u64, 1u64, 1u64, 1u64), false, false)]
         let said_ops = provide { DiskFonts } { draw_table(t, 400.0, 300.0, 0.0, 0.0, false, mut book).ops.len() }
         assert said_ops > bare_ops && said_code(t.said) != said_code([((1u64, 1u64, 1u64, 1u64), true, false)])
+    }
+}
+
+test "an explanation is gone through in the order it was told, from file to file" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        std.sys.Fs.write("/d/one.txt", std.bytes.of_str(std.text.repeat("a line here\n", 300)))?
+        std.sys.Fs.write("/d/two.txt", std.bytes.of_str(std.text.repeat("other lines\n", 300)))?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        s.frame.active = false
+        let desk = Desk {}
+        // None of it is about the open file, and it shows all the same.
+        open_path(mut s, mut r, mut desk, "/d/a.txt", "", How {}, .None)
+        let _ = till_answered(mut s, mut r, mut desk, ask("comment", "{\"comments\":[{\"path\":\"/d/two.txt\",\"line\":250,\"text\":\"Step 1. Here.\"},{\"path\":\"/d/one.txt\",\"line\":280,\"end_line\":284,\"text\":\"Then here.\",\"box\":true},{\"path\":\"/d/two.txt\",\"line\":3,\"text\":\"And back.\"}]}"))
+        let _ = desk.place_remarks(mut s)
+        assert s.path == "/d/a.txt" && panel_shown(s) && said_count(s) == 3 && walk_at(s) == .Some((0u64, Option<u64>.None))
+        for (forward, path, on) in [(true, "/d/two.txt", 0u64), (true, "/d/one.txt", 1), (true, "/d/two.txt", 2), (true, "/d/two.txt", 2), (false, "/d/one.txt", 1)] {
+            on_agents(mut s, .Step { forward: forward })
+            for t in move std.mem.take(mut s.todo) { if t is .OpenPath { path, how } { open_path(mut s, mut r, mut desk, path, "", how, .None) } }
+            for _ in 0..4 { let _ = desk.place_remarks(mut s) }
+            assert s.path == path && walk_at(s) == .Some((0u64, .Some(on))) && s.agents.go.is_none()
+            let id = s.agents.active.clone()
+            let seen = false
+            for x in s.agents.items { if x.about.id == id {
+                let (i, m) = x.spots[0]
+                let y = top_of(s, i) + m.y.to_f32() * shown_zoom(s) * 4.0 / 3.0
+                seen = y >= s.scroll && y < s.scroll + viewer_h(s) && !x.area
+            } }
+            assert seen
+        }
+        // All of it goes at once, and comes back.
+        on_agents(mut s, .Clear { id: s.agents.active.clone() })
+        assert s.agents.all.is_empty() && !panel_shown(s)
+        let sink = ui.Cmds<Msg>.new()
+        on(mut s, .Undo, mut sink)
+        let _ = desk.place_remarks(mut s)
+        assert said_count(s) == 3 && s.agents.dropped.is_empty()
+        // Files that are shown with comments open at the first of those.
+        s.agents.all.clear()
+        renew(mut s)
+        let _ = till_answered(mut s, mut r, mut desk, ask("show_files", "{\"message\":\"Look.\",\"files\":[\"/d/a.txt\",\"/d/one.txt\"],\"comments\":[{\"path\":\"/d/one.txt\",\"line\":200,\"text\":\"This.\"}]}"))
+        assert s.path == "/d/one.txt" && s.scroll > 1000.0 && s.agents.active == s.agents.all[0].id
     }
 }
