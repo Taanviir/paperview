@@ -670,10 +670,11 @@ fn reply_field() -> ui.Id { ui.key("win").child("webask").child("box").child("re
 
 /// What the page asks for, over the clear place it shows through.
 priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
-    if w.now.wants is .Some(site) && may_go_online(s) {
+    let online = w.now.wants.is_some() && may_go_online(s)
+    if web_bars(s) > 0.0 {
         v.row("webbar", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 0.0), clip_children: true }), h: .Fixed { pt: web_bars(s) - 1.0 }, gap: 10.0, align: .Center }) { mut v =>
-            v.text("say", "This page wants to load from the internet: $site.", text_of_size(mut v, 13.0, l.text))
-            tip_word(mut v, "allow", "Allow", "For this file, until you close Paperview", l, .Web { ask: .Allow })
+            v.text("say", if online { "This page wants to load from the internet: ${w.now.wants ?? ""}." } else { "This page is empty. It may be part of an app that needs its own server to run." }, text_of_size(mut v, 13.0, l.text))
+            if online { tip_word(mut v, "allow", "Allow", "For this file, until you close Paperview", l, .Web { ask: .Allow }) } else { tip_word(mut v, "code", "Show the code", "", l, .Web { ask: .Code }) }
         }
         v.rect("webline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     }
@@ -1218,7 +1219,7 @@ fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
 /// The same, smaller, with a tooltip.
 priv fn tip_word(mut v: ui.View<Msg>, key: str, text: str, tip: str, l: Look, move msg: Msg) {
     act_on(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 25.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg, true, { move e => match e.kind {
-        .Move => if l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
+        .Move => if tip == "" || l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
         .Leave => .Send(.TipOff)
         _ => .Pass
     } }) { mut v => v.text("w", text, text_of_size(mut v, 13.0, l.text)) }

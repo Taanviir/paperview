@@ -424,7 +424,18 @@ priv fn follow_web(mut s: State, over: Vec<(f32, f32, f32, f32)>) -> bool needs 
     if w.now.dialog.is_some() && s.edit.is_some() { let _: Option<()> = try webview.Host.answer(w.handle, false, "") }
     if w.now.dialog is .Some(d) { if !asked { w.reply = d.text.clone() } }
     let h = w.handle
-    let news = w.now != before
+    let blank = w.blank
+    let now = std.perf.now_ns() / 1000000
+    if w.now.tall > 2.5 || w.now.tall == 1.0 { w.blank = .No }
+    else if w.now.tall == 2.0 {
+        match w.blank {
+            .Unknown => w.blank = .Again { at: now + 800 }
+            .Again { at } if now >= at => { let _: Option<()> = try webview.Host.measure(h); w.blank = .Asked }
+            .Asked => w.blank = .Yes
+            _ => {}
+        }
+    }
+    let news = w.now != before || w.blank != blank
     let was = w.place
     let had = w.zoom
     s.web = .Some(move w)
