@@ -36,8 +36,8 @@ pub fn pdf_tools(s: State) -> Vec<Part> {
 
 /// The left of a part and the bar it's in: over the page, or under it.
 priv fn part_place(s: State, key: str) -> (f32, f32) {
-    let x = side_room(s) + 10.0
-    for p in tools_of(s).start { if key_of(p) == key { return (x, bar_h(s) + tools_h(s) - 2.0) }; x += part_w(p) + PART_GAP }
+    let x = side_room(s) + 8.0
+    for p in tools_of(s).start { if key_of(p) == key { return (x, bar_h(s) + tools_h(s) - 5.0) }; x += part_w(p) + PART_GAP }
     let (left, top, _, _) = dock_box(s)
     x = left + DOCK_PAD
     for p in dock_parts(s) { if key_of(p) == key { return (x, top) }; x += part_w(p) + PART_GAP }
@@ -50,6 +50,7 @@ priv fn pick_tool(art: str, name: str, tool: PdfTool) -> Entry { entry(art, name
 
 /// Opens the menu of one of the buttons that have one.
 pub fn open_pdf_menu(mut s: State, act: PdfAct) {
+    let on: u64 = 999
     let (key, m): (str, Vec<Entry>) = match act {
         .Marks => ("marks", [pick_tool("marker", "Highlight", .Mark { how: .Highlight }), pick_tool("underline", "Underline", .Mark { how: .Underline }), pick_tool("strike", "Strike out", .Mark { how: .Strike })])
         .Shapes => ("shapes", [pick_tool("line", "Line", .Line), pick_tool("arrow", "Arrow", .Arrow), pick_tool("box", "Box", .Box), pick_tool("ellipse", "Circle", .Ellipse)])
@@ -63,8 +64,20 @@ pub fn open_pdf_menu(mut s: State, act: PdfAct) {
     let (x, y) = part_place(s, key)
     // Up from the bar under the page, down from the one over it.
     let up = if y > s.win_h / 2.0 { y - std.f32.min(menu_tall(m), 18.0 * 28.5 + 10.0) - 4.0 } else { y }
+    for i in 0..m.len() { if m[i].msg is .Some(.Pdf { act: does }) { if in_use(s, does) { on = i } } }
     show_menu(mut s, m, x, up)
     from_button(mut s, false)
+    mark_on(mut s, on)
+}
+
+/// Whether this is what's picked now.
+priv fn in_use(s: State, act: PdfAct) -> bool {
+    match act {
+        .Pick { tool } => s.pdf.tool == tool
+        .Family { name } => name == (match s.picked { .Some(k) => match s.stamps[k].kind { .Text { look, .. } => look.family.clone(), _ => "" }, .None => s.pdf.words.family.clone() })
+        .Kind { kind } => match s.picked { .Some(k) => match s.stamps[k].kind { .Field { kind: now, .. } => now == kind, _ => false }, .None => false }
+        _ => false
+    }
 }
 
 priv const FIELD_KINDS: [(NewField, str); 4] = [(.Line, "One line of text"), (.Lines, "Several lines"), (.Tick, "Tick box"), (.Pick, "List to pick from")]
@@ -230,7 +243,8 @@ pub fn hex_colour(text: str) -> Option<u32> {
 pub fn colours_view(s: State, c: Colours, mut v: ui.View<Msg>, l: Look) {
     let w = 10.0 * SWATCH + 20.0
     let x = std.f32.clamp(c.x - w / 2.0, 6.0, std.f32.max(s.win_w - w - 6.0, 6.0))
-    v.stack("colours", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: std.f32.max(c.y, 6.0) } }) { mut v =>
+    v.stack("colours", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: std.f32.max(c.y, 6.0) }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        top_keys(s, mut v)
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: COLOURS_H }, style: pop_style(mut v, l, ui.Insets.xy(9.0, 9.0)) }) { mut v =>
             for r in 0..6u64 {
                 v.row_ix(r, ui.Box { h: .Fixed { pt: SWATCH } }) { mut v =>
@@ -240,7 +254,7 @@ pub fn colours_view(s: State, c: Colours, mut v: ui.View<Msg>, l: Look) {
                     }
                 }
             }
-            v.row("hex", ui.Box { h: .Fixed { pt: 40.0 }, align: .End }) { mut v => type_box(s, .Hex, "h", "#1b2f7a", c.hex, .Fill, 30.0, field_style(mut v, l), mut v) }
+            v.row("hex", ui.Box { h: .Fixed { pt: 40.0 }, align: .End }) { mut v => type_box(s, .Hex, "h", "#1b2f7a", c.hex, .Fill, 30.0, field_style(mut v, l, c.hex), mut v) }
         }
         v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }
