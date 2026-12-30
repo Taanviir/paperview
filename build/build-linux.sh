@@ -39,7 +39,7 @@ for i in range(struct.unpack("<H", d[4:6])[0]):
     if d[6 + i * 16] == 0 and d[at:at + 4] == b"\x89PNG": open(sys.argv[2], "wb").write(d[at:at + n])
 PY
 find "$out/tree" -type d -exec chmod 755 {} +
-say="Reads Word documents, PDFs, slides, spreadsheets, images, videos, text and HTML files, and signs them."
+say="Opens Word documents, PDFs, Excel spreadsheets, PowerPoint slides, pictures, videos and text. You can sign documents and edit PDFs."
 
 # .deb
 rm -rf "$out/deb"; mkdir -p "$out/deb"; cp -a "$out/tree/." "$out/deb/"; mkdir "$out/deb/DEBIAN"
@@ -55,7 +55,7 @@ Installed-Size: $(du -sk "$out/tree" | cut -f1)
 Depends: libc6 (>= 2.38), libglib2.0-0t64 | libglib2.0-0, libgdk-pixbuf-2.0-0, libfontconfig1, libfreetype6, libharfbuzz0b, libfribidi0, libxcb1, libxcb-randr0, libxkbcommon0, libwayland-client0, libdbus-1-3, libvulkan1 | libegl1
 Recommends: mesa-vulkan-drivers, libwebkit2gtk-4.1-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, xdg-desktop-portal, curl
 Suggests: git, fonts-crosextra-carlito, fonts-noto-cjk
-Description: Reads documents, slides, spreadsheets, pictures and videos
+Description: Opens documents, slides, spreadsheets, pictures and videos
  $say
 C
 # Up to 0.10 the command was a link that package made for itself, and takes away as it goes.
@@ -69,7 +69,7 @@ cat > "$out/rpm/paperview.spec" <<C
 Name: paperview
 Version: $version
 Release: 1
-Summary: Reads documents, slides, spreadsheets, pictures and videos
+Summary: Opens documents, slides, spreadsheets, pictures and videos
 License: MIT
 URL: https://taanviir.github.io/paperview/
 AutoReqProv: no

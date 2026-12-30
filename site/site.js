@@ -53,7 +53,7 @@ const ART = { search: "<circle cx='11' cy='11' r='7'/><path d='m20 20-4-4'/>", e
 const art = (n) => `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">${ART[n]}</svg>`;
 const KINDS = [, ['PDF'], ['Word', 'document'], ['Excel', 'spreadsheet'], ['PowerPoint', 'slides'], ['Photo'], ['Video'], ['Notes']];
 const title = (i) => `<b>${KINDS[i].join(' ')}</b><i>›</i><span>${FILES[i][0]}</span>`;
-const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is the code inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
+const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is what's inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
 const glass = $('glass'), seen = $('seen');
 let now = { w: 80, h: 80, x: 0, y: 0 }, held = null, at0 = -1;
 let jump = null;
@@ -132,7 +132,7 @@ if (phone) stack(); else requestAnimationFrame(frame);
 
 // On a phone: a stretch of each file's code, and its window over it.
 function stack() {
-  HINTS.splice(0, HINTS.length, '', "Behind this page is the code inside the file. Paperview turns it into this.", 'Try it: sign with your finger', 'Try it: tap numbers to add them up', 'Try it: tap for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', '');
+  HINTS.splice(0, HINTS.length, '', "Behind this page is what's inside the file. Paperview turns it into this.", 'Try it: sign with your finger', 'Try it: tap numbers to add them up', 'Try it: tap for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', '');
   pages.forEach((page, i) => {
     const card = document.createElement('section'), win = document.createElement('div');
     card.className = 'card'; win.className = 'win';

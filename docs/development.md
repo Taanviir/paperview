@@ -6,7 +6,7 @@ Paperview is written in [Blood](https://blood-lang.org). It's built in WSL or on
 
 ## Why Blood
 
-Up to 0.10, Paperview was an Electron app. Each copy carried its own browser, ran as five processes, and read documents with JavaScript libraries. Blood builds one program for Windows and Linux, so Paperview now reads and draws the files with code in this repository. The [README](../README.md#what-it-is) has what that changed in size, speed and memory.
+Up to 0.10, Paperview was an Electron app. Each copy carried its own browser, ran as five processes, and read documents with JavaScript libraries. Blood builds one program for Windows and Linux, so Paperview now reads and draws the files with code in this repository. The [README](../README.md#how-its-made) says what that changed in size and speed.
 
 It has a price. Blood is young, so we patch its window toolkit (see below), and what a library used to do, such as laying out a Word document, is ours to write and fix.
 

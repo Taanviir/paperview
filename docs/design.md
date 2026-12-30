@@ -34,7 +34,7 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 
 The idea: a computer sees code, and Paperview shows what's in it. So the page is the code of a file, wall to wall, and the window over it has the file as people see it.
 
-- **Paperview opens files.** That's the line. Under it, why you'd want this one program: the others want one each, and often a subscription. Don't name them.
+- **Paperview opens files.** That's the line. Under it, the kinds of file in words everyone knows, and that you don't need Microsoft Office or an account.
 - **Two looks, and no loud colours.** Paper `#ece9e2` in the light and black `#17171b` in the dark, for the website and the README. Shared links show the black one. Blue is only in the logo and the one button. The rest of each set is at the top of `site/style.css`. A colour for each kind of file was tried and was a rainbow, and a page all in blue was too loud.
 - **The letters** are Figtree, bold and close together when large. Code is in the system's monospace.
 - **The window stays still** while files go by inside it, and what's in it works: sign, add up, tick.

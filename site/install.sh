@@ -50,7 +50,7 @@ main() {
 
   echo '  Checking the download...'
   got=$(sha512sum "$temp/$file" | cut -d' ' -f1)
-  [ -n "$wanted" ] && [ "$got" = "$wanted" ] || stop "The download didn't arrive whole. Please try again."
+  [ -n "$wanted" ] && [ "$got" = "$wanted" ] || stop "The download is incomplete. Try again."
 
   case $file in
     *.deb)
@@ -62,7 +62,7 @@ main() {
       $root dnf install -y "$temp/$file" || stop "dnf couldn't install it. Its message is above."
       remove="sudo dnf remove paperview" ;;
     *)
-      echo '  Installing for you alone, in ~/.local/bin...'
+      echo '  Installing for your user only, in ~/.local/bin...'
       menu="${XDG_DATA_HOME:-$HOME/.local/share}"
       mkdir -p "$HOME/.local/bin" "$menu/applications" "$menu/icons/hicolor/256x256/apps"
       chmod 755 "$temp/$file"

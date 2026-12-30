@@ -62,9 +62,9 @@ Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explor
 - Double-click it, press F11 or click the arrows at its top to fill the screen, and again to go back. It opens the next file the same way.
 - With a folder or several files selected, or while you type a name, Space does what it always does.
 - A web page shows as its code.
-- PowerToys' Peek, QuickLook and Seer can open on Space too, and then both windows show or only the other one. Paperview says so once, and in Settings until one of them is off.
+- PowerToys' Peek, QuickLook and Seer can open on Space too. Then both windows show, or only the other app's. Paperview says so once, and in Settings until one of them is off.
 
-For this, a part of Paperview starts with Windows and stays running. It can't see what you type: Windows tells it only about Space and Esc, and left and right while a file with pages shows, and only while a list of files has the keyboard. Switching Quick look off ends it.
+For this, a part of Paperview starts with Windows and stays running. It can't see what you type: While you're in a list of files, Windows tells it about Space and Esc, and about the left and right arrows when the file has pages. It gets no other keys. Switching Quick look off ends it.
 
 ## The window
 
@@ -120,43 +120,43 @@ In a Git repository, the sidebar colours what changed since the last commit. Eac
 
 **Compare with the last commit**, under the button with two halves, puts a text file beside how it was, with the unchanged parts folded. Documents, PDFs and slides open in the [comparison](#comparing-two-files) instead.
 
-Paperview only looks. It never changes a repository. For repositories in WSL it uses the Git in there. For those on a Windows drive you need Git for Windows. A repository there that names files on another computer shows no changes, since only looking at them would send that computer your Windows sign-in.
+Paperview only looks. It never changes a repository. For repositories in WSL it uses the Git in there. For those on a Windows drive you need Git for Windows. If a repository there points to files on another computer, Paperview shows no changes. Reading those files would send that computer your Windows sign-in.
 
 ## Two files side by side
 
-Right-click a file and pick **Open beside**, or use the button with two halves in the bar over the file. Each scrolls and zooms by itself, and they can be of different kinds. The arrows swap the two, and × closes the one on the right, which is only for reading. A video there waits for you to press play, and a file you click in a zip or an email there opens in its place.
+Right-click a file and pick **Open beside**, or use the button with two halves in the bar over the file. Each scrolls and zooms by itself, and they can be of different kinds. The arrows swap the two, and × closes the one on the right, which you can't edit. If that one is a zip or an email, a file you click in it opens in its place.
 
 ## Comparing two files
 
 Ctrl+D asks for a second file and suggests ones with nearly the same name. It works for documents, PDFs, slides, spreadsheets, pictures and text.
 
-The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked. Long PDFs show at once, and the bar at the top says **Comparing** until their words have been read.
+The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked. Long PDFs show at once, and the bar at the top says **Comparing…** until their words have been read.
 
-Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Sheets that only the other workbook has come last. Long sheets are compared to their last row.
+Two spreadsheets show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Sheets that only the other spreadsheet has come last. Long sheets are compared to their last row.
 
 ## Earlier versions of a file
 
-Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Compare with an earlier version**, under the button with two halves, shows the open file beside the version before, with what changed marked. The date in the bar at the top lists the others.
+Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Compare with an earlier version**, under the button with two halves, shows the open file beside its last version and marks what changed. Click the date in the bar at the top to pick another.
 
 - **Restore** makes the file that version again. The one it replaces is kept first, so you can go back.
 - The bin deletes the earlier versions of this file and leaves the file.
 - A version is kept when Paperview finds a file changed: when you open it, while it's open, and in your pinned folders, which it checks every ten minutes at most when you come back to its window. It can't bring back a version it never saw.
 - It keeps documents, PDFs, slides, spreadsheets, web pages, text, Markdown and pictures you opened, up to 50 MB each. It doesn't keep code, which Git does better.
 - Every version stays for a day after it's replaced, then the last one of each day for 30 days, in 2 GB at most.
-- They're on this PC, in `%LOCALAPPDATA%\Paperview\history`. Switching history off deletes all of them.
+- They're on this computer, in `%LOCALAPPDATA%\Paperview\history`, or `~/.local/share/Paperview/history` on Linux. Switching File history off deletes all of them.
 
 ## Signing and marking up
 
-In a PDF press **Sign**. In a Word document or a picture press **Mark up**, and the tools show in a bar at the bottom.
+In a PDF, press **Sign**. Text and dates are under **Edit** there. In a Word document, PowerPoint slides or a picture, press **Mark up**, and a bar with the tools shows at the bottom.
 
-- **Sign.** Draw your signature or load a picture of it. **Save for next time** saves it on this PC, up to eight of them.
+- **Signature.** Draw it, or use a picture of it. **Save for next time** keeps it on your computer. It can keep eight.
 - **Text** and **Date** add words. Type right on the page.
 
 Drag anything you added to move it, and drag a corner to resize it. While it's selected, the bar at the bottom changes how it looks. **On every page** copies a signature or text to the other pages. Delete removes it, and Ctrl+Z takes back a change.
 
 ## Editing a PDF
 
-Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your PC, and any colour under the coloured wheel. **Done** or Esc goes back to reading.
+Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your computer, and any colour under the coloured wheel. **Done** or Esc goes back to reading.
 
 - **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text.
 - **Picture**, the date and a note go in the middle of the page. Drag them into place.
@@ -171,7 +171,7 @@ Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one a
 Some things to know:
 
 - Text that gets longer doesn't push what's below it down.
-- If the PDF's own font lacks a letter you type, the text shows in the nearest font on your PC. In Arabic that goes for a letter's shape too: one the PDF never uses at the start of a word, say, isn't in it.
+- If the PDF's own font lacks a letter you type, the text shows in the nearest font on your computer. In Arabic that goes for a letter's shape too: one the PDF never uses at the start of a word, say, isn't in it.
 - A paragraph set to fill its lines from edge to edge becomes left-aligned when you change it.
 - The text in a scan is part of the picture. Cover it and write on top.
 - A PDF that's locked against changes can't be edited. You can still sign it.
@@ -199,9 +199,9 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 ## Saving, exporting and printing
 
-**Save** (Ctrl+S) writes a copy, and the original stays as it was. Paperview asks where it goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `name (signed)` or `name (filled)` when that's all you did.
+**Save** (Ctrl+S) writes a copy, and the original stays as it was. Paperview asks where it goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `(signed)`, `(filled)` or `(turned)` when that's all you did.
 
-**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ... menu.
+**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ⋯ menu.
 
 Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 
@@ -226,7 +226,7 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 | Ctrl+click | One more cursor |
 | Alt+drag | Select a column |
 | Tab, Shift+Tab | Indent, and back |
-| Enter | New line, as far in as this one. In code, further in after an opening bracket |
+| Enter | New line with the same indent. In code, one step more after an opening bracket |
 | Alt+Z | Wrap long lines |
 
 To fold a block or what's under a heading, point at the line numbers and click the arrow. Find (Ctrl+F) can match case, whole words or a regular expression. After a regular expression, `$1` in the replacement stands for its first group.
@@ -243,17 +243,17 @@ Each sheet has a tab at the bottom. Ctrl+Page Up and Ctrl+Page Down go through t
 
 Click a cell, and the bar at the bottom says what you can do with it. A double-click does it at once, and a right-click lists everything. The file itself never changes.
 
-- **Only** and the cell's value, such as **Only Open**, leaves the rows with that value in the column. Do it again in another column to narrow it further. Click the tag in the bar, or press Esc, to bring the other rows back.
-- **Where from?** says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Show them** goes to those on another sheet. A formula that's hard to put in words shows as it is. It works in .xlsx, .xls and .ods files. A few rare formulas in an .xls can't be read and don't offer it.
+- **Show only** and the cell's value, such as **Show only Open**, leaves the rows with that value in the column. Do it again in another column to narrow it further. Click the tag in the bar, or press Esc, to bring the other rows back.
+- **Where from?** says in words how a total is worked out, such as "Adds up Price in Bookings where Status is Open", and lights up the cells it reads. **Go to the cells** goes to those on another sheet. A formula that's hard to put in words shows as it is. It works in .xlsx, .xls and .ods files. A few rare formulas in an .xls can't be read and don't offer it.
 - **Several cells** picked together show their sum, average and count.
 - **With the keyboard.** The arrow keys go from cell to cell, as in Excel. Ctrl with an arrow jumps to the end of the filled cells, Home and End go to the ends of the row, and Ctrl+Home and Ctrl+End to the first and last cell. Tab and Enter go right and down. With Shift, the arrows pick several cells. Esc lets go.
 - **A row by itself.** Click its number and it opens at the side, each value under its column's heading. ↑ and ↓ go to the next row, and Esc closes it.
 
-An .xls file that is really a web page, as banks and other sites export them, opens with each of its tables as a sheet. So does Excel's XML of 2003.
+An .xls file that is really a web page, as banks and other sites export them, opens with each of its tables as a sheet. The XML files Excel 2003 saved open the same way.
 
 In a CSV file, Paperview works out for each column whether a comma or a point starts the decimals, so 1.234,56 and 1,234.56 both add up right. If a column has both, there's no sum. Cells that look like an amount but can't be read as one are counted as not added. Dates and times stand at the right, as in Excel, and aren't added up.
 
-Leaving only some rows needs column headings. Where Paperview finds none, it isn't offered.
+**Show only** needs column headings. If Paperview finds none, it doesn't offer it.
 
 A sheet shows only the cells that are used. Long text wraps, and columns and rows are as large as that needs. The headings stay in view as you scroll: the rows frozen in Excel, or the first row that looks like headings.
 
@@ -271,7 +271,7 @@ A file opened from either is a copy that goes when Paperview closes, so it can't
 
 ## Markdown
 
-Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams, Venn diagrams, fishbones, Wardley maps, file trees, swimlanes and ZenUML included. Under a diagram it can't read, it says on which line. Pictures from the web show as their description.
+Paperview draws tables, task lists, footnotes, coloured code, pictures on your computer and Mermaid diagrams. Under a diagram it can't read, it says which line is wrong. Pictures from the web show as their description.
 
 ## Web pages
 
@@ -281,7 +281,7 @@ The page can use only the files in its own folder. The internet is off until you
 
 ## Reading aloud
 
-**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your computer.
 
 Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 
@@ -319,16 +319,16 @@ Then talk to the agent as usual: "show me the contract", "show me where the bug 
 - **A place without a comment** stays marked until your next click on the file.
 - **A copy with the comments.** For a PDF, **Save comments into a PDF…** under **⋯** makes a copy with them as notes, which other PDF readers show too.
 
-An agent can't change, save, move, delete or sign anything through Paperview. It reaches Paperview over a private channel on this PC, not over the network, and Paperview says so when one looks at what you have open. What an agent reads goes to the service it runs on, and a document can hold text meant to mislead it.
+An agent can't change, save, move, delete or sign anything through Paperview. It reaches Paperview over a private channel on this computer, not over the network, and Paperview says so when one looks at what you have open. What an agent reads goes to the service it runs on, and a document can hold text meant to mislead it.
 
 ## If it crashes
 
 Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. To tell us about it, press **Report** in the message, or **Report a problem** in Settings at any time. That shows what would be sent: the version, whether it's Windows or Linux, and the last problems in the log, without file names. **Open the form** puts it in a bug report on GitHub, where you add what happened and send it yourself. It's public, and you need a GitHub account. Without one, **Copy** gives you the text to send another way.
 
-**Show the log** opens the folder with the whole problem log, which also says why a file wouldn't open or save. It stays on your PC, and does contain file names.
+**Show the log** opens the folder with the whole problem log, which also says why a file wouldn't open or save. It stays on your computer, and does contain file names.
 
 What you hadn't saved comes back when you open the file again: text you typed, signatures, what you filled in, and changes to a PDF's pages. At most the last few seconds are missing. This doesn't work for a file from a zip or an email.
 
 ## What looks different from Office
 
-Paperview is written in [Blood](https://blood-lang.org) and draws documents itself, so a long Word document can break its pages in other places than Word does, and a complex slide can look a little different. When a file asks for a font that isn't on your PC, another stands in for it. **Details** (Ctrl+I) says which are missing.
+Paperview is written in [Blood](https://blood-lang.org) and draws documents itself, so a long Word document can break its pages in other places than Word does, and a complex slide can look a little different. When a file asks for a font that isn't on your computer, another stands in for it. **Details** (Ctrl+I) says which are missing.
