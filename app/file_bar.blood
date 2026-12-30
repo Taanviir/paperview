@@ -21,7 +21,7 @@ pub fn head_h(s: State) -> f32 { if s.head == "" { 0.0 } else { snap(s, NAME_H) 
 pub fn says_beside(s: State) -> str {
     if beside_git(s) { return if gone_file(s) { "Deleted since the last commit" } else { "Changed since the last commit" } }
     let .Some(c) = s.compare else { return "" }
-    if c.version.is_some() { "Compared with the version from" } else { "Compared with ${shorten(base_name(c.path), 40)}" }
+    if c.version.is_some() { "Compared with the version from" } else { "Compared with ${shorten(base_name(c.path), std.num.clamp((pane_w(s) / 12.0).to_u64(), 12, 60))}" }
 }
 
 fn bar_start(s: State) -> Vec<Part> {
@@ -46,10 +46,8 @@ fn bar_end(s: State) -> Vec<Part> {
     if n == 0 { [move count] } else { [move count, button("up", "above", .CompareStep { forward: false }), button("down", "below", .CompareStep { forward: true })] }
 }
 
-priv fn says_w(s: State) -> f32 { std.f32.min(wide_as(says_beside(s)) + 8.0, std.f32.max(pane_w(s) - parts_w(bar_start(s)) - parts_w(bar_end(s)) - BAR_START - BAR_END, 0.0)) }
-
 /// Where a menu under the version's date goes.
-pub fn when_place(s: State) -> (f32, f32) { (side_room(s) + BAR_START + says_w(s), bar_h(s) + tools_h(s) + file_bar_h(s) - 2.0) }
+pub fn when_place(s: State) -> (f32, f32) { (side_room(s) + BAR_START + wide_as(says_beside(s)) * 0.85, bar_h(s) + tools_h(s) + file_bar_h(s) - 2.0) }
 
 pub fn file_bar_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let h = file_bar_h(s)
@@ -59,7 +57,7 @@ pub fn file_bar_view(s: State, mut v: ui.View<Msg>, l: Look) {
         let start = bar_start(s)
         let end = bar_end(s)
         v.row("start", ui.Box { pad: ui.Insets { left: BAR_START }, ..line }) { mut v =>
-            v.row("says", ui.Box { w: .Fixed { pt: says_w(s) }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("t", says_beside(s), text_of_size(mut v, 13.0, l.text)) }
+            v.text("says", says_beside(s), text_of_size(mut v, 13.0, l.text))
             for i in 0..start.len() { part(s, start[i], i, mut v, l) }
         }
         v.row("end", ui.Box { pad: ui.Insets { left: snap(s, pane_w(s) - parts_w(end) + 2.0 * DOCK_PAD - BAR_END) }, ..line }) { mut v => for i in 0..end.len() { part(s, end[i], i, mut v, l) } }

@@ -831,23 +831,26 @@ priv fn conflict_bar(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     let warm = Look { text: ui.Color.from_rgb(0x1f1f23, 1.0), pop: ui.Color.from_rgb(0xffffff, 1.0), panel: ui.Color.from_rgb(0xfffaf0, 1.0), line: ui.Color.from_rgb(0xdcc27a, 1.0), hover: ui.Color.with_alpha(ink, 0.1), active: ui.Color.with_alpha(ink, 0.18), ..l }
     v.row("clash", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(back, 1.0)), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
         let n = d.clash.len()
-        v.text("say", if n == 0 { "This file changed on disk while you were editing it." } else { "This file changed on disk while you were editing it. Change ${d.on_clash + 1} of $n" }, text_of_size(mut v, 13.0, ink))
+        // A narrow window says less, so that the buttons stay whole.
+        let wide = pane_w(s) - info_room(s)
+        v.text("say", if n == 0 { "This file changed on disk while you were editing it." } else if wide > 1000.0 { "This file changed on disk while you were editing it: ${d.on_clash + 1} of $n" } else if wide > 620.0 { "Changed on disk: ${d.on_clash + 1} of $n" } else { "${d.on_clash + 1} of $n" }, text_of_size(mut v, 13.0, ink))
         if n > 0 {
             word(mut v, "mine", "Keep mine", warm, .ClashTake { mine: true, all: false })
             word(mut v, "theirs", "Take disk", warm, .ClashTake { mine: false, all: false })
-            tool(mut v, "up", "above", warm, .ClashStep { forward: false })
-            tool(mut v, "down", "below", warm, .ClashStep { forward: true })
+            if n > 1 { tool(mut v, "up", "above", l, .ClashStep { forward: false }); tool(mut v, "down", "below", l, .ClashStep { forward: true }) }
         }
         v.space()
-        word(mut v, "allmine", "Keep all mine", warm, .ClashTake { mine: true, all: true })
-        word(mut v, "alltheirs", "Take all from disk", warm, .ClashTake { mine: false, all: true })
+        if n > 1 && wide > 480.0 {
+            word(mut v, "allmine", "Keep all mine", warm, .ClashTake { mine: true, all: true })
+            word(mut v, "alltheirs", "Take all from disk", warm, .ClashTake { mine: false, all: true })
+        }
     }
     if d.clash.is_empty() { return }
     let c = d.clash[d.on_clash]
     if c.theirs == 0 { return }
     let show = std.num.min(c.theirs, 5)
-    v.col("their", ui.Box { h: .Fixed { pt: 20.0 * show.to_f32() + 12.0 }, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 6.0), clip_children: true }) }) { mut v =>
-        for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { cut(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.muted)) } }
+    v.col("their", ui.Box { h: .Fixed { pt: 20.0 * show.to_f32() + 12.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if s.dark { 0x3a2326 } else { 0xffebe9 }, 1.0)), pad: ui.Insets.xy(14.0, 6.0), clip_children: true }) }) { mut v =>
+        for i in 0..show { v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { mut v => v.text("t", if i + 1 == show && c.theirs > show { "and ${c.theirs - show + 1} more lines" } else { cut(d.theirs[c.their_from + i].replace("\t", "    "), 160) }, text_of_size(mut v, 12.0, l.text)) } }
     }
 }
 
@@ -868,7 +871,7 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
         let at = d.e.caret
         v.text("at", "Line ${at.line + 1}, column ${letters_in(d.e.lines[at.line][0..at.at]) + 1}${also_said(d.e)}", text_of_size(mut v, 12.0, l.muted))
         v.space()
-        v.text("kind", type_name(path).replace(" file", ""), text_of_size(mut v, 12.0, l.muted))
+        v.text("kind", language_of(path), text_of_size(mut v, 12.0, l.muted))
         v.text("how", "$letters $ends", text_of_size(mut v, 12.0, l.muted))
     }
 }
