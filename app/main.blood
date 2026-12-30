@@ -798,6 +798,7 @@ priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) needs
 /// Draws the icons for the screen's scale and the look, when either changes.
 /// What the crew has sent back and isn't used yet.
 priv struct Crew {
+    agents: Option<Vec<agents.Place>> = .None
     sheets: Vec<(str, u64, u64, Option<paint.Bitmap>)> = []
     /// Small pictures of pages asked for that haven't come back.
     sheeting: u64 = 0
@@ -964,6 +965,7 @@ priv fn Crew.let_go(mut c: Crew, mut s: State) {
 
 priv fn Crew.take(mut c: Crew, move d: Done) {
     match move d {
+        .Agents { places } => c.agents = .Some(move places)
         .Icons { run } => c.runs.push(move run)
         .Git { run, here, repos } => c.git = .Some((run, here, move repos))
         .Preview { path, picture } => c.previews.push((path, move picture))
@@ -1847,7 +1849,13 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.git.exe = find_git()
     s.git.user = std.sys.Env.var("USERPROFILE") ?? ""
     if !looking { s.drafts = read_drafts() }
-    if !looking { s.agents.all = read_comments() }
+    if !looking {
+        s.agents.all = read_comments()
+        let kept_agents = agent_settings()
+        s.agents.on = kept_agents.on && start_agents()
+        s.agents.places = agents_in(kept_agents.connected.places)
+        if s.agents.on { let setup = agent_setup(); if must_connect(kept_agents, setup) { s.agents.busy = true; let _ = jobs.try_send(.Agents { setup: setup, on: true }) } }
+    }
     if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
     let here: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
     if here is .Some(t) {
@@ -1957,6 +1965,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if is_in != last_in || searching(s) || s.waiting > 0 || finding(s) { last_in = is_in; tidy_at = now_at + 2000000000 }
         if tidy_at > 0 && now_at > tidy_at && s.saving.is_none() && s.waiting == 0 && s.drawing == 0 { tidy_at = 0; let _ = std.mem.trim_heap() }
         if framed is .Some(now) { if now.active && !s.frame.active {
+            winshell.Host.calm()
             // Files change while the user is elsewhere. Windows says nothing of those in WSL.
             s.git.again = true
             if winshell.in_wsl(s.tree.root).is_some() && s.press.is_none() { reread_tree(mut s) }
@@ -2109,11 +2118,20 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if std.mem.take(mut crew.compared) is .Some(x) { take_compared(mut s, mut desk, move x); r.invalidate(.Main) }
         if desk.search(mut s) { r.wake_now() }
+        if std.mem.take(mut crew.agents) is .Some(places) {
+            s.agents.busy = false
+            s.agents.places = agents_in(places)
+            if s.agents.on && places.is_empty() { s.toast = "No agents were found on this PC." }
+            r.invalidate(.Main)
+        }
         if !looking {
+            for (client, line) in winshell.Host.agents_take() { answer(mut s, mut desk, client, line, std.sys.Clock.wall().ns); r.invalidate(.Main); r.wake_now() }
             if desk.place_remarks(mut s) { r.invalidate(.Main) }
             if s.agents.reading { r.wake_now() }
             follow_agents(mut s, crew.opening == "", std.sys.Clock.wall().ns)
             write_comments(mut s)
+            for (client, line) in std.mem.take(mut s.agents.out) { let _: Option<()> = try winshell.Host.agents_say(client, line); r.invalidate(.Main) }
+            if std.mem.take(mut s.agents.call) is .Some((rgb, what, flash)) { let _: Option<()> = try winshell.Host.call_attention(rgb, what, flash) }
         }
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
@@ -2426,7 +2444,15 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "What it was before couldn't be read." }
                 }
                 .UndoMove => undo_move(mut s)
-                .SwitchAgents => {}
+                .SwitchAgents => {
+                    let on = !s.agents.on
+                    let noted: Option<()> = try want_agents(on)
+                    if noted.is_none() || on && !start_agents() { let _: Option<()> = try want_agents(false); s.toast = "Agents couldn't be switched on."; continue }
+                    if !on { stop_agents() }
+                    s.agents.on = on
+                    s.agents.busy = true
+                    let _ = jobs.try_send(.Agents { setup: agent_setup(), on: on })
+                }
                 .KeepSaid => ask_file(mut s, .Pdf { of: s.path.clone(), said: true })
                 .Unmark => { if s.compare.is_none() { desk.unmark(); redraw_cells(mut s) } }
                 .PackOpen { row } => {
@@ -2603,6 +2629,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let _: Option<()> = try winshell.Host.erase(s.copies)
         return 0
     }
+    if s.agents.on { stop_agents() }
     keep_spot(mut s)
     let last = settings_of(s)
     last.place = match place { .Some(p) => p.clone(), .None => kept.place.clone() }

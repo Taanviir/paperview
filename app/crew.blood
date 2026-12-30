@@ -9,6 +9,8 @@ pub struct Places { pub files: Vec<str> = [], pub index: str = "" }
 pub struct IconRun { pub which: Strip, pub look: str, pub w: u64 = 0, pub h: u64 = 0, pub pixels: Vec<u8> = [] }
 
 pub enum Job {
+    /// Connects the agents on this computer, or lets go of them.
+    Agents { setup: AgentSetup, on: bool }
     Icons { which: Strip, scale: f32, dark: bool }
     Preview { path: str, dark: bool }
     Open { s: State, path: str }
@@ -50,6 +52,7 @@ fn Job.path(j: Job) -> str {
 }
 
 pub enum Done {
+    Agents { places: Vec<agents.Place> }
     Icons { run: IconRun }
     Preview { path: str, picture: Option<image.Image> }
     Open { file: Opened }
@@ -95,6 +98,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
         let .Ok(job) = try jobs.recv() else { return }
         winshell.Guard.on(job.path())
         let out: Done = match move job {
+            .Agents { setup, on } => .Agents { places: switch_agents(setup, on) }
             .Icons { which, scale, dark } => .Icons { run: draw_icons(which, scale, dark) }
             .Preview { path, dark } => .Preview { path: path.clone(), picture: card_picture(made, mut desk, path, dark) }
             .Open { s, path } => {
