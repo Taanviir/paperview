@@ -38,6 +38,7 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Taanviir"
 
 Var Updating
 Var Closed
+Var Took
 
 ; A running copy holds its own file, so it can't be opened for writing. An update waits for it to
 ; close. Else the user is asked to close it, as it may have a question about unsaved changes.
@@ -154,6 +155,11 @@ FunctionEnd
     ${EndIf}
     SetOutPath "$TEMP"
     RMDir /r "$INSTDIR"
+    StrCpy $Took 1
+  ${EndIf}
+  ; Links to the paperview command for WSL lead there.
+  ${If} ${FileExists} "$INSTDIR\resources\wsl\paperview"
+    StrCpy $Took 1
   ${EndIf}
 !macroend
 
@@ -167,6 +173,7 @@ Function .onInit
   ${EndIf}
   ; An update put in on closing.
   StrCpy $Closed 0
+  StrCpy $Took 0
   ClearErrors
   ${GetOptions} $R8 "--stay-closed" $R9
   ${IfNot} ${Errors}
@@ -196,6 +203,10 @@ Section
   File "${DIST}\LICENSES.txt"
   SetOutPath "$INSTDIR\wsl"
   File "wsl\paperview"
+  ${If} $Took == 1
+    SetOutPath "$INSTDIR\resources\wsl"
+    File "wsl\paperview"
+  ${EndIf}
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   nsExec::Exec '"${EXE}" --write-icons "$INSTDIR\icons"'
@@ -275,6 +286,9 @@ Section "un.Paperview"
   RMDir "$INSTDIR\icons"
   Delete "$INSTDIR\wsl\paperview"
   RMDir "$INSTDIR\wsl"
+  Delete "$INSTDIR\resources\wsl\paperview"
+  RMDir "$INSTDIR\resources\wsl"
+  RMDir "$INSTDIR\resources"
   RMDir "$INSTDIR"
   RMDir /r "$LOCALAPPDATA\${APP}\update"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
