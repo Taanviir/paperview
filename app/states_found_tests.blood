@@ -1,5 +1,5 @@
-/// Wrong combinations of `State` that can be reached today, from the review in `.work/review/states.md`. Each test
-/// passes while its bug is there: whoever fixes one turns its last assertion round.
+/// Combinations of `State` that were wrong and could be reached: what's shown, what's in front, what has the keys, and
+/// what's left over or comes in late.
 namespace paperview
 
 priv fn a_pdf(n: u64) -> State {
@@ -116,14 +116,14 @@ test "keys don't get past the signature's dialog" {
     assert s.over is .None && s.pdf.on
 }
 
-test "found: putting away the bar for marking up goes on taking letters" {
+test "putting away the bar for marking up ends the typing" {
     let s = a_pdf(1)
     s.what = .Word
     s.signable = true
     send(mut s, .MarkUp)
     send(mut s, .AddText { date: false })
     send(mut s, .MarkUp)
-    assert !marking(s) && s.picked.is_none() && is_typing(s)
+    assert !marking(s) && s.picked.is_none() && !is_typing(s) && s.stamps.len() == 1
 }
 
 test "a question over the text that's edited has the keys" {
@@ -320,13 +320,13 @@ test "a page beside the open file goes from under the settings" {
     assert s.beside[0].covered
 }
 
-test "found: thinking about comparing closes the second file" {
+test "the second file stays until there's one to compare with" {
     let s = a_pdf(3)
     s.beside.push(State { path: "/d/a.pdf", aside: true })
     s.pair = true
     send(mut s, .CompareWith)
     send(mut s, .Escape)
-    assert !s.pair && s.compare.is_none()
+    assert s.pair && s.beside.len() == 1
 }
 
 test "a presentation goes back to a full screen" {
@@ -343,7 +343,7 @@ test "a presentation goes back to a full screen" {
     assert s.screen == .Window
 }
 
-test "found: Esc while a box is being drawn makes a form's field of it" {
+test "Esc while a box is being drawn takes it back" {
     let s = a_pdf(1)
     s.fit = false
     s.pdf.on = true
@@ -351,9 +351,12 @@ test "found: Esc while a box is being drawn makes a form's field of it" {
     send(mut s, .Pdf { act: .Pick { tool: .Box } })
     let (x, y) = (page_left(s, 0) + 100.0, top_of(s, 0) + 100.0)
     send(mut s, .Point { x: x, y: y, clicks: 1 })
-    send(mut s, .Escape)
     send(mut s, .Point { x: x + 80.0, y: y + 60.0, clicks: 0 })
-    assert s.stamps.len() == 1 && s.stamps[0].kind is .Field { .. }
+    assert s.stamps.len() == 1
+    send(mut s, .Escape)
+    send(mut s, .Point { x: x + 90.0, y: y + 70.0, clicks: 0 })
+    send(mut s, .PointUp)
+    assert s.stamps.is_empty() && !s.changed && !can_undo(s) && s.pdf.tool == .Box
 }
 
 // ---- left over ----
@@ -401,6 +404,61 @@ test "an agent's file doesn't take a signature that's being drawn away" {
     send(mut s, .Sign)
     send(mut s, .PadPoint { x: 5.0, y: 5.0, down: true })
     assert in_the_middle(s)
+}
+
+test "a signature that's being drawn is there again after Cancel at the question about unsaved work" {
+    let s = a_pdf(1)
+    s.signable = true
+    s.changed = true
+    send(mut s, .Sign)
+    send(mut s, .PadPoint { x: 5.0, y: 5.0, down: true })
+    send(mut s, .Close)
+    assert leaving(s) == .Some(.Quit)
+    send(mut s, .Escape)
+    assert s.over is .Sign(p) && p.strokes.len() == 1 && p.stale
+}
+
+test "a video on a slide stops when the presentation goes on" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/tmp/a.mp4", media.Clip { duration: 9.0 })
+        let s = a_pdf(2)
+        send(mut s, .Present)
+        assert start_clip(mut s, "/tmp/a.mp4", 0, page.Link { x: 1.0, y: 1.0, w: 9.0, h: 9.0, url: "" })
+        send(mut s, .PresentStep { forward: true })
+        assert s.todo == [Todo.ClipDo { ask: .Shut }]
+    }
+}
+
+test "text beside the open file is read again when the look changes" {
+    let s = a_pdf(1)
+    s.beside.push(State { path: "/d/n.txt", aside: true, what: .Text, seen: "1" })
+    s.pair = true
+    fit_aside(mut s)
+    assert s.beside[0].seen == "1"
+    s.dark = !s.dark
+    fit_aside(mut s)
+    assert s.beside[0].seen == AGAIN
+}
+
+test "a file that's changed or taken away by another program is said once" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/b.pdf", b"one")?
+        let s = a_pdf(1)
+        s.seen = stamp_of(s.path)
+        s.changed = true
+        std.sys.Fs.write("/d/b.pdf", b"other")?
+        for wants in ["changed b.pdf", "", "moved or deleted", ""] {
+            if wants.starts_with("moved") { std.sys.Fs.remove("/d/b.pdf")? }
+            s.toast = ""
+            check_disk(mut s)
+            assert s.toast.contains(wants) && (wants == "") == (s.toast == "") && s.todo.is_empty()
+        }
+        s.changed = false
+        std.sys.Fs.write("/d/b.pdf", b"back")?
+        check_disk(mut s)
+        assert s.todo == [Todo.Reload]
+    }
 }
 
 // ---- answers from elsewhere ----

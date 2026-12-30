@@ -768,6 +768,8 @@ pub struct State {
     pub drop_copy: str = ""
     pub drop_drafts: bool = false
     pub aloud: Option<Aloud> = .None
+    /// The signature that was being drawn when closing the window asked about something else.
+    pub pad_kept: Option<Pad> = .None
     /// The signature pad's picture on the graphics card.
     pub pad_image: ui.ImageId = ui.ImageId.none()
     pub quick: Option<Quick> = .None
@@ -1145,7 +1147,6 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .DeepPick { index } => deep_go(mut s, index)
         .CompareWith => {
             if s.compare.is_some() { end_compare(mut s); return }
-            shut_aside(mut s)
             if !(shows(s) is .File | .Sheet) || s.doc.pages.is_empty() && s.table.is_none() { return }
             s.quick = .Some(Quick { without: s.path.clone(), ..start_quick(root_beside(s), s.tree.rules) })
             cmds.focus(quick_field())
@@ -1164,7 +1165,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CloseFile if s.folder.is_some() => { if s.path != "" { leave_folder(mut s) } }
         .CloseFile => { if s.changed { s.over = .Leave(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
         .Reload => { if s.path != "" && !s.changed { s.todo.push(.Reload) } }
-        .CheckDisk => { if s.path != "" && !s.changed && s.edit.is_none() && s.playing.is_none() { s.todo.push(.CheckDisk) } }
+        .CheckDisk => { if s.path != "" && s.edit.is_none() && s.playing.is_none() { s.todo.push(.CheckDisk) } }
         .Keys => { leave_screen(mut s); s.all_keys = false; s.sheet = match s.sheet { .Keys { settings } => if settings { Sheet.Settings { news: false } } else { .None }, .Settings { .. } => .Keys { settings: true }, .None => .Keys { settings: false } } }
         .FullScreen if s.looking => on(mut s, .GlanceLarge, mut cmds)
         .FullScreen => { if s.screen == .Window { s.screen = .Full } else if s.screen == .Full { s.screen = .Window } else { leave_screen(mut s) } }
@@ -1486,6 +1487,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if can_change(s) && !s.pdf.on { pdf_act(mut s, .Open) }
             s.pdf.tool = .Text
             s.tool = after_pad(s)
+            s.pad_kept = .None
             s.over = if s.over is .Sign(_) { .None } else { .Sign(Pad {}) }
         }
         .PadLoad => s.todo.push(.PadLoad)
@@ -1785,6 +1787,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.saving is .Some(c) && !c.print { s.quit_after = true; s.toast = "Closing once ${base_name(c.to)} is saved."; return }
             if !s.changed && s.drafts.is_empty() { s.quitting = true; return }
             s.quick = .None
+            s.pad_kept = take_pad(mut s)
             s.over = .Leave(.Quit)
         }
         .Point { x, y, clicks } => { if clicks > 0 { off_list(mut s) }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; if clicks == 0 && s.grip.is_some() { pull_to(mut s, x, y) } else { point(mut s, x, y, clicks) }; if clicks > 0 { refocus(s, mut cmds) } }
@@ -1978,7 +1981,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.tip = .None
             s.tool = if marking(s) { .None } else { .Ready }
             s.keyboard = .Page
-            s.picked = .None
+            let_go(mut s)
         }
         .Pen => { s.tool = if s.tool is .Pen { .Ready } else { .Pen }; if s.tool is .Pen && s.selected.is_some() { on(mut s, .Highlight, mut cmds) } }
         .AskAgain { kind, text, wrong } => {
@@ -2197,6 +2200,8 @@ pub fn show_presented(mut s: State) {
     s.scroll = top_of(s, slide_at(s)) - (s.win_h - s.leaves[slide_at(s)].h * shown_zoom(s)) / 2.0
     s.scroll_x = 0.0
     note_zoom(mut s)
+    // What plays on a slide stops with it.
+    if s.clip is .Some(c) { if c.page != slide_at(s) { s.todo.push(.ClipDo { ask: .Shut }) } }
 }
 
 /// A menu or a dialog is open, and everything behind it waits.
@@ -2369,6 +2374,7 @@ priv fn stay(mut s: State) {
             .None => {}
         }
     }
+    if std.mem.take(mut s.pad_kept) is .Some(p) { p.stale = true; s.over = .Sign(move p) }
 }
 
 /// Where the user is going, while being asked about unsaved work.

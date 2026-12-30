@@ -138,7 +138,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     let stand = stand_in(s, path)
     close_file(mut s, mut r, mut desk)
     // A menu and a signature being drawn are for this file, also when that's read again.
-    if path != s.path { let _ = take_menu(mut s); let _ = take_pad(mut s) }
+    if path != s.path { let _ = take_menu(mut s); let _ = take_pad(mut s); s.pad_kept = .None }
     s.path = path.clone()
     let pages = (kind_of(path) == .Web || kind_of(path) == .Mail) && webview.Host.available()
     // Without a browser engine its code is what there is to see.
@@ -203,6 +203,18 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
             } catch { _ => s.note = cannot_play(s) }
         }
     }
+}
+
+/// Whether another program changed the open file or took it away. That's said once when there's nothing else to do about it.
+priv fn check_disk(mut s: State) needs { std.sys.Fs } {
+    let now = stamp_of(s.path)
+    if s.seen == "" { return }
+    if now == s.seen { s.told = ""; return }
+    if now != "" && !s.changed { s.todo.push(.Reload); return }
+    let state = if now == "" { "gone" } else { now.clone() }
+    if s.told == state { return }
+    s.told = state
+    s.toast = if now == "" { "${base_name(s.path)} was moved or deleted." } else { "Another program changed ${base_name(s.path)}. Save your changes, then press F5 to see it." }
 }
 
 /// Whether there's something of the file to see.
@@ -2370,7 +2382,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
         if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files, done) } else { draw_pages(mut s, mut r, mut desk) }
-        if s.pair && now_at - beside_at > 1500000000 { beside_at = now_at; renew_aside(mut s, mut r, mut desk, mut second) }
+        if s.pair && (now_at - beside_at > 1500000000 || s.beside[0].seen == AGAIN) { beside_at = now_at; renew_aside(mut s, mut r, mut desk, mut second) }
         fit_aside(mut s)
         do_aside(mut s, mut second)
         if s.pair {
@@ -2609,6 +2621,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         s.quick = .None
                         // Behind the cards a video stops, and music goes on.
                         if s.playing is .Some(p) { if p.now.has_video { ask_player(mut s, .Pause) } }
+                        ask_clip(mut s, .Player { ask: .Pause })
                     } else { s.toast = "${folder_name(dir)} can't be opened." }
                 }
                 .Aside { path } => { leave_screen(mut s); start_aside(mut s, mut r, mut desk, mut second, path) }
@@ -2628,10 +2641,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     read_again(mut s, mut r, mut desk, mut second)
                     if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                 }
-                .CheckDisk => {
-                    let now = stamp_of(s.path)
-                    if now != "" && s.seen != "" && now != s.seen { s.todo.push(.Reload) }
-                }
+                .CheckDisk => check_disk(mut s)
                 .CloseFile => shut_file(mut s, mut r, mut desk)
                 .Edit => {
                     leave_screen(mut s)
