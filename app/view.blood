@@ -135,17 +135,26 @@ fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Inse
 }
 
 /// Under its button, or over one that's low in the window, and never past the window's sides.
+/// What's too long for one line goes on in the next.
 pub fn tip_box(s: State, t: Tip) -> (f32, f32, f32, f32) {
-    let w = letters_in(t.text).to_f32() * 6.4 + 18.0
+    let all = letters_in(t.text).to_f32() * 6.4
+    let lines = if all <= TIP_WIDE { 1.0 } else { (all / TIP_WIDE).ceil() }
+    let w = std.f32.min(all, TIP_WIDE) + 18.0
+    let h = 8.0 + 17.0 * lines
     let x = std.f32.max(std.f32.min(t.x + t.w / 2.0 - w / 2.0, s.win_w - w - 6.0), 6.0)
     // Over a button in the toolbar, clear of it.
-    (x, if t.y + t.h + 40.0 > s.win_h { t.y - 38.0 } else { t.y + t.h + 5.0 }, w, 25.0)
+    (x, if t.y + t.h + h + 15.0 > s.win_h { t.y - h - 13.0 } else { t.y + t.h + 5.0 }, w, h)
 }
 
+priv const TIP_WIDE: f32 = 540.0
+
 priv fn tip_view(s: State, t: Tip, mut v: ui.View<Msg>, l: Look) {
-    let (x, y, w, _) = tip_box(s, t)
+    let (x, y, w, h) = tip_box(s, t)
     v.row("tip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 25.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.text), radius: 5.0 }) }) { mut v => v.text("n", t.text, text_of_size(mut v, 11.5, l.panel)) }
+        v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.text), radius: 5.0 }) }) { mut v =>
+            let ink = text_of_size(mut v, 11.5, l.panel)
+            if h < 30.0 { v.text("n", t.text, ink) } else { v.text_box("n", t.text, .Fixed { pt: w - 18.0 }, .Hug, ink) }
+        }
     }
 }
 
