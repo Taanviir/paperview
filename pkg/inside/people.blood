@@ -1,0 +1,44 @@
+/// Who an email is from and to.
+namespace inside
+
+/// A header such as `"Smith, John" <john@a.example>, team@b.example` as it reads best, without quotes that only keep a
+/// name together, and with the people of a group instead of its name.
+priv fn people(raw: [u8]) -> str {
+    let out: Vec<str> = []
+    let name: Vec<u8> = []
+    let aside: Vec<u8> = []
+    let address = ""
+    let i: u64 = 0
+    while i <= raw.len() {
+        let c: u8 = if i < raw.len() { raw[i] } else { ',' }
+        i += 1
+        if c == '"' || c == '(' {
+            let end: u8 = if c == '"' { '"' } else { ')' }
+            let deep: u64 = 1
+            while i < raw.len() {
+                if raw[i] == '(' && c == '(' { deep += 1 }
+                if raw[i] == end { deep -= 1; if deep == 0 { break } }
+                if raw[i] == '\\' && i + 1 < raw.len() { i += 1 }
+                if c == '"' { name.push(raw[i]) } else { aside.push(raw[i]) }
+                i += 1
+            }
+            i = std.num.min(i + 1, raw.len())
+        } else if c == '<' {
+            let from = i
+            while i < raw.len() && raw[i] != '>' { i += 1 }
+            address = std.text.from_utf8_lossy(std.bytes.trim_ascii(raw[from..i]))
+            i = std.num.min(i + 1, raw.len())
+        } else if c == ':' && address == "" && !name.contains('@') { name.clear() }
+        else if c == ',' || c == ';' {
+            let called = words(std.bytes.trim_ascii(name))
+            // The old way round: john@a.example (John Smith)
+            if address == "" && called.contains("@") { address = called; called = words(std.bytes.trim_ascii(aside)) }
+            let one = if called != "" && address != "" && called != address { "$called <$address>" } else if called != "" { called } else { address }
+            if one != "" { out.push(one) }
+            name.clear()
+            aside.clear()
+            address = ""
+        } else { name.push(c) }
+    }
+    std.text.join(out, ", ")
+}

@@ -1,0 +1,78 @@
+/// When an email was sent.
+namespace inside
+
+priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+priv fn whole(s: str) -> Option<i64> { let n: Option<i64> = try std.num.parse_i64(s); n }
+
+/// The parts of a date with its time, zone and year each by itself, whichever way it's written: "Thu, 25 Dec 2025
+/// 17:12:00 +0400", "Dec 25, 2025 5:12 PM", "Thu Dec 25 17:12:00 2025" or "2025-12-25T17:12:00Z".
+priv fn date_parts(s: str) -> Vec<str> {
+    let text = s.trim().clone()
+    let b: [u8] = text
+    if b.len() >= 16 && b[4] == '-' && b[7] == '-' && b[13] == ':' {
+        let month = whole(text[5..7]) ?? 0
+        if month < 1 || month > 12 || !text.is_char_boundary(10) || !text.is_char_boundary(11) { return [] }
+        let end: u64 = 11
+        while end < b.len() && (b[end] == ':' || b[end] == '.' || b[end] >= '0' && b[end] <= '9') { end += 1 }
+        let dot: Option<u64> = try text.find(".")
+        let clock = text[11..std.num.min(dot ?? end, end)].clone()
+        let zone = text[end..b.len()].clone()
+        return [text[8..10].clone(), MONTHS[(month - 1).to_u64()].clone(), text[0..4].clone(), clock, zone.replace(":", "").replace(" ", "")]
+    }
+    [p.clone() for p in text.replace(",", " ").replace("\t", " ").split(" ") if p != ""]
+}
+
+priv fn is_zone(z: str) -> bool { let n = z.len(); n == 5 && (z.starts_with("+") || z.starts_with("-")) || n >= 1 && n <= 5 && z.upper() == z && !(z.upper() == "AM" || z.upper() == "PM") && z.byte(0) >= 'A' && z.byte(0) <= 'Z' }
+
+/// Whether a date says what part of the world its time is in.
+fn has_zone(s: str) -> bool {
+    let parts = date_parts(s)
+    let timed = false
+    for p in parts { if timed && is_zone(p) { return true }; if p.contains(":") { timed = true } }
+    false
+}
+
+/// A date in seconds since 1970. Without a zone it counts as if it were in Greenwich.
+fn seconds_of(s: str) -> Option<i64> {
+    let parts = date_parts(s)
+    let at: Option<u64> = .None
+    let month: i64 = 0
+    for i in 0..parts.len() { for k in 0..12u64 { if at.is_none() && parts[i].lower().starts_with(MONTHS[k]) { at = .Some(i); month = k.to_i64() + 1 } } }
+    let .Some(i) = at else { return .None }
+    // The day is before the month, or after it. The time can come before the year.
+    let day: Option<i64> = if i > 0 { whole(parts[i - 1]) } else { .None }
+    let next = i + 1
+    if day.is_none() && next < parts.len() { day = whole(parts[next]); next += 1 }
+    let .Some(d) = day else { return .None }
+    let year: Option<i64> = .None
+    let time: Vec<i64> = []
+    let zone: i64 = 0
+    let half: i64 = 0
+    for k in next..parts.len() {
+        let p = parts[k]
+        if p.contains(":") && time.is_empty() { for t in p.split(":") { time.push(std.num.clamp(whole(t) ?? 0, 0, 60)) } }
+        else if p.upper() == "AM" { half = 1 } else if p.upper() == "PM" { half = 2 }
+        else if year.is_none() && !p.starts_with("+") && !p.starts_with("-") && whole(p).is_some() { year = whole(p) }
+        else if !time.is_empty() && is_zone(p) && zone == 0 {
+            let n: Option<i64> = if p.len() == 5 && (p.starts_with("+") || p.starts_with("-")) { whole(p[1..5]) } else { .None }
+            zone = if n is .Some(v) { (v / 100 * 60 + v % 100) * 60 * (if p.starts_with("-") { -1 } else { 1 }) }
+                else { match p.upper() { "EST" => -18000, "EDT" => -14400, "CST" => -21600, "CDT" => -18000, "MST" => -25200, "MDT" => -21600, "PST" => -28800, "PDT" => -25200, _ => 0 } }
+        }
+    }
+    let .Some(y) = year else { return .None }
+    if time.is_empty() { return .None }
+    if y < 50 { y += 2000 } else if y < 1000 { y += 1900 }
+    if d < 1 || d > 31 || y < 1900 || y > 9999 { return .None }
+    // Days since 1970, counting years from March so that the leap day comes last.
+    let yy = if month <= 2 { y - 1 } else { y }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + d - 1
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+    let hours = time[0]
+    if half > 0 { hours = hours % 12 + (if half == 2 { 12 } else { 0 }) }
+    let minutes = if time.len() > 1 { time[1] } else { 0 }
+    let secs = if time.len() > 2 { time[2] } else { 0 }
+    .Some(days * 86400 + hours * 3600 + minutes * 60 + secs - zone)
+}

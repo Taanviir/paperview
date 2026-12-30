@@ -246,7 +246,7 @@ Charts and pictures in a sheet don't show.
 
 An email shows who wrote it, when, the message and what's attached. Click an attachment to open it. Pictures that would load from the internet are left out, since they tell the sender you read it.
 
-A zip shows what's in it. Click a file to open it. Nothing else is unpacked, and files locked with a password can't be opened.
+A zip shows what's in it, up to 20,000 files. Click a file to open it. Nothing else is unpacked, and files locked with a password can't be opened.
 
 A file opened from either is a copy that goes when Paperview closes, so it can't be edited. **Open in its usual app** first asks where to save a copy, and opens that one. Alt+↑ goes back to the email or zip. **Save** and **Export PDF** suggest your Downloads folder.
 
@@ -268,7 +268,7 @@ Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the sp
 
 ## Videos and music
 
-They go on from where you stopped. Space or a click pauses, and a double-click or F fills the screen. Ctrl+↑ and Ctrl+↓ change the speed, M mutes and C turns subtitles on or off. Subtitles come from a .srt or .vtt file with the same name as the video.
+They go on from where you stopped. Space or a click pauses, and a double-click or F fills the screen. Ctrl+↑ and Ctrl+↓ change the speed, M mutes and C turns subtitles on or off. Subtitles come from a .srt or .vtt file with the same name as the video. If the PC can't show a video's picture, the page says so and plays the sound.
 
 Paperview plays what Windows can, or GStreamer on Linux. If it can't play one, it says so.
 

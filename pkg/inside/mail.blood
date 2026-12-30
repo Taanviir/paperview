@@ -22,6 +22,8 @@ pub struct Mail {
     pub cc: str = ""
     /// When it was sent, in seconds since 1970.
     pub date: Option<i64> = .None
+    /// The date doesn't say what part of the world it's from, so it's shown as it is.
+    pub no_zone: bool = false
     pub html: str = ""
     pub text: str = ""
     pub parts: Vec<Part> = []
@@ -58,6 +60,13 @@ priv fn heads_of(b: [u8]) -> (Vec<Head>, u64) {
 }
 
 priv fn head(all: Vec<Head>, name: str) -> Vec<u8> { for h in all { if h.name == name { return h.raw.clone() } }; [] }
+
+/// Several headers of one name, which some programs write for several people.
+priv fn heads(all: Vec<Head>, name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for h in all { if h.name == name { if out.len() > 0 { out.push(',') }; out.push_bytes(h.raw) } }
+    out
+}
 
 priv fn hex_digit(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'A' && b <= 'F' { .Some(b - 55) } else if b >= 'a' && b <= 'f' { .Some(b - 87) } else { .None } }
 
@@ -134,10 +143,10 @@ priv fn words(raw: [u8]) -> str {
     out.replace("\r", "").replace("\n", " ").trim().clone()
 }
 
-/// A header such as `text/html; charset=utf-8`: what comes first, and one of the rest by name.
+/// A header such as `text/html; charset=utf-8 (a remark)`: what comes first, and one of the rest by name.
 priv fn first_of(raw: [u8]) -> str {
     let n: u64 = 0
-    while n < raw.len() && raw[n] != ';' { n += 1 }
+    while n < raw.len() && raw[n] != ';' && raw[n] != '(' { n += 1 }
     std.text.from_utf8_lossy(std.bytes.trim_ascii(raw[0..n])).lower()
 }
 
@@ -206,13 +215,16 @@ priv struct Said { html: str = "", text: str = "" }
 
 fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
-/// Lines a program broke to fit, joined again.
-priv fn unfolded(s: str) -> str {
+/// Lines a program broke to fit, joined again. `tight` when the space at a line's end only says that it goes on.
+priv fn unfolded(s: str, tight: bool) -> str {
     let out = ""
     for line in s.split("\n") {
         let l = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
-        out.push(l)
-        if !l.ends_with(" ") || l == "-- " { out.push("\n") }
+        // A space at the start only keeps the line from looking like something else.
+        if l.starts_with(" ") { l = l[1..l.len()].clone() }
+        let ends = !l.ends_with(" ") || l == "-- "
+        out.push(if tight && !ends { l[0..l.len() - 1].clone() } else { l })
+        if ends { out.push("\n") }
     }
     out
 }
@@ -275,7 +287,7 @@ priv fn read_part(b: [u8], deep: u64, mut m: Mail) -> Said {
         let text = text_of(plain, letters.page_named(param(how, "charset")))
         if text.trim() != "" { m.told.push(kind) }
         if kind == "text/html" { return Said { html: text } }
-        return Said { text: if param(how, "format").lower() == "flowed" { unfolded(text) } else { text } }
+        return Said { text: if param(how, "format").lower() == "flowed" { unfolded(text, param(how, "delsp").lower() == "yes") } else { text } }
     }
     if name == "" { name = match kind { "message/rfc822" => "Email.eml", "text/calendar" => "Invitation.ics", _ => if kind.starts_with("image/") { "Picture.${kind[6..kind.len()]}" } else { "Attachment" } } }
     let id = std.text.from_utf8_lossy(head(all, "content-id")).trim().clone()
@@ -284,50 +296,18 @@ priv fn read_part(b: [u8], deep: u64, mut m: Mail) -> Said {
     Said {}
 }
 
-priv const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-
-/// Seconds since 1970 of a date such as "Thu, 25 Dec 2025 17:12:00 +0400".
-fn seconds_of(s: str) -> Option<i64> {
-    let parts: Vec<str> = []
-    for p in s.replace(",", " ").replace("\t", " ").split(" ") { if p != "" { parts.push(p.clone()) } }
-    let at: Option<u64> = .None
-    let month: i64 = 0
-    for i in 1..parts.len() { for k in 0..12u64 { if at.is_none() && parts[i].lower().starts_with(MONTHS[k]) { at = .Some(i); month = k.to_i64() + 1 } } }
-    let .Some(i) = at else { return .None }
-    if i + 2 >= parts.len() { return .None }
-    let day: Option<i64> = try std.num.parse_i64(parts[i - 1])
-    let year: Option<i64> = try std.num.parse_i64(parts[i + 1])
-    let .Some(d) = day else { return .None }
-    let .Some(y) = year else { return .None }
-    if y < 50 { y += 2000 } else if y < 1000 { y += 1900 }
-    if d < 1 || d > 31 || y < 1900 || y > 9999 { return .None }
-    let time: Vec<i64> = []
-    for t in parts[i + 2].split(":") { let n: Option<i64> = try std.num.parse_i64(t); time.push(std.num.clamp(n ?? 0, 0, 60)) }
-    let zone: i64 = 0
-    if i + 3 < parts.len() {
-        let z = parts[i + 3].clone()
-        let n: Option<i64> = if z.len() == 5 && (z.starts_with("+") || z.starts_with("-")) { try std.num.parse_i64(z[1..5]) } else { .None }
-        if n is .Some(v) { zone = (v / 100 * 60 + v % 100) * 60 * (if z.starts_with("-") { -1 } else { 1 }) }
-        else { zone = match z.upper() { "EST" => -18000, "EDT" => -14400, "CST" => -21600, "CDT" => -18000, "MST" => -25200, "MDT" => -21600, "PST" => -28800, "PDT" => -25200, _ => 0 } }
-    }
-    // Days since 1970, counting years from March so that the leap day comes last.
-    let yy = if month <= 2 { y - 1 } else { y }
-    let era = yy / 400
-    let yoe = yy - era * 400
-    let doy = (153 * ((month + 9) % 12) + 2) / 5 + d - 1
-    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
-    let hours = if time.len() > 0 { time[0] } else { 0 }
-    let minutes = if time.len() > 1 { time[1] } else { 0 }
-    let secs = if time.len() > 2 { time[2] } else { 0 }
-    .Some(days * 86400 + hours * 3600 + minutes * 60 + secs - zone)
-}
-
 pub fn read_eml(b: [u8]) -> Mail fails { Error } {
     let (all, _) = heads_of(b)
     let known = false
     for h in all { if " from to subject date received mime-version content-type message-id return-path ".contains(" ${h.name} ") { known = true } }
-    if !known { fail .Malformed }
-    let m = Mail { subject: words(head(all, "subject")), from: words(head(all, "from")), to: words(head(all, "to")), cc: words(head(all, "cc")), date: seconds_of(std.text.from_utf8_lossy(head(all, "date"))) }
+    // One with only other headers has nothing else before its text.
+    let plain = all.len() > 0
+    for h in all { for c in std.bytes.of_str(h.name) { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { plain = false } } }
+    if !known && !plain { fail .Malformed }
+    let m = Mail { subject: words(head(all, "subject")), from: people(head(all, "from")), to: people(heads(all, "to")), cc: people(heads(all, "cc")) }
+    let when = std.text.from_utf8_lossy(head(all, "date"))
+    m.date = seconds_of(when)
+    m.no_zone = !has_zone(when)
     let said = read_part(b, 0, mut m)
     m.html = said.html.clone()
     m.text = said.text.clone()

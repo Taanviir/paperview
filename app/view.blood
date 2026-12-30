@@ -1191,6 +1191,7 @@ priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
             } else if !p.now.has_video {
                 icon(mut v, "note", LARGE, l.art, .Large, file_art(s.path))
                 v.text("song", from_left(base_name(s.path)), text_of_size(mut v, 16.0, l.text))
+                if p.now.ready && is_film(s.path) { v.text("why", "Only the sound plays here: this PC can't decode the picture.", text_of_size(mut v, 13.0, l.muted)) }
             }
         }
         v.on_input { move e =>
@@ -1218,11 +1219,16 @@ pub fn times(n: f64) -> str {
     if h % 100 == 0 { "${h / 100}x" } else if h % 10 == 0 { "${h / 100}.${h / 10 % 10}x" } else { "${h / 100}.${h / 10 % 10}${h % 10}x" }
 }
 
-/// The words to show now.
+/// The words to show now. Where two overlap, the one that began first is at the bottom.
 pub fn cue_at(p: Playing) -> Option<str> {
     let t = p.now.position
-    for c in p.cues { if c.start > t { break }; if t < c.end { return .Some(c.text.clone()) } }
-    .None
+    let out = ""
+    let n: u64 = 0
+    for c in p.cues {
+        if c.start > t || n == 4 { break }
+        if t < c.end { out = if n == 0 { c.text.clone() } else { "${c.text}\n$out" }; n += 1 }
+    }
+    if n == 0 { .None } else { .Some(out) }
 }
 
 fn slider(key: str, w: f32, share: f32, mut v: ui.View<Msg>, l: Look, send: |f32| -> Msg) {
