@@ -1239,6 +1239,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             if s.over is .Menu(m) { let at = m.on; on(mut s, .MenuPick { index: at }, mut cmds); return }
             if (s.over is .Ask(_)) { on(mut s, .AskDone, mut cmds); return }
+            if (s.over is .Sign(_)) { on(mut s, .PadDone, mut cmds); return }
             if s.over is .Move(p) { let at = p.on; panel_go(mut s, at); return }
             if leaving(s).is_some() { on(mut s, .Save, mut cmds); return }
             // Deleting for good takes a click.
@@ -1273,7 +1274,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.paging.is_some() { s.paging = .None }
             else if s.link.is_some() { s.link = .None }
             else if s.clip.is_some() { s.todo.push(.ClipDo { ask: .Shut }) }
-            else if s.tool is .Sign(_) { s.tool = after_pad(s) }
             else if escape_pdf(mut s) {}
             else if marking(s) { on(mut s, .MarkUp, mut cmds) }
             else if s.aloud.is_some() { s.aloud = .None }
@@ -1350,13 +1350,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let_go(mut s)
             if can_change(s) && !s.pdf.on { pdf_act(mut s, .Open) }
             s.pdf.tool = .Text
-            s.tool = if s.tool is .Sign(_) { after_pad(s) } else { .Sign(Pad {}) }
+            s.tool = after_pad(s)
+            s.over = if s.over is .Sign(_) { .None } else { .Sign(Pad {}) }
         }
         .PadLoad => s.todo.push(.PadLoad)
-        .PadKeep => { if take_pad(mut s) is .Some(p) { p.keep = !p.keep; s.tool = .Sign(move p) } }
+        .PadKeep => { if take_pad(mut s) is .Some(p) { p.keep = !p.keep; s.over = .Sign(move p) } }
         .KeptUse { index } => {
             if index >= s.kept.len() { return }
-            if s.tool is .Sign(_) { s.tool = .Ready }
+            let _ = take_pad(mut s)
             let pic = s.kept[index].picture.clone()
             place_signature(mut s, pic)
         }
@@ -1544,20 +1545,19 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     if p.strokes[last].len() < 5000 { p.strokes[last].push((x, y)) }
                 }
                 p.stale = true
-                s.tool = .Sign(move p)
+                s.over = .Sign(move p)
             }
         }
-        .PadUp => { if take_pad(mut s) is .Some(p) { p.down = false; s.tool = .Sign(move p) } }
-        .PadOver { index } => { if take_pad(mut s) is .Some(p) { p.over = index; s.tool = .Sign(move p) } }
-        .PadClear => { if take_pad(mut s) is .Some(p) { p.strokes.clear(); p.loaded = .None; p.stale = true; s.tool = .Sign(move p) } }
-        .PadDone => { if s.tool is .Sign(p) { if p.strokes.len() > 0 || p.loaded.is_some() { s.todo.push(.KeepSignature) } else { s.toast = "Draw a signature first, or pick one you saved." } } }
+        .PadUp => { if take_pad(mut s) is .Some(p) { p.down = false; s.over = .Sign(move p) } }
+        .PadOver { index } => { if take_pad(mut s) is .Some(p) { p.over = index; s.over = .Sign(move p) } }
+        .PadClear => { if take_pad(mut s) is .Some(p) { p.strokes.clear(); p.loaded = .None; p.stale = true; s.over = .Sign(move p) } }
+        .PadDone => { if s.over is .Sign(p) { if p.strokes.len() > 0 || p.loaded.is_some() { s.todo.push(.KeepSignature) } else { s.toast = "Draw a signature first, or pick one you saved." } } }
         .AddText { date } => {
             if !s.signable { return }
             let text = if date { s.today.clone() } else { "Text" }
             let_go(mut s)
             let look = s.pdf.words.clone()
             add_stamp(mut s, .Text { text: text, look: look }, 60.0, 16.0, page.Picture { w: 0, h: 0, rgba: [] })
-            if s.tool is .Sign(_) { s.tool = after_pad(s) }
             s.pdf.tool = .Text
             if !date { if s.picked is .Some(k) { type_on(mut s, k, .None, .None) } }
             refocus(s, mut cmds)
@@ -1566,7 +1566,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !can_note(s) { return }
             let_go(mut s)
             add_stamp(mut s, .Note { text: "" }, pdfsave.NOTE_SIDE, pdfsave.NOTE_SIDE, page.Picture { w: 0, h: 0, rgba: [] })
-            if s.tool is .Sign(_) { s.tool = after_pad(s) }
             s.pdf.tool = .Text
             into_box(mut s)
             cmds.focus(dock_field("t"))
@@ -1979,8 +1978,8 @@ pub fn toast_of(s: State) -> str {
 @derive(Copy, Eq, Show)
 pub enum What { Pages, Picture, Word, Slides, Text }
 
-/// Adding to the page: nothing picked yet, highlighting what's selected, or drawing a signature.
-pub enum Tool { None, Ready, Pen, Sign(Pad) }
+/// Adding to the page: nothing picked yet, or highlighting what's selected.
+pub enum Tool { None, Ready, Pen }
 
 /// What's left once a signature's picked: a PDF's own tools, or the bar for marking up.
 pub fn after_pad(s: State) -> Tool { if s.pdf.on { .None } else { .Ready } }
@@ -1991,12 +1990,12 @@ pub fn can_change(s: State) -> bool { s.what == .Pages && kind_of(s.path) == .Pd
 pub fn marking(s: State) -> bool { !(s.tool is .None) }
 /// Lets go of the pad's picture once the pad is gone, however it was closed.
 pub fn free_pad(mut s: State) {
-    if s.pad_image.is_none() || (s.tool is .Sign(_)) { return }
+    if s.pad_image.is_none() || (s.over is .Sign(_)) { return }
     s.loose.push(s.pad_image)
     s.pad_image = ui.ImageId.none()
 }
 
-pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.tool is .Sign(_)) { return .None }; match move std.mem.replace(mut s.tool, Tool.Ready) { .Sign(p) => .Some(move p), _ => .None } }
+pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.over is .Sign(_)) { return .None }; match move std.mem.replace(mut s.over, Over.None) { .Sign(p) => .Some(move p), _ => .None } }
 
 /// One at a time, all in the same place. `Row` is the row of a sheet that's being read, whose number the table has.
 @derive(Copy, Eq, Show)
@@ -2016,7 +2015,7 @@ pub enum Sheet { None, Settings { news: bool }, Keys { settings: bool } }
 /// What's open over everything and takes the keys and the mouse. One at a time.
 /// `Delete` is for files that would be gone for good.
 /// `Sure` asks before something of Paperview's own goes for good.
-pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>), Sure(Question), Colours(Colours) }
+pub enum Over { None, Menu(Menu), Ask(AskBox), Move(Panel), Leave(Next), Setup(Setup), Delete(Vec<str>), Sure(Question), Colours(Colours), Sign(Pad) }
 
 pub struct Question { pub ask: str, pub why: str, pub yes: str, pub then: Past }
 

@@ -131,6 +131,8 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     winshell.Guard.on(path)
     let stand = stand_in(s, path)
     close_file(mut s, mut r, mut desk)
+    // A signature being drawn is for this file, also when that's read again.
+    if path != s.path { let _ = take_pad(mut s) }
     s.path = path.clone()
     let pages = (kind_of(path) == .Web || kind_of(path) == .Mail) && webview.Host.available()
     // Without a browser engine its code is what there is to see.
@@ -1294,7 +1296,7 @@ priv fn show_stamps(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
         }
         r.invalidate(.Main)
     }
-    if (s.tool is .Sign(_)) {
+    if (s.over is .Sign(_)) {
         for k in 0..s.kept.len() {
             if !s.kept[k].image.is_none() { continue }
             let id = ui.ImageId.none()
@@ -1323,7 +1325,7 @@ priv fn show_stamps(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
             }
             r.invalidate(.Main)
         }
-        s.tool = .Sign(move p)
+        s.over = .Sign(move p)
     }
 }
 
@@ -1505,7 +1507,7 @@ priv fn load_signature(mut s: State, path: str) needs { std.tasks.Tasks, std.sys
             p.strokes.clear()
             p.loaded = .Some(off_paper(page.Picture { w: k.w, h: k.h, rgba: k.pixels.clone() }))
             p.stale = true
-            s.tool = .Sign(move p)
+            s.over = .Sign(move p)
         }
     }
 }
@@ -1608,6 +1610,7 @@ priv fn shut_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) 
     keep_spot(mut s)
     let from = s.path.clone()
     close_file(mut s, mut r, mut desk)
+    let _ = take_pad(mut s)
     note_opened(mut s, from, "", false)
     let _ = s.recent.try_remove(0)
     s.path = ""

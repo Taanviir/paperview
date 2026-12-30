@@ -102,14 +102,15 @@ test "found: the row the keys have left still opens" {
     assert s.todo == [Todo.OpenPath { path: "/d/c.pdf", how: How { step: true, quiet: true } }]
 }
 
-test "found: the pages behind the signature's dialog still take the keys" {
+test "keys don't get past the signature's dialog" {
     let s = a_pdf(3)
     s.signable = true
     send(mut s, .Sign)
-    assert s.tool is .Sign(_) && !is_modal(s)
     press_key(mut s, .PageDown, ui.Mods {})
     press_key(mut s, .Char { ch: 'g' }, ui.Mods { cmd: true })
-    assert s.scroll > 0.0 && s.todo == [Todo.Browse { dir: "/d" }] && s.tool is .Sign(_)
+    assert s.scroll == 0.0 && s.todo.is_empty() && s.over is .Sign(_)
+    press_key(mut s, .Escape, ui.Mods {})
+    assert s.over is .None && s.pdf.on
 }
 
 test "found: putting away the bar for marking up goes on taking letters" {
@@ -265,14 +266,14 @@ test "a double-click on the second file's video leaves its bar, and plays on" {
     }
 }
 
-test "found: a page beside the open file lies over the settings" {
+test "a page beside the open file goes from under the settings" {
     let s = a_pdf(3)
     s.win_w = 1400.0
     s.beside.push(State { path: "/d/a.html", aside: true, sidebar: false })
     s.pair = true
     send(mut s, .Settings)
     fit_aside(mut s)
-    assert s.sheet != .None && !s.beside[0].covered
+    assert s.sheet != .None && s.beside[0].covered
     s.sheet = .None
     s.over = .Sure(Question { ask: "", why: "", yes: "", then: .Switch })
     fit_aside(mut s)
@@ -351,12 +352,12 @@ test "found: a file that takes long to open can't be called off" {
     assert s.coming.is_some()
 }
 
-test "found: a drawn signature doesn't count as being in the middle of something" {
+test "an agent's file doesn't take a signature that's being drawn away" {
     let s = a_pdf(3)
     s.signable = true
     send(mut s, .Sign)
     send(mut s, .PadPoint { x: 5.0, y: 5.0, down: true })
-    assert !in_the_middle(s)
+    assert in_the_middle(s)
 }
 
 // ---- answers from elsewhere ----
@@ -478,7 +479,12 @@ test "found: a file saved by another program takes away what the user was at" {
         send(mut s, .CheckDisk)
         assert s.todo == [Todo.CheckDisk]
         read_again(mut s, mut r, mut desk)
-        assert !(s.tool is .Sign(_))
+        // The signature's dialog and what's drawn in it stay, until it's about another file.
+        assert s.over is .Sign(p) && p.strokes.len() == 1
+        let other = "/d/a.py"
+        open_path(mut s, mut r, mut desk, other, "", How {}, .None)
+        assert s.over is .None
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
         // Half written, as while it's being made anew, it takes the good one away.
         std.sys.Fs.write_atomic("/d/a.pdf", b"%PDF-1.7\n1 0 obj\n"[..])?
         read_again(mut s, mut r, mut desk)
