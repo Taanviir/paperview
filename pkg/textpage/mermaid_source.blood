@@ -73,7 +73,7 @@ priv fn prepare(code: str) -> Source {
             if !l.contains("}") { if joined(rows, i - 1, " ", { x => x.contains("}") }) is .Some((_, k)) { i = k + 1 } }
             continue
         }
-        let flow = kind == "graph" || kind.starts_with("flowchart")
+        let flow = kind == "graph" || kind.starts_with("flowchart") || kind.starts_with("swimlane")
         if (flow || kind == "mindmap") && odd_quotes(l) {
             if joined(rows, i - 1, "\n", { x => !odd_quotes(x) }) is .Some((all, k)) { raw = "${raw[0..raw.len() - raw.trim_start().len()]}$all"; l = all; i = k + 1 }
         }
@@ -191,7 +191,7 @@ priv fn with_stars(s: str) -> str {
 }
 
 /// The kinds there are besides those Paperview draws. Any other is a mistake.
-priv const MORE_KINDS: str = " swimlane zenuml treeview venn ishikawa fishbone wardley info cynefin eventmodeling error "
+priv const MORE_KINDS: str = " info cynefin eventmodeling error "
 
 /// The diagram as a page of its own size, or what stands in the way.
 priv fn diagram(code: str, look: Look, mut book: layout.Book) -> Drawing needs { layout.FontFiles } {
@@ -224,6 +224,12 @@ priv fn diagram(code: str, look: Look, mut book: layout.Book) -> Drawing needs {
         "radar" | "radar-beta" => radar(mut s, look, mut book)
         "requirementdiagram" | "requirement" => titled(match read_requirements(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
         "c4context" | "c4container" | "c4component" | "c4dynamic" | "c4deployment" => titled(match read_c4(mut s) { .Some(c) => draw_chart(c, look, mut book), .None => .None }, s.title, look, mut book)
+        "swimlane" | "swimlane-beta" => titled(match read_chart(mut s) { .Some(c) => draw_chart(Chart { lanes: true, ..c }, look, mut book), .None => .None }, s.title, look, mut book)
+        "zenuml" => zenuml(mut s, look, mut book)
+        "treeview" | "treeview-beta" => tree_view(mut s, look, mut book)
+        "venn" | "venn-beta" => venn(mut s, look, mut book)
+        "ishikawa" | "ishikawa-beta" | "fishbone" => titled(fishbone(mut s, look, mut book), s.title, look, mut book)
+        "wardley" | "wardley-beta" => wardley(mut s, look, mut book)
         _ => { return if MORE_KINDS.contains(" ${word.replace("-beta", "")} ") { .Code } else { .Wrong { line: s.numbers[0] } } }
     }
     if page is .Some(p) { return .Drawn { p } }

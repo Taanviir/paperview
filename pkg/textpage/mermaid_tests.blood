@@ -53,7 +53,7 @@ test "a sequence keeps its order, from left to right and down" {
 
 test "what isn't understood stays as code" {
     provide { layout.FontFiles.None } {
-        for code in ["venn-beta\nset A", "pie\n\"a\": lots", "gantt\nA: after b, 2d", "gantt\nexcludes someday\nA: 2026-01-01, 2d", "stateDiagram\nstate A {", "classDiagram\nclass A {", "erDiagram\nA ||--|| ", "journey\nA: 9: Me", "gitGraph\ncheckout nowhere", "quadrantChart\nA: [2, 0]", "xychart-beta\nbar [a]", "mindmap\n  a\n  b", "timeline\n : x", "graph TD\nA -->", "graph TD\nend", "sequenceDiagram\nA B C", ""] { assert drawn(code).is_none() }
+        for code in ["eventmodeling\nset A", "pie\n\"a\": lots", "gantt\nA: after b, 2d", "gantt\nexcludes someday\nA: 2026-01-01, 2d", "stateDiagram\nstate A {", "classDiagram\nclass A {", "erDiagram\nA ||--|| ", "journey\nA: 9: Me", "gitGraph\ncheckout nowhere", "quadrantChart\nA: [2, 0]", "xychart-beta\nbar [a]", "mindmap\n  a\n  b", "timeline\n : x", "graph TD\nA -->", "graph TD\nend", "sequenceDiagram\nA B C", ""] { assert drawn(code).is_none() }
         let b = layout.Book.new(font.Library.new())
         let r = provide { Pictures.None } { markdown("```mermaid\npie\n```\n", light(), 615.0, mut b) }
         assert words(r.doc) == "pie" && r.code.len() == 1
@@ -247,7 +247,7 @@ test "the line with the mistake is named, and what can't be drawn yet isn't one"
         assert wrong_line("floowchart TD\nA --> B") == 1
         assert wrong_line("---\ntitle: x\n---\nsequenceDiagram\nA->>B: x\nwhat") == 6
         assert wrong_line("gantt\nA: a, after b, 2d\nB: b, after a, 2d") == 2
-        assert wrong_line("venn-beta\nset A") == 0 && wrong_line("graph TD") == 0 && wrong_line("") == 0
+        assert wrong_line("eventmodeling\nset A") == 0 && wrong_line("graph TD") == 0 && wrong_line("") == 0
     }
 }
 
@@ -397,10 +397,74 @@ test "requirements, C4, flows and radars are drawn from what they say" {
     }
 }
 
+test "Venn diagrams put words where only those sets are" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("venn-beta\ntitle Pets\nset A[\"Dogs\"]:20\nset B[\"Cats\"]\nunion A,B[\"Both\"]:3\n  text t[\"Tame\"]\nstyle A,B fill:#010203") else { assert false; return }
+        assert spot(p, "Dogs").0 < spot(p, "Both").0 && spot(p, "Both").0 < spot(p, "Cats").0 && spot(p, "Tame").1 > spot(p, "Both").1 && inks_of(p).contains(0x010203)
+        assert wrong_line("venn\nset A\nunion A,B") == 3 && wrong_line("venn\nset A:0") == 2
+        assert std.f64.abs(shared_area(10.0, 10.0, apart_for(10.0, 10.0, 50.0)) - 50.0) < 0.01
+    }
+}
+
+test "a fishbone has its causes by turns above and below, the first nearest the head" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("ishikawa-beta\n  Blur\n  One\n    Sub\n      Deep\n  Two\n  Three") else { assert false; return }
+        assert spot(p, "One").1 < spot(p, "Blur").1 && spot(p, "Two").1 > spot(p, "Blur").1 && spot(p, "Three").0 < spot(p, "One").0 && spot(p, "One").0 < spot(p, "Blur").0
+        assert spot(p, "One").1 < spot(p, "Deep").1 && spot(p, "Deep").1 < spot(p, "Sub").1
+    }
+}
+
+test "trees of files are read by how far in they are, or as tree draws them" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("treeView-beta\n\"a\"\n  \"b\" :::highlight\n  c.txt ## the c\nd/") else { assert false; return }
+        assert says(p) == "/|a|b|c.txt|the c|d" && spot(p, "a").0 < spot(p, "b").0 && spot(p, "d").1 > spot(p, "c.txt").1
+        let .Some(q) = drawn("treeView-beta\nsrc\n├── lib\n│   └── a.js\n│\n└── b.js") else { assert false; return }
+        assert says(q) == "/|src|lib|a.js|b.js" && spot(q, "a.js").0 > spot(q, "b.js").0
+    }
+}
+
+test "Wardley maps place each need, and point at the line that's wrong" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("wardley-beta\ntitle Tea\nanchor User [0.95, 0.2]\ncomponent Hot Water [50, 80] (buy) inertia\nUser -> Hot Water; wants\nevolve Hot Water 0.95\nnote \"look\" [0.1, 0.1]\npipeline Hot Water {\n  component Gas [0.7]\n  component Coal [0.6]\n}\nannotations [0.2, 0.5]\nannotation 1, [0.3, 0.3] \"mind\"\nevolution One @0.5 -> Two @1") else { assert false; return }
+        assert spot(p, "User").0 < spot(p, "wants").0 && spot(p, "User").1 < spot(p, "Hot Water").1 && spot(p, "Coal").0 < spot(p, "Gas").0 && spot(p, "1. mind").0 > 0.0 && spot(p, "look").1 > spot(p, "Gas").1 && spot(p, "One").0 < spot(p, "Two").0
+        assert wrong_line("wardley\ncomponent A [0.1]") == 2 && wrong_line("wardley\ncomponent A [0.1, 0.2]\nwhat") == 3
+    }
+}
+
+test "swimlanes keep each group's boxes in its own lane" {
+    provide { layout.FontFiles.None } {
+        let code = "swimlane-beta TB\nsubgraph One\nA --> B\nend\nsubgraph Two\nC\nend\nB --> C"
+        let .Some(p) = drawn(code) else { assert false; return }
+        assert spot(p, "A").0 == spot(p, "B").0 && spot(p, "C").0 > spot(p, "A").0 && spot(p, "One").1 == spot(p, "Two").1
+        let .Some(q) = drawn(code.replace("TB", "LR")) else { assert false; return }
+        assert spot(q, "A").1 == spot(q, "B").1 && spot(q, "C").1 > spot(q, "A").1 && spot(q, "One").1 < spot(q, "Two").1
+    }
+}
+
+test "ZenUML is drawn as the sequence it says" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("zenuml\ntitle T\n@Database \"D B\"\nA->B: hi\n// no\nB.run(1, \"a)\") {\n  x = C.get()\n  if(x > 1) { return x } else { new E() }\n}") else { assert false; return }
+        for want in ["1 hi", "2 run(1, \"a)\")", "2.1 get()", "alt", "[x > 1]", "[else]", "2.2.1 «create»", "D B", "●"] { assert says(p).contains(want) }
+        assert spot(p, "1 hi").1 < spot(p, "2 run").1 && !says(p).contains("no|")
+        assert wrong_line("zenuml\nA.b()\nif(x) {") == 3 && wrong_line("zenuml\nA.b(") == 2
+    }
+}
+
+test "C4 boxes stand four to a row, and names beside flows keep clear of each other" {
+    provide { layout.FontFiles.None } {
+        let code = "C4Context\nPerson(p, \"P\")"
+        for i in 0..6u64 { code.push("\nSystem(s$i, \"S$i\")\nRel(p, s$i, \"uses\")") }
+        let .Some(c) = drawn(code) else { assert false; return }
+        assert spot(c, "S0").1 == spot(c, "S3").1 && spot(c, "S4").1 > spot(c, "S3").1
+        let .Some(f) = drawn("sankey-beta\n\nA rather long name for one end,Another rather long name here,5\nAnother rather long name here,C,5") else { assert false; return }
+        assert f.spans[0].x + f.spans[0].w < f.spans[1].x
+    }
+}
+
 /// Every kind, cut off anywhere and with signs out of place.
 test "broken diagrams of any kind are taken as they come" {
     provide { layout.FontFiles.None } {
-        let all = ["flowchart LR\nA[/é\\] --o|x| B@{ shape: cyl, label: \"é\" }\nsubgraph g [é]\ndirection TB\nC:::x\nend\nclassDef x fill:#f96,stroke:rgb(1,", "sequenceDiagram\nbox é\nactor A as é\nend\ncreate participant B\nA<<->>+B: é; B--xA: #35;\ndestroy B\nNote over A,B: x\nrect rgb(1,2,3)\nend", "gantt\nexcludes weekends\né : a, 2024-01-01, until b\nb : b, after a c, 2d", "gitGraph BT:\ncommit id: \"é\" tag: \"v\"\nbranch b order: 2\ncommit\ncheckout main\nmerge b", "block-beta\ncolumns 3\né:2 b<[\"x\"]>(up)\nblock:g:2\nd((e))\nend\nb-- é -->d", "architecture-beta\ngroup g(c)[é]\nservice a(b)[é] in g\nservice b\na:L -[é]-> R:b", "C4Context\nBoundary(b, \"é\") {\nPerson(a, \"é\", \"x\")\n}\nRel(a, b, \"é\")", "requirementDiagram\nrequirement é {\nid: é\n}\né - copies -> b", "sankey-beta\né,b,1\n\"b\"\"\",c,2", "radar-beta\naxis é[\"é\"], b, c\ncurve é{1,2,3}", "treemap-beta\n\"é\"\n \"b\": 1", "kanban\n é\n  b[é]@{ ticket: é }", "packet-beta\n0-5: \"é\"\n+3: \"b\"", "xychart-beta horizontal\nx-axis é [a, \"é\"]\nbar [1, 2]", "erDiagram\né one or more to 1 b : é\nb {\nint é\n}", "mindmap\n é\n  ))é((\n  )é("]
+        let all = ["flowchart LR\nA[/é\\] --o|x| B@{ shape: cyl, label: \"é\" }\nsubgraph g [é]\ndirection TB\nC:::x\nend\nclassDef x fill:#f96,stroke:rgb(1,", "sequenceDiagram\nbox é\nactor A as é\nend\ncreate participant B\nA<<->>+B: é; B--xA: #35;\ndestroy B\nNote over A,B: x\nrect rgb(1,2,3)\nend", "gantt\nexcludes weekends\né : a, 2024-01-01, until b\nb : b, after a c, 2d", "gitGraph BT:\ncommit id: \"é\" tag: \"v\"\nbranch b order: 2\ncommit\ncheckout main\nmerge b", "block-beta\ncolumns 3\né:2 b<[\"x\"]>(up)\nblock:g:2\nd((e))\nend\nb-- é -->d", "architecture-beta\ngroup g(c)[é]\nservice a(b)[é] in g\nservice b\na:L -[é]-> R:b", "C4Context\nBoundary(b, \"é\") {\nPerson(a, \"é\", \"x\")\n}\nRel(a, b, \"é\")", "requirementDiagram\nrequirement é {\nid: é\n}\né - copies -> b", "sankey-beta\né,b,1\n\"b\"\"\",c,2", "radar-beta\naxis é[\"é\"], b, c\ncurve é{1,2,3}", "treemap-beta\n\"é\"\n \"b\": 1", "kanban\n é\n  b[é]@{ ticket: é }", "packet-beta\n0-5: \"é\"\n+3: \"b\"", "xychart-beta horizontal\nx-axis é [a, \"é\"]\nbar [1, 2]", "erDiagram\né one or more to 1 b : é\nb {\nint é\n}", "mindmap\n é\n  ))é((\n  )é(", "venn\nset é[\"é\"]:3\nset b\nunion é,b[\"x\"]:1\n text t[\"é\"]\nstyle é,b fill:#f96", "ishikawa\n é\n  b\n   é\n    d\n  e", "treeView-beta\n\"é\" :::x\n└── é\n  icon(a) ## é", "wardley\nanchor é [0.9, 0.2] label [1, 2]\ncomponent b [0.1, 0.5] (buy)\né +'é'> b; é\npipeline b {\ncomponent é [0.3]\n}\nevolve b 0.9\nannotation 1, [0.2, 0.3] \"é\"", "swimlane-beta LR\nsubgraph é\nsubgraph g\nA --> B\nend\nend\nB --> C", "zenuml\n@Actor é\ngroup g { @Queue \"é\" }\nx = é.b(\"é\") { if(é) { return é } else if(b) { new C(é) } }\nA->é: é\n== é ==\nref(a, é)"]
         for code in all {
             let cut: u64 = 0
             while cut <= code.len() {

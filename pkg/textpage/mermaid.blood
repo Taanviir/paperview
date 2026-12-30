@@ -16,7 +16,12 @@ priv struct Edge { from: u64, to: u64, label: str, dashed: bool, thick: bool, hi
 
 /// What a flowchart and the like come to. `ways` has the direction a group asks for itself, as
 /// sideways and reversed, and `ties` the names of arrows.
-priv struct Chart { spots: Vec<Spot> = [], edges: Vec<Edge> = [], groups: Vec<(str, Option<u64>)> = [], sideways: bool = false, reversed: bool = false, ways: Vec<Option<(bool, bool)>> = [], ties: Vec<str> = [], wardrobe: Wardrobe = Wardrobe {}, tints: Vec<Tint> = [] }
+priv struct Chart { spots: Vec<Spot> = [], edges: Vec<Edge> = [], groups: Vec<(str, Option<u64>)> = [], sideways: bool = false, reversed: bool = false, ways: Vec<Option<(bool, bool)>> = [], ties: Vec<str> = [], wardrobe: Wardrobe = Wardrobe {}, tints: Vec<Tint> = []
+    /// Each outer group is a lane that runs along the arrows.
+    lanes: bool = false
+    /// How many boxes stand beside each other at most. 0 is any number.
+    most: u64 = 0
+}
 
 /// `LR` and the like, as sideways and reversed.
 priv fn way_of(s: str) -> Option<(bool, bool)> {
@@ -62,7 +67,7 @@ priv fn read_chart(mut source: Source) -> Option<Chart> {
     source.at = source.lines.len()
     if c.spots.len() > 300 || c.edges.len() > 600 || c.groups.len() > 300 { return .None }
     dress(mut c, homes)
-    tuck_groups(mut c, homes)
+    if !words_of(source.lines[0])[0].starts_with("swimlane") { tuck_groups(mut c, homes) }
     enter_groups(mut c, homes)
     fits(c)
 }
@@ -370,6 +375,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         labels.push(move l)
     }
     rank_spots(mut c)
+    if c.most > 0 { break_rows(mut c) }
     // A long arrow gets a bend in each row it passes, so it goes round the boxes there.
     let real = c.spots.len()
     for e in 0..c.edges.len() {
@@ -425,6 +431,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
             for k in 0..n { at[rows[r][k]] = (a[k] + b[k]) / 2.0 }
         }
     }
+    let lanes = if c.lanes { set_lanes(c, rows, look, mut at, mut book) } else { [] }
     let names: Vec<Option<(layout.Lines, f64, f64)>> = []
     let gap = 34.0f64
     for e in c.edges {
@@ -457,6 +464,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         }
         boxes.push(match box { .Some(o) => .Some((o.0 - 12.0 - deep * 8.0, o.1 - 22.0 - deep * 20.0, o.2 + 12.0 + deep * 8.0, o.3 + 10.0 + deep * 8.0)), .None => .None })
     }
+    for (g, from, to) in lanes { boxes[g] = .Some(if c.sideways { (-14.0, from, main + 14.0, to) } else { (from, -30.0, to, main + 14.0) }) }
     let edge = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
     for q in c.spots { edge = (std.f64.min(edge.0, q.x - q.w / 2.0), std.f64.min(edge.1, q.y - q.h / 2.0), std.f64.max(edge.2, q.x + q.w / 2.0), std.f64.max(edge.3, q.y + q.h / 2.0)) }
     for b in boxes { if b is .Some(o) { edge = (std.f64.min(edge.0, o.0), std.f64.min(edge.1, o.1), std.f64.max(edge.2, o.2), std.f64.max(edge.3, o.3)) } }
@@ -572,6 +580,59 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         }
     }
     .Some(p)
+}
+
+/// Puts the boxes that are too many for a row in more rows, those of a group together.
+priv fn break_rows(mut c: Chart) {
+    let r: u64 = 0
+    loop {
+        let row: Vec<(u64, u64)> = []
+        let after = false
+        for k in 0..c.spots.len() { if c.spots[k].rank == r { row.push((match c.spots[k].group { .Some(g) => g + 1, .None => 0 }, k)) } else if c.spots[k].rank > r { after = true } }
+        if row.len() > c.most {
+            let more = (row.len() - 1) / c.most
+            for k in 0..c.spots.len() { if c.spots[k].rank > r { c.spots[k].rank += more } }
+            row.sort()
+            for k in 0..row.len() { c.spots[row[k].1].rank = r + k / c.most }
+            r += more
+        }
+        if !after { return }
+        r += 1
+    }
+}
+
+/// Stands each box in its lane, and says where each group's lane starts and ends. Boxes in no group
+/// have a lane without a name.
+priv fn set_lanes(c: Chart, rows: Vec<Vec<u64>>, look: Look, mut at: Vec<f64>, mut book: layout.Book) -> Vec<(u64, f64, f64)> needs { layout.FontFiles } {
+    let own: Vec<u64> = []
+    for s in c.spots {
+        let g = s.group
+        for _ in 0..300u64 { if g is .Some(k) { if c.groups[k].1.is_some() { g = c.groups[k].1 } } }
+        own.push(match g { .Some(k) => k + 1, .None => 0 })
+    }
+    // An arrow's bends stay in the lane it comes from.
+    for e in c.edges { for k in 1..e.path.len() { if c.spots[e.path[k]].bend { own[e.path[k]] = own[e.path[0]] } } }
+    let out: Vec<(u64, f64, f64)> = []
+    let from = 0.0f64
+    for lane in 0..=c.groups.len() {
+        if !own.contains(lane) { continue }
+        let wide = 0.0f64
+        for r in rows { let w = 0.0f64; for i in r { if own[i] == lane { w += wide_of(c, i) + BESIDE } }; wide = std.f64.max(wide, w) }
+        let deep = if lane > 0 { depth_under(c, lane - 1).to_f64() } else { 0.0 }
+        wide += 8.0 + deep * 40.0
+        if lane > 0 && !c.sideways { wide = std.f64.max(wide, label_lines(c.groups[lane - 1].0, look.text, true, 400.0, mut book).1 + 20.0) }
+        // A lane that lies has its name over it.
+        let head = if lane > 0 && c.sideways { 18.0 } else { 0.0 }
+        for r in rows {
+            let w = -BESIDE
+            for i in r { if own[i] == lane { w += wide_of(c, i) + BESIDE } }
+            let x = from + head + (wide - w) / 2.0
+            for i in r { if own[i] == lane { at[i] = x + wide_of(c, i) / 2.0; x += wide_of(c, i) + BESIDE } }
+        }
+        if lane > 0 { out.push((lane - 1, from, from + head + wide)) }
+        from += head + wide + (if lane > 0 { 0.0 } else { 10.0 })
+    }
+    out
 }
 
 /// The frame around a group, with its name at the side, as arrows come in through the middle.
