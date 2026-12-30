@@ -1,0 +1,47 @@
+namespace paperview
+
+/// Four frames of 24 by 24, for 50, 60, 70 and 80 ms, twice. In the PNG the second goes back to what was
+/// there, the third is cleared, and all have clear parts.
+priv const MOVING_PNG: str = "iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAYAAADgdz34AAAACGFjVEwAAAAEAAAAApLDB/wAAAAaZmNUTAAAAAAAAAAYAAAAGAAAAAAAAAAAAAEAFAAAs9aQXQAAAFJJREFUeJxj/MUg8p+BCMDG8IaRGHXogIkcTaMWjFowzCwYBSMA4CghT1Qg2BYdVLQA2WB0QJ5F9Mxo+FxPjDxBC2gD6GkBoUgcpJFM83xAcwAAheQNIUpFEpAAAAAaZmNUTAAAAAEAAAAOAAAADAAAAAAAAAAAAAMAMgIBaxSLmgAAACJmZEFUAAAAAnicY2AYMoARXeCXhsh/YjQykWvjqMZBpREAWFQCRzt7h50AAAAaZmNUTAAAAAMAAAASAAAADwAAAAAAAAAAAAcAZAEB0ui+ZgAAAC9mZEFUAAAABHicY2AYBUMPMBJS8CtA5D8xBjFR7pZRg4auQSzYhU9UINg+RBkEACTXA/1q5N56AAAAGmZjVEwAAAAFAAAAEQAAAAkAAAAFAAAACQACABkAAdeTMuQAAAA3ZmRBVAAAAAZ4nGNkwAN+VYj8xycPA0zEKBphhrAwMJyoQHAtOqjgkhMVqIaSZQh5AIchpLkGABYLCFmZb4JYAAAAAElFTkSuQmCC"
+priv const MOVING_WEBP: str = "UklGRi4BAABXRUJQVlA4WAoAAAASAAAAFwAAFwAAQU5JTQYAAAAAAAAAAgBBTk1GVgAAAAAAAAAAAAoAABYAADIAAAJWUDhMPQAAAC8KgAUQFxCjLxBIAhx8LIFAEvYGawfcBqNIkhTl4sH//KyEQ5Or80hCRP9Hoff5PwCAU7tKu8p6LXf34gQAQU5NRjYAAAAAAAAAAAANAAALAAA8AAADVlA4TB0AAAAvDcACEA8wKKM/FPMf8CDItqnZ/G1ucYWI/gewbgBBTk1GKgAAAAQAAAMAAAkAAAgAAEYAAAFWUDhMEQAAAC8JAAIAB1Co6pei/4GI6H8AAEFOTUY0AAAABgAABAAACQAACQAAUAAAAFZQOEwcAAAALwlAAhAPMHijPxTzH/AgE7DY6J/ZqUJE/wPWWw=="
+
+priv fn from_base64(s: str) -> Vec<u8> { (try std.enc.base64_decode_vec(std.bytes.of_str(s).view_of(), .Standard)).unwrap_or([]) }
+
+test "moving PNG and WebP pictures show each frame as it should be" {
+    // Checksums of the frames, put together in Python after the PNG specification, and by Pillow for WebP.
+    for (file, want) in [(MOVING_PNG, [2966621771u32, 270963598, 2184891956, 4033906469]), (MOVING_WEBP, [2966621771, 3365171010, 2900332542, 1266299556])] {
+        let .Some(m) = moving_of(from_base64(file)) else { assert false; return }
+        let now: u64 = 0
+        for round in 0..2u64 {
+            for i in 0..4 {
+                assert m.step(now) && m.wait == 50 + i * 10
+                assert std.hash.crc32(m.frame().pixels.view_of()) == want[i]
+                now += m.wait
+            }
+        }
+        assert !m.step(now) && m.done
+    }
+}
+
+test "a still PNG or WebP doesn't move, and damaged ones end without harm" {
+    let still = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+    assert !may_move(still) && moving_of(still).is_none()
+    for file in [MOVING_PNG, MOVING_WEBP] {
+        let whole = from_base64(file)
+        for n in 0..whole.len() {
+            let bad = whole.clone()
+            bad[n] = bad[n] ^ 0x55
+            for d in [bad, whole.view_of()[..n].to_vec()] {
+                if moving_of(d.clone()) is .Some(m) { for i in 0..12u64 { let _ = m.step(i * 100000) } }
+            }
+        }
+    }
+}
+
+test "a moving PNG plays when it's opened" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        std.sys.Fs.write_atomic("/a.png", from_base64(MOVING_PNG).view_of())?
+        let o = open_file(State { win_w: 1000.0, win_h: 700.0 }, Desk {}, "/a.png", "")
+        assert o.moving.is_some() && o.full_w == 24
+    }
+}
