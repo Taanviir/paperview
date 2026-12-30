@@ -764,6 +764,7 @@ priv struct Crew {
     pages: Vec<Painted> = []
     drawing: Vec<(u64, f32)> = []
     whole: Option<(str, u64, image.Image)> = .None
+    words: Vec<(str, u64, u64, Vec<(Vec<page.Span>, Vec<page.Link>)>)> = []
     /// The file being read, and the one that has been.
     opening: str = ""
     opened: Option<Opened> = .None
@@ -794,6 +795,9 @@ priv fn searching(s: State) -> bool {
     let .Some(q) = s.quick else { return false }
     q.looking() || (if q.inside is .Some(d) { d.busy() } else { false })
 }
+
+/// The find bar has pages left to look at.
+priv fn finding(s: State) -> bool { match s.find { .Some(f) => f.query != "" && f.read < s.doc.pages.len(), .None => false } }
 
 /// Has the crew list files and look inside them, and shows what came back. Whether anything did.
 priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> bool {
@@ -863,7 +867,7 @@ priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk
             }
             while d.out < 6 && d.given < d.worth.len() && !d.full() {
                 let some: Vec<(u64, str)> = []
-                while some.len() < 12 && d.given < d.worth.len() { let i = d.worth[d.given]; some.push((i, d.files[i].clone())); d.given += 1 }
+                while some.len() < 60 && d.given < d.worth.len() { let i = d.worth[d.given]; some.push((i, d.files[i].clone())); d.given += 1 }
                 let _ = jobs.try_send(.Dig { run: d.run, query: d.query.clone(), files: some })
                 d.out += 1
                 news = true
@@ -901,6 +905,7 @@ priv fn Crew.take(mut c: Crew, move d: Done) {
         .Git { run, here, repos } => c.git = .Some((run, here, move repos))
         .Preview { path, picture } => c.previews.push((path, move picture))
         .Page { page } => c.pages.push(move page)
+        .Words { path, turn, from, pages } => c.words.push((path, turn, from, move pages))
         .Sheet { path, which, turn, bits } => c.sheets.push((path, which, turn, move bits))
         .Copied { to, why } => c.copied = .Some((to, why))
         .History { said } => c.history.push(move said)
@@ -1649,16 +1654,17 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     for which in STRIPS { let _ = jobs.try_send(.Icons { which: which, scale: kept.scale.to_f32(), dark: dark }) }
     let walk = std.sync.Atomic.new(0u64)
     let dig = std.sync.Atomic.new(0u64)
+    let made = std.sync.Mutex.new(Made {})
     let code: u8 = 0
     scope {
-        let a = fork { work(jobs, done, places, walk, dig) }
-        let b = fork { work(jobs, done, places, walk, dig) }
-        let c = fork { work(jobs, done, places, walk, dig) }
-        let d = fork { work(files, done, places, walk, dig) }
+        let a = fork { work(jobs, done, places, walk, dig, made) }
+        let b = fork { work(jobs, done, places, walk, dig, made) }
+        let c = fork { work(jobs, done, places, walk, dig, made) }
+        let d = fork { work(files, done, places, walk, dig, made) }
         let e = fork { speak(lines, done) }
         let f = fork { watch_folders(roots, done) }
         let g = fork { keep_versions(kept_in, versions, done) }
-        code = window_loop(looking, args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, versions, done, walk, dig)
+        code = window_loop(looking, args, stopped, move kept, system ?? true, places, jobs, files, lines, roots, versions, done, walk, dig, made)
         std.sync.Channel.close(roots)
         // What was noted last is still kept.
         std.sync.Channel.close(versions)
@@ -1678,6 +1684,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         std.tasks.Task.join_ok(move f)
         std.tasks.Task.join_ok(move g)
     }
+    let _ = std.sync.Mutex.into_inner(move made)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move files)
     std.sync.Channel.release(move lines)
@@ -1687,7 +1694,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     code
 }
 
-priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, versions: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard, winshell.Look } {
+priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, move kept: Settings, system: bool, places: Places, jobs: std.sync.Channel<Job>, files: std.sync.Channel<Job>, lines: std.sync.Channel<Line>, roots: std.sync.Channel<Vec<str>>, versions: std.sync.Channel<HistoryAsk>, done: std.sync.Channel<Done>, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>, made: std.sync.Mutex<Made>) -> u8 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard, winshell.Look } {
     let frame: Vec<u8> = []
     let desk = Desk { places: places.clone() }
     let follows: Vec<str> = []
@@ -1717,6 +1724,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let past: Option<bool> = try std.sys.Fs.exists(join(join(home(), "history"), "index.json"))
     s.history = past == .Some(true) && !looking
     let looked_at: i64 = 0
+    let faded_at: u64 = 0
+    // When to give back memory: a little after a file or folder is left, or a search ends.
+    let tidy_at: u64 = 0
+    let last_in = ""
+    let reading = ""
     let disk_at: i64 = 0
     let ready = false
     let iconed = false
@@ -1773,7 +1785,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     if slanted() is .Some(file) { r.font(SLANTED, file) }
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         let caret: Option<(ui.Id, u64)> = .None
@@ -1831,6 +1843,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if winshell.Host.has_reader() != s.reader { s.reader = !s.reader; r.invalidate(.Main) }
         let framed: Option<winshell.Frame> = try winshell.Host.frame()
         if looking { framed = .None }
+        let now_at = std.perf.now_ns()
+        if now_at - faded_at > 60000000000 { faded_at = now_at; if made.with({ mut m => m.fade(now_at) }) { tidy_at = now_at } }
+        let is_in = if s.folder is .Some(f) { f.dir.clone() } else { s.path.clone() }
+        if is_in != last_in || searching(s) || s.waiting > 0 || finding(s) { last_in = is_in; tidy_at = now_at + 2000000000 }
+        if tidy_at > 0 && now_at > tidy_at && s.saving.is_none() && s.waiting == 0 && s.drawing == 0 { tidy_at = 0; let _ = std.mem.trim_heap() }
         if framed is .Some(now) { if now.active && !s.frame.active {
             // Files change while the user is elsewhere. Windows says nothing of those in WSL.
             s.git.again = true
@@ -1965,9 +1982,13 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         // Not while a file is being dragged over them.
         if crew.news.len() > 0 && s.press.is_none() { take_news(mut s, std.mem.take(mut crew.news)); r.invalidate(.Main); r.wake_now() }
         if crew.opened.is_some() && s.todo.is_empty() { if std.mem.take(mut s.coming) is .Some(c) { s.todo.push(.OpenPath { path: c.path.clone(), how: c.how.clone() }) } }
-        let looked = match s.find { .Some(f) => f.read, .None => 0 }
+        // How far it is doesn't show, only what was found and that it's done.
+        let looked = match s.find { .Some(f) => (f.hits.len(), f.read < s.doc.pages.len()), .None => (0u64, false) }
+        if reading != "" && reading != s.path { reading = ""; made.with({ mut m => m.reading = "" }) }
+        if desk.wants_words(s) { desk.wording = true; reading = s.path.clone(); made.with({ mut m => m.reading = s.path.clone() }); let _ = jobs.try_send(.Words { path: s.path.clone(), password: desk.secret(), turn: s.turn }) }
+        for w in move std.mem.take(mut crew.words) { if w.0 == s.path && w.1 == s.turn && desk.is_away { desk.give_words(mut s, w.2, w.3) } }
         if desk.search(mut s) { r.wake_now() }
-        if s.find is .Some(f) { if f.read != looked { r.invalidate(.Main) } }
+        if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
         if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files) } else { draw_pages(mut s, mut r, mut desk) }
         fit_aside(mut s)

@@ -1,0 +1,20 @@
+namespace parts
+
+test "a zip with something before it or after it still opens" {
+    let z = zip.Archive.new()
+    z.put("a/_rels/b.xml.rels", b"<Relationships><Relationship Id='r1' Type='x/image' Target='..\\c.png'/></Relationships>", .Deflated)?
+    let whole = z.to_bytes()
+    let long = b"#!/bin/sh\n".to_vec()
+    for x in whole { long.push(x) }
+    for _ in 0..30u64 { long.push(' ') }
+    let half: Option<zip.Archive> = try open(whole.view_of()[..whole.len() / 2 + 30], zip.Options {}, false)
+    assert half.is_none()
+    for bytes in [whole.clone(), move long] {
+        let files = open(bytes, zip.Options {}, false)?
+        let .Some(at) = find(files, "A/_RELS/b.xml.rels") else { assert false; return }
+        let r = rels("a/b.xml", files.bytes_at(at, zip.Options {})?)
+        assert target(r, "/image") == "c.png" && r[0].id == "r1" && !r[0].outside
+    }
+    let none: Option<zip.Archive> = try open(b"not a zip at all, whatever its name says", zip.Options {}, true)
+    assert none.is_none()
+}

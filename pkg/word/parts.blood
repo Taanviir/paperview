@@ -387,7 +387,7 @@ priv fn open_files(data: [u8]) -> Files fails { Error } {
         if std.bytes.find(data, 0, data.len(), locked) < data.len() { fail .Encrypted }
         fail .NotWord
     }
-    let z = zip.Archive.from_bytes_with(data, zip_options()) catch { e => fail zip_error(e) }
+    let z = parts.open(data, zip_options(), false) catch { e => fail zip_error(e) }
     Files { zip: move z }
 }
 
@@ -401,38 +401,17 @@ priv fn zip_error(e: zip.Error) -> Error {
     }
 }
 
-@inline
-priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
-
-/// Some writers use the wrong case or a backslash in names.
-pub fn Files.find(f: Files, name: str) -> Option<u64> {
-    if f.zip.find(name) is .Some(i) { return .Some(i) }
-    let want: [u8] = name
-    let entries = f.zip.entries()
-    for i in 0..entries.len() {
-        let have: [u8] = entries[i].path
-        let skip: u64 = if have.len() > 0 && (have[0] == '/' || have[0] == '\\') { 1 } else { 0 }
-        if have.len() != want.len() + skip { continue }
-        let same = for j in 0..want.len() {
-            let c: u8 = if have[j + skip] == '\\' { '/' } else { have[j + skip] }
-            if lower(c) != lower(want[j]) { break false }
-        } else { true }
-        if same { return .Some(i) }
-    }
-    .None
-}
-
 /// A part's bytes, or none if it is missing or damaged.
 pub fn Files.part(f: Files, name: str) -> Vec<u8> {
     if name.len() == 0 { return [] }
-    let .Some(i) = f.find(name) else { return [] }
+    let .Some(i) = parts.find(f.zip, name) else { return [] }
     (try f.zip.bytes_at(i, zip_options())).ok() ?? []
 }
 
 /// An XML part's bytes, in UTF-8 whatever the file has.
 pub fn Files.xml(f: Files, name: str) -> Vec<u8> {
     let raw = f.part(name)
-    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return says_utf8(from_utf16(raw.view_of()[2..], raw[0] == 0xFE)) }
+    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return says_utf8(parts.utf8(move raw)) }
     raw
 }
 
@@ -455,76 +434,9 @@ priv fn says_utf8(move s: Vec<u8>) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-priv fn from_utf16(s: [u8], big: bool) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(s.len())
-    let at: u64 = 0
-    while at + 1 < s.len() {
-        let u = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
-        at += 2
-        if u >= 0xD800 && u < 0xDC00 && at + 1 < s.len() {
-            let v = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
-            if v >= 0xDC00 && v < 0xE000 {
-                at += 2
-                let _ = out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
-                continue
-            }
-        }
-        let _ = out.push_scalar(if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
-    }
-    out
-}
+pub fn Files.rels(f: Files, name: str) -> Vec<parts.Rel> { parts.rels(name, f.xml(parts.rels_path(name))) }
 
-/// `target` as seen from a part in `folder`.
-priv fn resolve(folder: str, target: str) -> str {
-    let stack: Vec<str> = if target.starts_with("/") { [] } else { folder.split("/") }
-    let steps = target.replace("\\", "/").split("/")
-    for step in steps {
-        if step == ".." { stack.truncate(if stack.len() > 0 { stack.len() - 1 } else { 0 }) }
-        else if step.len() > 0 && step != "." { stack.push(step.clone()) }
-    }
-    stack.retain { s => s.len() > 0 }
-    std.text.join(stack, "/")
-}
-
-priv fn folder_of(name: str) -> str {
-    let at = name.rfind("/") ?? 0
-    let head: view str = name[..at]
-    head.to_owned()
-}
-
-pub struct Rel { id: str, kind: str, target: str, outside: bool = false }
-
-priv fn rels_path(name: str) -> str {
-    let folder = folder_of(name)
-    let from: u64 = if folder.len() == 0 { 0 } else { folder.len() + 1 }
-    let leaf: view str = name[from..]
-    if folder.len() == 0 { "_rels/$leaf.rels" } else { "$folder/_rels/$leaf.rels" }
-}
-
-/// What a part refers to, with the targets of parts inside the file resolved.
-pub fn Files.rels(f: Files, name: str) -> Vec<Rel> {
-    let folder = folder_of(name)
-    let out: Vec<Rel> = []
-    let t = f.tree(rels_path(name))
-    let c = t.at(t.top()).child
-    while c != 0 && out.len() < MAX_LINKS {
-        if t.is(c, "Relationship") {
-            let target = t.attr(c, "Target")
-            let outside = t.attr_is(c, "TargetMode", "External")
-            out.push(Rel { id: t.attr(c, "Id"), kind: t.attr(c, "Type"), target: if outside { move target } else { resolve(folder, target) }, outside })
-        }
-        c = t.at(c).next
-    }
-    out
-}
-
-/// The target of the first relation whose type ends with `kind`.
-priv fn rel_target(rels: [Rel], kind: str) -> str {
-    for r in rels { if r.kind.ends_with(kind) { return r.target.clone() } }
-    ""
-}
-
-priv fn rel_by_id(rels: [Rel], id: str) -> str {
+priv fn rel_by_id(rels: [parts.Rel], id: str) -> str {
     if id.len() == 0 { return "" }
     for r in rels { if r.id == id { return r.target.clone() } }
     ""
@@ -532,8 +444,8 @@ priv fn rel_by_id(rels: [Rel], id: str) -> str {
 
 /// The package's main part: usually word/document.xml, but the root relations decide.
 pub fn Files.main_part(f: Files) -> str fails { Error } {
-    let main = rel_target(f.rels(""), "/officeDocument")
+    let main = parts.target(f.rels(""), "/officeDocument")
     if main.len() == 0 { main = "word/document.xml" }
-    if f.find(main).is_none() { fail .NotWord }
+    if parts.find(f.zip, main).is_none() { fail .NotWord }
     main
 }

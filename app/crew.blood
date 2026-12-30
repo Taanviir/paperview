@@ -27,6 +27,8 @@ pub enum Job {
     Copy { what: Copying }
     /// Asks Git what changed under a folder, and in the repository `place` is in.
     Git { run: u64, exe: str, user: str, root: str, place: str, rules: Rules }
+    /// The words of every page of the open PDF, for searching it.
+    Words { path: str, password: str, turn: u64 }
     /// Page `i` of the open PDF or slides.
     Page { path: str, i: u64, sharp: f32, turn: u64 }
     /// A page as a small picture. `which` is its place in `Pages.all`.
@@ -51,6 +53,8 @@ pub enum Done {
     Open { file: Opened }
     Whole { path: str, turn: u64, picture: Option<image.Image> }
     Page { page: Painted }
+    /// The words of some pages, the first of which is `from`. None when the file couldn't be read.
+    Words { path: str, turn: u64, from: u64, pages: Vec<(Vec<page.Span>, Vec<page.Link>)> }
     Sheet { path: str, which: u64, turn: u64, bits: Option<paint.Bitmap> }
     Copied { to: str, why: str }
     Changed { news: News }
@@ -78,7 +82,7 @@ pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
 
 /// Takes jobs until there are no more to come.
 /// `walk` and `dig` say which listing and which search are still wanted.
-pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>, made: std.sync.Mutex<Made>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let desk = Desk { places: places.clone() }
     let paper: Option<Paper> = .None
     // Another PDF, whose pages are being added.
@@ -89,7 +93,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
         winshell.Guard.on(job.path())
         let out: Done = match move job {
             .Icons { which, scale, dark } => .Icons { run: draw_icons(which, scale, dark) }
-            .Preview { path, dark } => .Preview { path: path.clone(), picture: desk.preview(path, dark) }
+            .Preview { path, dark } => .Preview { path: path.clone(), picture: card_picture(made, mut desk, path, dark) }
             .Open { s, path } => {
                 let o = open_file(move s, Desk { places: places.clone() }, path, "")
                 paper = kept_now(mut o)
@@ -117,14 +121,18 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             }
             .Dig { run, query, files } => {
                 let hits: Vec<(u64, DeepHit)> = []
-                for f in files {
-                    if dig.load(.Relaxed) != run { break }
-                    winshell.Guard.on(f.1)
+                let all = std.tasks.par_map_dynamic(files, 1) { f =>
+                    if dig.load(.Relaxed) == run { winshell.Guard.on(f.1) }
                     let d = Deep { query: query.clone(), files: [f.1.clone()] }
                     let w = DeepWork {}
+                    let stamp = if kind_of(f.1) == .Pdf { stamp_of(f.1) } else { "" }
+                    if stamp != "" { w.known = words_made(made, f.1, stamp) }
                     while dig.load(.Relaxed) == run && d.step(mut w) {}
-                    for h in d.hits { hits.push((f.0, h.clone())) }
+                    if w.whole { keep_words(made, f.1, stamp, w.words) }
+                    let own: Vec<(u64, DeepHit)> = [(f.0, h.clone()) for h in d.hits]
+                    own
                 }
+                for found in all { for h in found { hits.push(h.clone()) } }
                 .Dug { run: run, hits: hits }
             }
             .Ahead { s, path } => {
@@ -151,12 +159,41 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             }
             .Unpack { zip, file, to } => .Unpacked { zip: zip.clone(), to: to.clone(), wrong: unpack(zip, file, to) }
             .Copy { what } => .Copied { to: what.to.clone(), why: write_copy(what, places) }
+            .Words { path, password, turn } => { read_words(path, password, turn, done, made); continue }
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
             .Sheet { path, i, which, sharp, turn } => { let same = match paper { .Some(q) => q.path == path, .None => false }; let p = if same { paint_page(mut paper, places, path, i, sharp, turn) } else { paint_page(mut other, places, path, i, sharp, turn) }; .Sheet { path: path.clone(), which: which, turn: turn, bits: std.mem.take(mut p.bits) } }
             .Arrange { files, takes, whole, to } => .Copied { to: to.clone(), why: put_together(files, takes, whole, to) }
             .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, turn, share) }
         }
         let _ = done.try_send(move out)
+    }
+}
+
+/// Parts of the PDF are read side by side, each with a copy of the file.
+priv fn read_words(path: str, password: str, turn: u64, done: std.sync.Channel<Done>, made: std.sync.Mutex<Made>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(b) = got else { let _ = done.try_send(.Words { path: path.clone(), turn: turn, from: 0, pages: [] }); return }
+    let next = std.sync.Atomic.new(0u64)
+    let hands: Vec<u64> = [k for k in 0..std.num.clamp(100000000 / std.num.max(b.len(), 1), 1, 8)]
+    let _ = std.tasks.par_map_dynamic(hands, 1) { _k =>
+        let f: Option<pdfpage.File> = try pdfpage.File.open(b.clone(), password)
+        if std.mem.take(mut f) is .Some(f) {
+            if turn != 0 { f.turn_all(turn) }
+            f.words_only = true
+            loop {
+                let from = next.fetch_add(16, .Relaxed)
+                if from >= f.count() || !made.with({ mut m => m.reading == path }) { break }
+                let pages: Vec<(Vec<page.Span>, Vec<page.Link>)> = []
+                let scrap = page.Doc {}
+                for i in from..std.num.min(from + 16, f.count()) {
+                    let p: Option<page.Page> = try f.page(i, mut scrap)
+                    pages.push(match p { .Some(x) => (x.spans.clone(), x.links.clone()), .None => ([], []) })
+                }
+                f.forget()
+                let _ = done.try_send(.Words { path: path.clone(), turn: turn, from: from, pages: move pages })
+            }
+        }
+        true
     }
 }
 

@@ -27,12 +27,15 @@ pub struct Deep {
 /// picked.
 pub fn Deep.add(mut d: Deep, found: Vec<(u64, DeepHit)>) {
     for f in found {
-        if d.hits.len() >= MOST_HITS { return }
         let k = d.hits.len()
         while k > 0 && d.from[k - 1] > f.0 { k -= 1 }
+        // Past the most there may be, the last ones go: slow files often come first in the list.
+        if k >= MOST_HITS { continue }
         let _: Option<()> = try d.hits.insert(k, f.1.clone())
         let _: Option<()> = try d.from.insert(k, f.0)
-        if k <= d.on && d.on > 0 { d.on += 1 }
+        if k <= d.on && d.on > 0 && d.on + 1 < MOST_HITS { d.on += 1 }
+        d.hits.truncate(MOST_HITS)
+        d.from.truncate(MOST_HITS)
     }
 }
 
@@ -42,7 +45,15 @@ pub fn Deep.full(d: Deep) -> bool { d.hits.len() >= MOST_HITS }
 pub fn Deep.busy(d: Deep) -> bool { d.listing || d.sorting > 0 || d.out > 0 || (!d.full() && (d.at < d.files.len() || d.given < d.worth.len())) }
 
 /// The PDF being searched, which takes many turns.
-pub struct DeepWork { pdf: Option<pdfpage.File> = .None, page: u64 = 0 }
+pub struct DeepWork {
+    pdf: Option<pdfpage.File> = .None
+    page: u64 = 0
+    /// The words of the PDF from an earlier search, each line with its page and a tab before it.
+    pub known: Option<str> = .None
+    /// The same as they're read now, and whether that's all of them.
+    pub words: str = ""
+    pub whole: bool = false
+}
 
 priv const MOST_HITS: u64 = 2000
 priv const MOST_FROM_ONE: u64 = 50
@@ -166,20 +177,28 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.tasks.Tasks, 
             if got is .Some(p) {
                 let line = ""
                 for k in 0..p.spans.len() {
-                    if k > 0 && new_line(p.spans[k - 1], p.spans[k]) { d.look(path, line, "page ${w.page + 1}", mut found); line = "" }
+                    if k > 0 && new_line(p.spans[k - 1], p.spans[k]) { d.look(path, line, "page ${w.page + 1}", mut found); w.words.push("${w.page + 1}\t$line\n"); line = "" }
                     line.push(p.spans[k].text)
                 }
                 d.look(path, line, "page ${w.page + 1}", mut found)
+                w.words.push("${w.page + 1}\t$line\n")
             }
             w.page += 1
         }
         f.forget()
-        if w.page < f.count() { w.pdf = .Some(move f) } else { d.at += 1 }
+        if w.page < f.count() { w.pdf = .Some(move f) } else { d.at += 1; w.whole = true }
         return true
     }
     d.at += 1
     let kind = kind_of(path)
     if kind == .Image || kind == .Media || kind == .Archive { return true }
+    if kind == .Pdf && w.known is .Some(all) {
+        for line in all.split("\n") {
+            let tab: Option<u64> = try line.find("\t")
+            if tab is .Some(k) { d.look(path, line[k + 1..line.len()].clone(), "page ${line[0..k]}", mut found) }
+        }
+        return true
+    }
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, if kind == .Other { EDIT_LIMIT } else { MOST_BYTES })
     let .Some(b) = move bytes else { return true }
     match kind {

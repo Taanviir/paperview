@@ -59,6 +59,7 @@ Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. Tha
 | `pkg/pdfpage`, `word`, `slides`, `sheet`, `textpage` | Read each type of file. |
 | `pkg/page`, `paint`, `font`, `layout`, `scancodec` | Pages, and how they turn into pixels. |
 | `pkg/pdfpage/gen` | `cmaps.py` makes the tables for Chinese, Japanese and Korean PDFs, from Adobe's files. |
+| `pkg/parts` | The zipped files of Word, PowerPoint and Excel, also untidy ones. |
 | `pkg/pdfsave` | Writes PDFs, adds to them, and puts their pages in another order. |
 | `pkg/letters` | Text in the encodings from before Unicode. `python3 -I pkg/letters/gen/tables.py` makes its tables. |
 | `pkg/voice` | Read aloud. |

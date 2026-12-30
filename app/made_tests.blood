@@ -1,0 +1,43 @@
+namespace paperview
+
+priv fn picture(bytes: u64) -> image.Image { image.Image { w: (bytes / 4).to_u32(), h: 1, pixels: Vec.zeroed_u8(bytes) } }
+
+test "what's kept never goes over the limit, and what was used longest ago goes first" {
+    let m = Made {}
+    for i in 0..1000u64 {
+        m.put("card $i", Thing { stamp: "1", picture: .Some(picture(400000)) }, i)
+        // One that's looked at again and again stays.
+        assert m.get("card 0", "1", i).is_some() && m.held <= MOST_MADE
+    }
+    assert m.get("card 999", "1", 1000).is_some() && m.get("card 1", "1", 1000).is_none()
+    // One huge thing doesn't push out the rest.
+    let before = m.held
+    m.put("huge", Thing { stamp: "1", picture: .Some(picture(MOST_MADE)) }, 1001)
+    assert m.held == before && m.get("huge", "1", 1001).is_none()
+    // What it says it holds is what it holds.
+    let real: u64 = 0
+    m.things.for_each { _k, v => real += v.size() }
+    assert real == m.held
+    assert m.fade(1001 + MADE_LASTS * 2) && m.held == 0 && m.things.is_empty()
+}
+
+test "a changed file isn't shown as it was" {
+    let m = Made {}
+    m.put("words /a.pdf", Thing { stamp: "1", words: "1\told" }, 5)
+    assert m.get("words /a.pdf", "2", 6).is_none() && m.held == 0
+    m.put("words /a.pdf", Thing { stamp: "", words: "x" }, 7)
+    assert m.held == 0
+}
+
+test "a card's picture and a PDF's words are made once" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory } {
+        std.sys.Fs.write("/a.png", image.png_encode(picture(400))?)?
+        let d = Desk {}
+        let made = std.sync.Mutex.new(Made {})
+        assert card_picture(made, mut d, "/a.png", false).is_some() && made.with({ mut m => m.held }) > 0
+        assert card_picture(made, mut d, "/a.png", false) is .Some(p) && p.w == 100
+        keep_words(made, "/a.pdf", "1", "1\tlease")
+        assert words_made(made, "/a.pdf", "1") == .Some("1\tlease") && words_made(made, "/a.pdf", "2").is_none()
+        let _ = std.sync.Mutex.into_inner(move made)
+    }
+}

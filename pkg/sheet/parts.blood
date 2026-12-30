@@ -82,29 +82,10 @@ priv fn range_ref(s: [u8]) -> Option<(u32, u32, u32, u32)> {
     .Some((a.0, a.1, z.0, z.1))
 }
 
-/// Some writers use the wrong case or a backslash in names.
-priv fn find_part(files: zip.Archive, name: str) -> Option<u64> {
-    if files.find(name) is .Some(i) { return .Some(i) }
-    let want: [u8] = name
-    let entries = files.entries()
-    for i in 0..entries.len() {
-        let have: [u8] = entries[i].path
-        let skip: u64 = if have.len() > 0 && (have[0] == '/' || have[0] == '\\') { 1 } else { 0 }
-        if have.len() != want.len() + skip { continue }
-        let same = for j in 0..want.len() {
-            let c: u8 = if have[j + skip] == '\\' { '/' } else { have[j + skip] }
-            if low(c) != low(want[j]) { break false }
-        } else { true }
-        if same { return .Some(i) }
-    }
-    .None
-}
-
 priv fn part(files: zip.Archive, name: str) -> Vec<u8> fails { Error } {
-    let .Some(i) = find_part(files, name) else { fail .Malformed }
+    let .Some(i) = parts.find(files, name) else { fail .Malformed }
     let raw = files.bytes_at(i, zip.Options { max_entry_bytes: 536_870_912, max_inflated_bytes: 2_147_483_648, max_inflate_bytes: 536_870_912 }) catch { e => fail zip_error(e) }
-    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return from_utf16(raw.view_of()[2..], raw[0] == 0xFE) }
-    raw
+    parts.utf8(move raw)
 }
 
 /// A part the workbook can do without.
@@ -113,73 +94,7 @@ priv fn part_or_none(files: zip.Archive, name: str) -> Vec<u8> {
     (try part(files, name)).ok() ?? []
 }
 
-priv fn from_utf16(s: [u8], big: bool) -> Vec<u8> {
-    let out = Vec.with_capacity<u8>(s.len())
-    let at: u64 = 0
-    while at + 1 < s.len() {
-        let u = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
-        at += 2
-        if u >= 0xD800 && u < 0xDC00 && at + 1 < s.len() {
-            let v = if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }.to_u32()
-            if v >= 0xDC00 && v < 0xE000 {
-                at += 2
-                let _ = out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
-                continue
-            }
-        }
-        let _ = out.push_scalar(if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
-    }
-    out
-}
-
-/// `target` as seen from a part in `folder`.
-priv fn resolve(folder: str, target: str) -> str {
-    let stack: Vec<str> = if target.starts_with("/") { [] } else { folder.split("/") }
-    let steps = target.replace("\\", "/").split("/")
-    for step in steps {
-        if step == ".." { stack.truncate(if stack.len() > 0 { stack.len() - 1 } else { 0 }) }
-        else if step.len() > 0 && step != "." { stack.push(step.clone()) }
-    }
-    stack.retain { s => s.len() > 0 }
-    std.text.join(stack, "/")
-}
-
-priv fn folder_of(name: str) -> str {
-    let at = name.rfind("/") ?? 0
-    let head: view str = name[..at]
-    head.to_owned()
-}
-
-priv struct Rel { id: str, kind: str, target: str }
-
-/// What a part refers to, with the targets of parts inside the file resolved.
-priv fn rels_of(files: zip.Archive, name: str) -> Vec<Rel> {
-    let folder = folder_of(name)
-    let from: u64 = if folder.len() == 0 { 0 } else { folder.len() + 1 }
-    let leaf: view str = name[from..]
-    let path = if folder.len() == 0 { "_rels/$leaf.rels" } else { "$folder/_rels/$leaf.rels" }
-    let out: Vec<Rel> = []
-    let bytes = part_or_none(files, path)
-    let r = reader(bytes)
-    loop {
-        let .Ok(.Token { token: t }) = try r.sc.next() else { break }
-        if !opens(t) || !t.named(r.sc.buffer(), "Relationship") || out.len() >= MAX_LINKS { continue }
-        let target = attr_text(r, t, "Target") ?? ""
-        let outside = attr_is(r, t, "TargetMode", "External")
-        out.push(Rel {
-            id: attr_text(r, t, "Id") ?? ""
-            kind: attr_text(r, t, "Type") ?? ""
-            target: if outside { move target } else { resolve(folder, target) }
-        })
-    }
-    out
-}
-
-/// The target of the first relation whose type ends with `kind`.
-priv fn rel_target(rels: Vec<Rel>, kind: str) -> str {
-    for r in rels { if r.kind.ends_with(kind) { return r.target.clone() } }
-    ""
-}
+priv fn rels_of(files: zip.Archive, name: str) -> Vec<parts.Rel> { parts.rels(name, part_or_none(files, parts.rels_path(name))) }
 
 /// Excel writes characters XML cannot hold as `_x000D_`.
 priv fn unescaped(move s: str) -> str {

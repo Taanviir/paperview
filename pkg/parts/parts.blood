@@ -1,0 +1,147 @@
+/// A file that is a zip of parts, and the relations between them.
+namespace parts
+
+priv const MAX_LINKS: u64 = 100_000
+
+pub struct Rel { pub id: str, pub kind: str, pub target: str, pub outside: bool = false }
+
+/// Opens the archive, and where the strict reader gives up, takes what the directory or failing
+/// that the entries themselves say. A file that was cut off opens only with `cut`, as parts of it are missing.
+pub fn open(data: [u8], limits: zip.Options, cut: bool) -> zip.Archive fails { zip.Error } {
+    let strict = try zip.Archive.from_bytes_with(data, limits)
+    if strict is .Ok(_) | .Err(.Unsupported { .. } | .ArchiveTooLarge { .. } | .EntryTooLarge { .. } | .AggregateTooLarge { .. } | .InflatedTooLarge { .. } | .TooManyEntries { .. }) { return strict? }
+    let out = zip.Archive.new()
+    let end = data.len()
+    while end > 22 && data.len() - end < 66_000 && word32(data, end - 22) != 0x0605_4b50 { end -= 1 }
+    let whole = end > 22 && word32(data, end - 22) == 0x0605_4b50
+    if !whole && !cut { return strict? }
+    let at: u64 = if whole { word32(data, end - 6) } else { data.len() }
+    let count: u64 = 0
+    while at + 46 <= data.len() && word32(data, at) == 0x0201_4b50 && count < 65_536 {
+        let name = at + 46
+        let name_len = word16(data, at + 28)
+        add_entry(mut out, data, word32(data, at + 42), word16(data, at + 10), word32(data, at + 16), word32(data, at + 20), word32(data, at + 24), name, name_len)
+        at = name + name_len + word16(data, at + 30) + word16(data, at + 32)
+        count += 1
+    }
+    if count == 0 {
+        let p: u64 = 0
+        while p + 30 <= data.len() && count < 65_536 {
+            if word32(data, p) != 0x0403_4b50 {
+                p += 1
+                continue
+            }
+            let size = word32(data, p + 18)
+            add_entry(mut out, data, p, word16(data, p + 8), word32(data, p + 14), size, word32(data, p + 22), p + 30, word16(data, p + 26))
+            p += 30 + word16(data, p + 26) + word16(data, p + 28) + size
+            count += 1
+        }
+    }
+    if out.entries().is_empty() { return strict? }
+    out
+}
+
+priv fn add_entry(mut out: zip.Archive, data: [u8], local: u64, method: u64, crc: u64, packed: u64, size: u64, name: u64, name_len: u64) {
+    if local + 30 > data.len() || name + name_len > data.len() || (method != 0 && method != 8) { return }
+    let from = local + 30 + word16(data, local + 26) + word16(data, local + 28)
+    if from + packed > data.len() { return }
+    let .Ok(path) = try std.text.from_utf8_slice(data[name..name + name_len]) else { return }
+    let _ = try out.put_entry(zip.Entry { path, method: if method == 8 { .Deflated } else { .Stored }, crc32: crc.to_u32(), uncompressed_size: size, raw_compressed: data[from..from + packed].to_vec() })
+}
+
+priv fn word16(s: [u8], at: u64) -> u64 { if at + 2 > s.len() { 0 } else { std.bytes.load_u16_le(s, at).to_u64() } }
+priv fn word32(s: [u8], at: u64) -> u64 { if at + 4 > s.len() { 0 } else { std.bytes.load_u32_le(s, at).to_u64() } }
+
+/// Some writers use the wrong case or a backslash in names.
+pub fn find(files: zip.Archive, name: str) -> Option<u64> {
+    if files.find(name) is .Some(i) { return .Some(i) }
+    let want: [u8] = name
+    let entries = files.entries()
+    for i in 0..entries.len() {
+        let have: [u8] = entries[i].path
+        let skip: u64 = if have.len() > 0 && (have[0] == '/' || have[0] == '\\') { 1 } else { 0 }
+        if have.len() != want.len() + skip { continue }
+        let same = for j in 0..want.len() {
+            let c: u8 = if have[j + skip] == '\\' { '/' } else { have[j + skip] }
+            if std.text.ascii_lower(c) != std.text.ascii_lower(want[j]) { break false }
+        } else { true }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+/// An XML part in UTF-8, whatever the file has.
+pub fn utf8(move raw: Vec<u8>) -> Vec<u8> {
+    if raw.len() >= 2 && (raw[0] == 0xFF && raw[1] == 0xFE || raw[0] == 0xFE && raw[1] == 0xFF) { return from_utf16(raw.view_of()[2..], raw[0] == 0xFE) }
+    raw
+}
+
+pub fn from_utf16(s: [u8], big: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    while at + 1 < s.len() {
+        let u = (if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }).to_u32()
+        at += 2
+        if u >= 0xD800 && u < 0xDC00 && at + 1 < s.len() {
+            let v = (if big { std.bytes.load_u16_be(s, at) } else { std.bytes.load_u16_le(s, at) }).to_u32()
+            if v >= 0xDC00 && v < 0xE000 {
+                at += 2
+                let _ = out.push_scalar(0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+                continue
+            }
+        }
+        let _ = out.push_scalar(if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// `target` as seen from a part in `folder`.
+pub fn resolve(folder: str, target: str) -> str {
+    let stack: Vec<str> = if target.starts_with("/") { [] } else { folder.split("/") }
+    let steps = target.replace("\\", "/").split("/")
+    for step in steps {
+        if step == ".." { stack.truncate(if stack.len() > 0 { stack.len() - 1 } else { 0 }) }
+        else if step.len() > 0 && step != "." { stack.push(step.clone()) }
+    }
+    stack.retain { s => s.len() > 0 }
+    std.text.join(stack, "/")
+}
+
+pub fn folder_of(name: str) -> str {
+    let at = name.rfind("/") ?? 0
+    let head: view str = name[..at]
+    head.to_owned()
+}
+
+pub fn rels_path(name: str) -> str {
+    let folder = folder_of(name)
+    let from: u64 = if folder.len() == 0 { 0 } else { folder.len() + 1 }
+    let leaf: view str = name[from..]
+    if folder.len() == 0 { "_rels/$leaf.rels" } else { "$folder/_rels/$leaf.rels" }
+}
+
+/// What a part refers to, from the bytes at its `rels_path`, with the targets inside the file resolved.
+pub fn rels(name: str, bytes: [u8]) -> Vec<Rel> {
+    let folder = folder_of(name)
+    let out: Vec<Rel> = []
+    let sc = xml.Scanner.with_options(xml.Options { max_token_bytes: 67_108_864, reject_duplicate_attrs: false })
+    sc.push(bytes[if std.bytes.starts_with(bytes, b"\xEF\xBB\xBF") { 3 } else { 0 }..])
+    sc.finish()
+    while out.len() < MAX_LINKS {
+        let .Ok(.Token { token: t }) = try sc.next() else { break }
+        let buf = sc.buffer()
+        if !(t.kind is .StartTag | .EmptyTag) || !t.named(buf, "Relationship") { continue }
+        let target = said(t, buf, "Target")
+        let outside = said(t, buf, "TargetMode") == "External"
+        out.push(Rel { id: said(t, buf, "Id"), kind: said(t, buf, "Type"), target: if outside { move target } else { resolve(folder, target) }, outside })
+    }
+    out
+}
+
+priv fn said(t: xml.Token, buf: [u8], name: str) -> str { match t.attr(buf, name) { .Some(a) => a.value(buf), .None => "" } }
+
+/// The target of the first relation whose type ends with `kind`.
+pub fn target(rels: [Rel], kind: str) -> str {
+    for r in rels { if r.kind.ends_with(kind) { return r.target.clone() } }
+    ""
+}

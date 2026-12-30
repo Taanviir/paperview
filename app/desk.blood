@@ -35,6 +35,8 @@ pub struct Desk {
     pub is_away: bool = false
     /// The pages whose words are in `State.doc`.
     priv worded: Vec<bool> = []
+    /// The crew is reading the words of every page.
+    pub wording: bool = false
 }
 
 /// Decoded pictures past this are let go of, and read again if their page comes back.
@@ -55,6 +57,7 @@ pub fn Desk.clear(mut d: Desk) {
     d.password = ""
     d.is_away = false
     d.worded.clear()
+    d.wording = false
 }
 
 /// Takes the book out to set text with, fonts and all. `book_in` puts it back.
@@ -634,6 +637,24 @@ pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, st
     }
 }
 
+/// Whether the crew has to be asked for the words of the pages still to search.
+pub fn Desk.wants_words(d: Desk, s: State) -> bool {
+    let .Some(f) = s.find else { return false }
+    d.is_away && !d.wording && s.what != .Slides && f.query != "" && f.read < d.worded.len() && !d.worded[f.read]
+}
+
+pub fn Desk.give_words(mut d: Desk, mut s: State, from: u64, pages: Vec<(Vec<page.Span>, Vec<page.Link>)>) {
+    // The file is gone: its pages have no words then.
+    if pages.is_empty() { for i in 0..d.worded.len() { d.worded[i] = true } }
+    for k in 0..pages.len() {
+        let i = from + k
+        if i >= d.worded.len() || d.worded[i] || i >= s.doc.pages.len() { continue }
+        d.worded[i] = true
+        s.doc.pages[i].spans = pages[k].0.clone()
+        s.doc.pages[i].links = pages[k].1.clone()
+    }
+}
+
 /// A page the crew drew has come, words and all.
 pub fn Desk.take_words(mut d: Desk, i: u64) { if i < d.worded.len() { d.worded[i] = true } }
 
@@ -719,7 +740,8 @@ pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, s
         return true
     }
     let some: u64 = 0
-    while f.query != "" && f.read < s.doc.pages.len() && some < 8 {
+    while f.query != "" && f.read < s.doc.pages.len() && some < 64 {
+        if d.is_away && s.what != .Slides && f.read < d.worded.len() && !d.worded[f.read] { s.find = .Some(move f); return false }
         d.words(mut s, f.read)
         search_page(mut f, s.doc.pages[f.read], f.read)
         f.read += 1
@@ -1054,6 +1076,7 @@ pub fn Desk.turn_pages(mut d: Desk, mut s: State, quarters: u64) {
         }
     }
     for k in 0..d.worded.len() { d.worded[k] = false }
+    d.wording = false
     s.notes.clear()
 }
 
