@@ -50,6 +50,13 @@ pub extern service Shell {
     fn fetched() -> u32 = "pv_shell_fetched"
     fn icon_px(window: u64, big: u32) -> u32 = "pv_shell_icon_px"
     fn set_icon(window: u64, big: u32, px: u32, image: [u8]) -> u32 = "pv_shell_set_icon"
+    fn agents_listen(pipe: [u16], key: [u8]) -> u32 = "pv_shell_agents_listen"
+    fn agents_take(mut client: u64, mut n: u64) -> u32 = "pv_shell_agents_take"
+    fn agents_line(mut out: [u8]) -> u32 = "pv_shell_agents_line"
+    fn agents_say(client: u64, line: [u8]) -> u32 = "pv_shell_agents_say"
+    fn agents_stop() = "pv_shell_agents_stop"
+    fn attention(rgb: u32, what: [u16], flash: u32) -> u32 = "pv_shell_attention"
+    fn calm() = "pv_shell_calm"
 }
 
 priv const FILE_NOT_FOUND: u32 = 2
@@ -431,6 +438,33 @@ pub layer Host.Live: Host needs { Shell, Programs } {
             done(Shell.set_icon(w, big, px, icon_image(ico, px)?))?
         }
     }
+
+    fn agents_listen(pipe: str, key: str) fails { Error } {
+        check_pipe(pipe, key)?
+        done(Shell.agents_listen(wide(pipe), std.bytes.of_str(key)))?
+    }
+
+    fn agents_take() -> Vec<(u64, str)> {
+        let out: Vec<(u64, str)> = []
+        loop {
+            let client: u64 = 0
+            let n: u64 = 0
+            if Shell.agents_take(mut client, mut n) != 0 || client == 0 { break }
+            let line = Vec.filled<u8>(n, 0)
+            if Shell.agents_line(mut line.slice_mut(0, n)) == 0 { out.push((client, std.text.from_utf8_lossy(line))) }
+        }
+        out
+    }
+
+    fn agents_say(client: u64, line: str) fails { Error } { done(Shell.agents_say(client, one_line(line)?))? }
+    fn agents_stop() { Shell.agents_stop() }
+
+    fn call_attention(rgb: u32, what: str, flash: bool) fails { Error } {
+        check_text("text", what, 1024)?
+        done(Shell.attention(rgb, wide(what), if flash { 1 } else { 0 }))?
+    }
+
+    fn calm() { Shell.calm() }
 }
 
 /// One bit for each letter, A first.

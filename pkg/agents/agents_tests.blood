@@ -1,0 +1,108 @@
+/// The agents' protocol, and paths between WSL and Windows.
+namespace agents
+
+priv const META: str = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"claude-code\"},\"io.modelcontextprotocol/clientCapabilities\":{}}"
+
+priv fn ask(method: str, params: str) -> Asked { asked("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"$method\",\"params\":{$params}}", "1.2") }
+
+/// The answer, read back.
+priv fn reply(a: Asked) -> std.json.Value fails { std.json.Bad } {
+    let .Reply { line } = a else { assert false; return .Null }
+    assert !line.contains("\n")
+    std.json.decode<std.json.Value>(line)?
+}
+
+priv fn at(v: std.json.Value, path: str) -> str {
+    let now = v.clone()
+    for key in path.split("/") {
+        let index: Option<u64> = try std.num.parse_u64(key)
+        let next: Option<std.json.Value> = match index { .Some(i) => try now.at(i), .None => try now.get(key) }
+        now = next ?? std.json.Value.Null
+    }
+    if now is .Str(s) { s.clone() } else { std.json.encode(now) }
+}
+
+test "an agent hears what there is" {
+    let found = reply(ask("server/discover", META))?
+    assert at(found, "id") == "7" && at(found, "result/resultType") == "complete"
+    assert at(found, "result/supportedVersions/0") == "2026-07-28" && at(found, "result/instructions") == INSTRUCTIONS
+    let own = "{\"name\":\"paperview-blood\",\"title\":\"Paperview Blood\",\"version\":\"1.2\"}"
+    let info = found.get("result")?.get("_meta")?.get("io.modelcontextprotocol/serverInfo")?
+    assert std.json.encode(info) == own
+    let listed = reply(ask("tools/list", META))?
+    for (i, name) in [("0", "show_file"), ("1", "whats_open"), ("2", "comment"), ("3", "show_files")] { assert at(listed, "result/tools/$i/name") == name }
+    assert at(listed, "result/tools/0/inputSchema/properties/line/type") == "integer" && at(listed, "result/tools/3/inputSchema/properties/files/maxItems") == "200"
+    assert at(listed, "result/tools/4") == "null" && at(listed, "result/cacheScope") == "public"
+}
+
+test "a call goes on as it was written" {
+    let call = ask("tools/call", "\"name\":\"show_file\",\"arguments\":{\"path\":\"a\", \"line\": 3},$META")
+    assert call == .Call { id: "7", tool: "show_file", args: "{\"path\":\"a\",\"line\":3}", client: "{\"name\":\"claude-code\"}" }
+    assert ask("tools/call", "\"name\":\"whats_open\",$META") == .Call { id: "7", tool: "whats_open", args: "{}", client: "{\"name\":\"claude-code\"}" }
+    let done = std.json.decode<std.json.Value>(answered("\"a\"", "1", "No \"such\"\nfile", true))?
+    assert at(done, "id") == "a" && at(done, "result/content/0/text") == "No \"such\"\nfile" && at(done, "result/isError") == "true"
+    assert asked("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7}}", "1") == .Cancel { id: "7" }
+}
+
+test "what can't be answered is told why" {
+    assert at(reply(ask("tools/call", "\"name\":\"delete_file\",$META"))?, "error/code") == "-32602"
+    assert at(reply(ask("nothing/here", META))?, "error/code") == "-32601"
+    assert at(reply(asked("{", "1"))?, "error/code") == "-32700"
+    assert at(reply(asked("${"[".repeat(100000)}", "1"))?, "error/code") == "-32700"
+    // Another version, and the handshake of the older ones, are told which one it speaks.
+    for (method, params, got) in [("tools/list", META.replace("2026-07-28", "2030-01-01"), "2030-01-01"), ("initialize", "\"protocolVersion\":\"2025-11-25\",\"clientInfo\":{\"name\":\"old\"}", "2025-11-25"), ("tools/list", "", "none")] {
+        let r = reply(ask(method, params))?
+        assert at(r, "error/code") == "-32022" && at(r, "error/data/supported/0") == "2026-07-28" && at(r, "error/data/requested") == got
+        assert at(r, "error/message").ends_with("speaks MCP 2026-07-28, and got $got")
+    }
+    for line in ["", " ", "5", "null", "[]", "{}", "[{\"id\":1}]", "{\"id\":null,\"method\":\"tools/list\"}", "{\"id\":1}", "{\"id\":1,\"method\":5}", "{\"method\":\"notifications/initialized\"}", "{\"method\":\"notifications/cancelled\"}"] { assert asked(line, "1") == .Nothing }
+    for params in ["null", "5", "[]", "{\"_meta\":4}", "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":{}}}"] { assert at(reply(asked("{\"id\":1,\"method\":\"tools/call\",\"params\":$params}", "1"))?, "error/code") == "-32022" }
+}
+
+test "paths lead to the same file on both sides" {
+    let wsl = Side { distro: "Ubuntu", cwd: "/home/ada/app" }
+    for (agent, here) in [("/home/ada/app/a b.js", "\\\\wsl.localhost\\Ubuntu\\home\\ada\\app\\a b.js"), ("/mnt/c/Users/ada/x.pdf", "C:\\Users\\ada\\x.pdf"), ("/mnt/c", "C:\\"), ("/at 10:30.md", "\\\\wsl.localhost\\Ubuntu\\at 10\u{f03a}30.md")] {
+        assert to_paperview(agent, wsl)? == here
+        assert to_agent(here, wsl) == agent || agent == "/mnt/c"
+    }
+    for (agent, here) in [("../src/a.js", "\\\\wsl.localhost\\Ubuntu\\home\\ada\\src\\a.js"), ("at 10:30.md", "\\\\wsl.localhost\\Ubuntu\\home\\ada\\app\\at 10\u{f03a}30.md"), ("C:/x/y.txt", "C:\\x\\y.txt"), ("../../../../..", "\\\\wsl.localhost\\Ubuntu\\"), ("/mnt/data/a", "\\\\wsl.localhost\\Ubuntu\\mnt\\data\\a"), ("é.md", "\\\\wsl.localhost\\Ubuntu\\home\\ada\\app\\é.md")] { assert to_paperview(agent, wsl)? == here }
+    for (cwd, agent, here) in [("D:\\work", "b.txt", "D:\\work\\b.txt"), ("D:\\", "c:\\work\\.\\x\\..\\a.md", "C:\\work\\a.md"), ("D:\\work", "/b.txt", "D:\\b.txt"), ("D:\\work", "d:b.txt", "D:\\work\\b.txt"), ("D:\\work", "C:b.txt", "C:\\b.txt"), ("\\\\wsl.localhost\\Ubuntu\\home", "..\\..\\etc/hosts", "\\\\wsl.localhost\\Ubuntu\\etc\\hosts"), ("D:\\work", "\\\\server\\share\\..\\x", "\\\\server\\share\\x")] {
+        assert to_paperview(agent, Side { cwd: cwd.clone() })? == here
+    }
+    assert to_agent("\\\\wsl$$\\Ubuntu\\etc\\hosts", wsl) == "/etc/hosts" && to_agent("C:\\a", Side {}) == "C:\\a"
+    assert to_agent("\\\\wsl.localhost\\Debian\\etc\\hosts", wsl) == "\\\\wsl.localhost\\Debian\\etc\\hosts"
+    for p in ["", "  ", "a\0b"] { assert (try to_paperview(p, wsl)).is_err() }
+}
+
+test "a question and its answer cross the pipe" {
+    let wsl = Side { distro: "Ubuntu", cwd: "/home/ada" }
+    let line = question(4, "show_files", "{\"name\":\"codex\"}", true, "{\"message\":\"path\",\"files\":[\"a\",\"/mnt/d/b\"],\"comments\":[{\"path\":\"a\",\"text\":\"é\\n\"}]}", wsl)?
+    assert line == "{\"id\":4,\"tool\":\"show_files\",\"client\":{\"name\":\"codex\"},\"started\":true,\"args\":{\"message\":\"path\",\"files\":[\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\ada\\\\a\",\"D:\\\\b\"],\"comments\":[{\"path\":\"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\ada\\\\a\",\"text\":\"é\\n\"}]}}"
+    let .Some(q) = question_of(line) else { assert false; return }
+    assert q.id == 4 && q.tool == "show_files" && q.client == "{\"name\":\"codex\"}" && q.started && q.args.starts_with("{\"message\"")
+    assert question(1, "whats_open", "", false, "{}", wsl)? == "{\"id\":1,\"tool\":\"whats_open\",\"started\":false,\"args\":{}}"
+    assert (try question(1, "show_file", "", false, "{\"path\":\"\"}", wsl)).is_err()
+    for bad in ["", "{", "[]", "{\"id\":\"1\"}", "{\"id\":-1}"] { assert question_of(bad).is_none() && reply_of(bad).is_none() }
+    assert reply_of(answer(4, "{\"count\":2}")) == .Some((4, .Ok("{\"count\":2}")))
+    assert reply_of(refuse(4, "No \"file\"")) == .Some((4, .Err(Wrong { why: "No \"file\"" })))
+    assert hello("ab") == "{\"key\":\"ab\"}"
+}
+
+test "answers read as the original's" {
+    let wsl = Side { distro: "Ubuntu", cwd: "/" }
+    for (tool, value, text) in [
+        ("show_file", "{\"path\":\"C:\\\\a.js\",\"line\":3,\"endLine\":5,\"offered\":false,\"lost\":[]}", "Paperview shows /mnt/c/a.js:3-5."),
+        ("show_file", "{\"path\":\"C:\\\\a\",\"line\":3,\"endLine\":3}", "Paperview shows /mnt/c/a:3."),
+        ("show_file", "{\"path\":\"C:\\\\a\",\"cell\":\"B4\",\"sheet\":\"Q1\"}", "Paperview shows /mnt/c/a Q1!B4."),
+        ("show_file", "{\"path\":\"C:\\\\a\",\"page\":2,\"area\":{\"x\":1.5,\"y\":2.4,\"w\":30,\"h\":40}}", "Paperview shows /mnt/c/a, page 2, area x 2% y 2% width 30% height 40%."),
+        ("show_file", "{\"path\":\"C:\\\\a\",\"offered\":true}", "Paperview offers the file to the user instead of opening it over what they are doing. They open it when they like."),
+        ("comment", "{\"count\":1,\"lost\":[{\"words\":\"the rent\"},{\"place\":\"page 9\"}]}", "The comment is in Paperview. Not added, because it isn't in the file: \"the rent\", page 9. Quote the words exactly as they are in the file, and comment again."),
+        ("comment", "{\"count\":0,\"lost\":[{\"place\":\"B4\"}]}", " Not added, because it isn't in the file: B4."),
+        ("show_files", "{\"count\":2}", "Paperview shows the 2 files. The user answers in the chat."),
+        ("show_files", "{\"count\":1}", "Paperview shows the file. The user answers in the chat."),
+        ("whats_open", "{}", "No file is open."),
+        ("whats_open", "{\"folder\":{\"path\":\"C:\\\\x\"}}", "The user is browsing the folder /mnt/c/x. No file is open."),
+        ("whats_open", "{\"path\":\"C:\\\\a\",\"from\":1,\"to\":9,\"page\":2,\"pages\":3,\"sheet\":\"S\",\"selected\":{\"line\":2,\"endLine\":2,\"text\":\"hi\",\"cut\":true}}", "Open: /mnt/c/a\nLines in view: 1-9\nPage in view: 2 of 3\nSheet in view: S\nSelected:2 (the start of it), from the file:\n\"\"\"\nhi\n\"\"\""),
+    ] { assert says(tool, value, wsl) == text }
+    for odd in ["", "5", "[]", "{\"lost\":5,\"selected\":5,\"area\":5,\"path\":5,\"count\":-1}"] { for tool in ["show_file", "comment", "show_files", "whats_open"] { let _ = says(tool, odd, wsl) } }
+}

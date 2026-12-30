@@ -107,12 +107,18 @@ pub fn in_wsl(path: str) -> Option<(str, str)> {
         let rest = path[lead.len()..path.len()].clone()
         let end = rest.len()
         for i in 0..rest.len() { if rest.byte(i) == '\\' { end = i; break } }
-        let inside = ""
-        // Letters Windows can't have in a name, such as ":", come from WSL as others.
-        for c in rest[end..rest.len()].chars() { inside.push(std.text.from_scalar(if c == '\\' { 47u32 } else if c > 0xf000 && c < 0xf080 { c - 0xf000 } else { c })) }
+        let inside = to_linux(rest[end..rest.len()])
         return .Some((rest[0..end].clone(), if inside == "" { "/" } else { inside }))
     }
     .None
+}
+
+/// A part of a Windows path as Linux says it. Letters Windows can't have in a name, such as ":", come
+/// from WSL as others. None stands for "/", which no name has.
+pub fn to_linux(path: str) -> str {
+    let out = ""
+    for c in path.chars() { out.push(std.text.from_scalar(if c == '\\' { 47u32 } else if c > 0xf000 && c < 0xf080 && c != 0xf02f { c - 0xf000 } else { c })) }
+    out
 }
 
 /// A path from inside WSL, below some folder there, as Windows says it.

@@ -1,0 +1,80 @@
+/// The way to the Paperview that's open, for the process an agent starts: the other end of `Host.agents_listen`.
+namespace winshell
+
+pub service Door {
+    /// Connects to the pipe the process `pid` made. `Missing` when it's not there, or another program's. One that
+    /// was open is closed first.
+    fn open(pipe: str, pid: u64) fails { Error }
+    fn say(line: str) fails { Error }
+    /// The next line, or none within `wait_ms`. It fails once the other side has gone.
+    fn hear(wait_ms: u32) -> Option<str> fails { Error }
+    fn close()
+    /// This program's own file.
+    fn program() -> str fails { Error }
+    /// Starts it with no arguments, on its own: it goes on when this process ends.
+    fn start(exe: str) fails { Error }
+}
+
+pub extern service DoorShell {
+    fn open(pipe: [u16], pid: u32) -> u32 = "pv_shell_door_open"
+    fn say(line: [u8]) -> u32 = "pv_shell_door_say"
+    fn hear(wait_ms: u32, mut n: u64) -> u32 = "pv_shell_door_hear"
+    fn line(mut out: [u8]) -> u32 = "pv_shell_agents_line"
+    fn close() = "pv_shell_door_close"
+    fn start(exe: [u16]) -> u32 = "pv_shell_door_start"
+    fn program() -> u32 = "pv_shell_program"
+    fn answer_len() -> u64 = "pv_shell_answer_len"
+    fn answer(mut out: [u16]) -> u64 = "pv_shell_answer"
+}
+
+priv const LATE: u32 = 258
+priv const PIPES: str = "\\\\.\\pipe\\"
+
+pub layer Door.Live: Door needs { DoorShell } {
+    fn open(pipe: str, pid: u64) fails { Error } {
+        if !is_pipe(pipe) || pid > std.u32.MAX.to_u64() { fail .Missing }
+        done(DoorShell.open(wide(pipe), pid.to_u32()))?
+    }
+
+    fn say(line: str) fails { Error } { done(DoorShell.say(one_line(line)?))? }
+
+    fn hear(wait_ms: u32) -> Option<str> fails { Error } {
+        let n: u64 = 0
+        let code = DoorShell.hear(wait_ms, mut n)
+        if code == LATE { return .None }
+        done(code)?
+        let line = Vec.filled<u8>(n, 0)
+        done(DoorShell.line(mut line.slice_mut(0, n)))?
+        .Some(std.text.from_utf8_lossy(line))
+    }
+
+    fn close() { DoorShell.close() }
+
+    fn program() -> str fails { Error } {
+        done(DoorShell.program())?
+        let units = Vec.filled<u16>(DoorShell.answer_len(), 0)
+        let _ = DoorShell.answer(mut units.slice_mut(0, units.len()))
+        last(texts_of(units)) ?? ""
+    }
+
+    fn start(exe: str) fails { Error } { done(DoorShell.start(wide(exe)))? }
+}
+
+fn is_pipe(pipe: str) -> bool {
+    if pipe.len() < 10 || pipe.len() > 190 || !pipe.starts_with(PIPES) { return false }
+    for i in PIPES.len()..pipe.len() { let b = pipe.byte(i); if b <= ' ' || b > 126 || b == '\\' { return false } }
+    true
+}
+
+/// The key is compared letter by letter with what's between the quotes, so it can't have any that JSON writes
+/// another way.
+fn check_pipe(pipe: str, key: str) fails { Error } {
+    let ok = is_pipe(pipe) && key.len() >= 32 && key.len() <= 128
+    for i in 0..key.len() { if !std.text.is_ascii_hexdigit(key.byte(i)) { ok = false } }
+    if !ok { fail .InvalidInput { message: "That isn't a usable pipe." } }
+}
+
+fn one_line(line: str) -> Vec<u8> fails { Error } {
+    if line == "" || line.contains("\n") { fail .InvalidInput { message: "That isn't one line." } }
+    std.bytes.of_str("$line\n")
+}

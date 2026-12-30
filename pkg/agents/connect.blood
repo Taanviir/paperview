@@ -1,0 +1,298 @@
+/// Connects the agents on this PC to Paperview, on Windows and in each WSL distribution: Claude Code
+/// by a plugin, Pi by an extension, and Codex by a part of its config.toml. Each starts Paperview's exe
+/// with `--mcp` for the tools. The original Paperview does the same under its own names, and what it put
+/// there is never touched.
+namespace agents
+
+/// Where an agent keeps its things: `agent` is "claude", "codex" or "pi", and `distro` is "" on Windows.
+@derive(std.Json, Eq, Show)
+pub struct Place { pub agent: str, pub distro: str = "", pub dir: str }
+
+/// The Paperview they start.
+pub struct App { pub exe: str, pub version: str }
+
+// ---- where they are ----
+
+/// A variable of its own can say where an agent keeps its things, and it's under the home folder otherwise.
+/// `proof` is a folder in there that only the agent itself makes.
+priv struct Home { agent: str, variable: str, usual: str, proof: str }
+priv const HOMES: [Home; 3] = [
+    Home { agent: "claude", variable: "CLAUDE_CONFIG_DIR", usual: ".claude", proof: "projects" },
+    Home { agent: "codex", variable: "CODEX_HOME", usual: ".codex", proof: "" },
+    Home { agent: "pi", variable: "PI_CODING_AGENT_DIR", usual: ".pi/agent", proof: "" },
+]
+
+priv fn is_dir(p: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
+    match st { .Some(x) => x.kind == .Dir, .None => false }
+}
+
+/// Where each would be on Windows.
+pub fn usual_places() -> Vec<Place> needs { std.sys.Env } {
+    let user = std.sys.Env.var("USERPROFILE") ?? ""
+    let out: Vec<Place> = []
+    for h in HOMES {
+        let own = std.sys.Env.var(h.variable) ?? ""
+        if own != "" { out.push(Place { agent: h.agent.clone(), dir: own }) }
+        else if user != "" { out.push(Place { agent: h.agent.clone(), dir: winshell.join(user, h.usual.replace("/", "\\")) }) }
+    }
+    out
+}
+
+priv fn look() -> str {
+    let out = ""
+    for h in HOMES { out.push("d=$${${h.variable}:-$$HOME/${h.usual}}; [ -d \"$$d/${h.proof}\" ] && echo \"found ${h.agent} $$(readlink -f \"$$d\")\"\n") }
+    out.push("true")
+    out
+}
+
+/// The ones that are there. `before` is where they were, which goes for a distribution that doesn't answer.
+priv fn agents_here(usual: Vec<Place>, distros: Vec<str>, before: Vec<Place>) -> Vec<Place> needs { std.sys.Fs, winshell.Programs } {
+    let out: Vec<Place> = []
+    for p in usual {
+        for h in HOMES { if h.agent == p.agent && is_dir(if h.proof == "" { p.dir.clone() } else { winshell.join(p.dir, h.proof) }) { out.push(p.clone()) } }
+    }
+    for distro in distros {
+        let ran: Option<winshell.Ran> = try winshell.Programs.run("wsl.exe", ["-d", distro.clone(), "--cd", "/", "-e", "sh", "-lc", look()], [], 20000)
+        let .Some(r) = ran else { for p in before { if p.distro == distro { out.push(p.clone()) } }; continue }
+        if r.status != 0 { for p in before { if p.distro == distro { out.push(p.clone()) } }; continue }
+        for line in std.text.from_utf8_lossy(r.out).lines() {
+            for h in HOMES {
+                let lead = "found ${h.agent} "
+                if line.starts_with("$lead/") { out.push(Place { agent: h.agent.clone(), distro: distro.clone(), dir: "\\\\wsl.localhost\\$distro${winshell.from_wsl(line[lead.len()..line.len()])}" }) }
+            }
+        }
+    }
+    out
+}
+
+// ---- how they start Paperview's side ----
+
+priv struct Server { command: str, args: Vec<str> }
+
+/// In WSL, everything goes through the paperview command. Without a Paperview there, it does nothing.
+/// Another agent started by Claude Code has its variables too, but works in a folder of its own.
+priv fn server(p: Place, app: App) -> Server {
+    if p.distro == "" { return Server { command: app.exe.clone(), args: ["--mcp"] } }
+    let command = winshell.join(winshell.join(winshell.folder_of(app.exe), "wsl"), "paperview").replace("'", "'\\''")
+    Server { command: "sh", args: ["-c", "${if p.agent == "claude" { "" } else { "unset CLAUDE_PROJECT_DIR; " }}p=$$(wslpath '$command') && [ -f \"$$p\" ] || exit 0; exec sh \"$$p\" \"$$@\"", "sh", "mcp"] }
+}
+
+priv fn listed(all: Vec<str>) -> str { "[${std.text.join([js(a) for a in all], ", ")}]" }
+
+priv fn pretty(json: str) -> str { let s: Option<str> = try std.json.format_pretty(json); "${s ?? json}\n" }
+
+// ---- files ----
+
+/// "" when there is none.
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => if kind == .NotFound { "" } else { fail Wrong { why: "$path can't be read." } }
+        std.Malformed { .. } => fail Wrong { why: "$path isn't text." }
+    }
+}
+
+/// Written in place, which keeps who may read a file, and the link it may be.
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { Wrong } {
+    try {
+        std.sys.Fs.make_dir_all(winshell.folder_of(path))?
+        let fd = std.sys.Fs.open(path, .Truncate)?
+        let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+        std.sys.Fs.close(move fd)?
+        wrote?
+    } catch { std.sys.IoError { .. } => fail Wrong { why: "$path can't be written." } }
+}
+
+priv fn drop_file(path: str) needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => if kind != .NotFound { fail Wrong { why: "$path can't be deleted." } } }
+}
+
+// ---- Claude Code: a plugin in its folder of skills, which it loads by itself ----
+
+priv fn plugin_at(dir: str) -> str { winshell.join(winshell.join(dir, "skills"), "paperview-blood") }
+priv fn plugin_file(dir: str) -> str { winshell.join(winshell.join(plugin_at(dir), ".claude-plugin"), "plugin.json") }
+
+priv fn plugin_text(app: App) -> str {
+    pretty("{\"name\":\"paperview-blood\",\"version\":${js(app.version)},\"description\":\"Shows files in Paperview Blood. Switch it off in the Settings of Paperview Blood.\",\"author\":{\"name\":\"Taanviir\"},\"repository\":\"https://github.com/Taanviir/paperview\"}")
+}
+
+priv fn servers_text(p: Place, app: App) -> str {
+    let s = server(p, app)
+    pretty("{\"mcpServers\":{\"paperview-blood\":{\"command\":${js(s.command)},\"args\":${listed(s.args)}}}}")
+}
+
+priv fn is_our_plugin(dir: str) -> bool needs { std.sys.Fs } {
+    let doc: Option<std.json.Doc> = try std.json.Doc.parse(text_of(plugin_file(dir)) ?? "")
+    let .Some(d) = doc else { return false }
+    text_at(.Some(d.root()), "name") == "paperview-blood" && text_at(.Some(d.root()), "repository").ends_with("/Taanviir/paperview")
+}
+
+priv fn connect_claude(p: Place, app: App) -> bool needs { std.sys.Fs } fails { Wrong } {
+    if is_dir(plugin_at(p.dir)) && !is_our_plugin(p.dir) { return false }
+    put(plugin_file(p.dir), plugin_text(app))?
+    put(winshell.join(plugin_at(p.dir), ".mcp.json"), servers_text(p, app))?
+    true
+}
+
+priv fn disconnect_claude(p: Place) needs { std.sys.Fs } fails { Wrong } {
+    if !is_our_plugin(p.dir) { return }
+    drop_file(winshell.join(plugin_at(p.dir), ".mcp.json"))?
+    drop_file(plugin_file(p.dir))?
+    // The folders stay when the user keeps something of their own in them.
+    let _: Option<()> = try std.sys.Fs.remove(winshell.folder_of(plugin_file(p.dir)))
+    let _: Option<()> = try std.sys.Fs.remove(plugin_at(p.dir))
+}
+
+// ---- Codex: a part at the end of its settings, between two lines that say it's Paperview's ----
+
+priv const FIRST: str = "# Paperview Blood, switched on in its Settings"
+priv const LAST: str = "# End of Paperview Blood"
+
+priv fn is_our_table(line: str) -> bool {
+    let l = line.replace(" ", "").replace("\t", "").replace("\"", "").replace("'", "")
+    l.starts_with("[mcp_servers.paperview-blood]") || l.starts_with("[mcp_servers.paperview-blood.")
+}
+
+/// Whether the settings have a server of this name already, or list servers in a way nothing can be added to.
+priv fn is_taken(text: str) -> bool {
+    for line in text.lines() {
+        let l = line.replace(" ", "").replace("\t", "").replace("\"", "").replace("'", "")
+        if is_our_table(l) || l.starts_with("mcp_servers=") || l.starts_with("mcp_servers.paperview-blood") || l.starts_with("paperview-blood=") { return true }
+    }
+    false
+}
+
+/// The lines between ours that something else put there, such as tables Codex wrote.
+priv fn foreign(part: [str]) -> str {
+    let out = ""
+    let ours = true
+    let held = ""
+    for line in part {
+        let t = line.trim().clone()
+        if t.starts_with("[") { ours = is_our_table(t) }
+        else if ours && (t == "" || t.starts_with("#")) { held.push(line); continue }
+        if !ours { out.push(held); out.push(line) }
+        held = ""
+    }
+    if held.contains("#") { out.push(held) }
+    out
+}
+
+/// The settings without our part.
+fn without_ours(text: str) -> str {
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '\n' { lines.push(text[from..i + 1].clone()); from = i + 1 } }
+    if from < text.len() { lines.push(text[from..text.len()].clone()) }
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let end = i
+        if lines[i].trim() == FIRST { for j in i + 1..lines.len() { if lines[j].trim() == LAST { end = j; break } } }
+        if end == i { out.push(lines[i].clone()); i += 1; continue }
+        // The empty line over it came with it.
+        if out.len() > 0 && out[out.len() - 1].trim() == "" { let _ = try out.pop() }
+        out.push(foreign(lines.view_of()[i + 1..end]))
+        i = end + 1
+    }
+    std.text.join(out, "")
+}
+
+priv fn codex_part(p: Place, app: App) -> str {
+    let s = server(p, app)
+    // Strings are written the same in both.
+    "$FIRST\n[mcp_servers.paperview-blood]\ncommand = ${js(s.command)}\nargs = ${listed(s.args)}\n${if p.distro == "" { "" } else { "env_vars = [\"WSL_DISTRO_NAME\", \"WSL_INTEROP\"]\n" }}$LAST\n"
+}
+
+priv fn connect_codex(p: Place, app: App) -> bool needs { std.sys.Fs } fails { Wrong } {
+    let file = winshell.join(p.dir, "config.toml")
+    let was = text_of(file)?
+    let rest = without_ours(was)
+    if is_taken(rest) { return false }
+    let now = if rest.trim() == "" { codex_part(p, app) } else { "$rest${if rest.ends_with("\n") { "" } else { "\n" }}\n${codex_part(p, app)}" }
+    if now != was { put(file, now)? }
+    true
+}
+
+priv fn disconnect_codex(p: Place) needs { std.sys.Fs } fails { Wrong } {
+    let file = winshell.join(p.dir, "config.toml")
+    let was = text_of(file)?
+    let rest = without_ours(was)
+    if rest != was { put(file, rest)? }
+}
+
+// ---- Pi: an extension, which it loads by itself ----
+
+priv const TOP: str = "// Shows files in Paperview Blood."
+
+priv fn extension_at(dir: str) -> str { winshell.join(winshell.join(dir, "extensions"), "paperview-blood.js") }
+
+priv fn extension_text(p: Place, app: App) -> str {
+    let s = server(p, app)
+    let settings = pretty("{\"command\":${js(s.command)},\"args\":${listed(s.args)},\"protocol\":\"$VERSION\",\"exposure\":\"direct\"}")
+    "$TOP Switch it off in the Settings of Paperview Blood.
+import { existsSync } from 'node:fs';
+
+const server = ${settings.trim()};
+
+export default function (pi) {
+  if (/[\\\\/]/.test(server.command) && !existsSync(server.command)) return;  // Paperview was uninstalled
+  pi.registerMcpServer('paperview-blood', server);
+}
+"
+}
+
+priv fn connect_pi(p: Place, app: App) -> bool needs { std.sys.Fs } fails { Wrong } {
+    let there = text_of(extension_at(p.dir))?
+    if there != "" && !there.starts_with(TOP) { return false }
+    put(extension_at(p.dir), extension_text(p, app))?
+    true
+}
+
+priv fn disconnect_pi(p: Place) needs { std.sys.Fs } fails { Wrong } {
+    if text_of(extension_at(p.dir))?.starts_with(TOP) { drop_file(extension_at(p.dir))? }
+}
+
+// ---- all of them ----
+
+/// Changes whenever what's put in an agent's folder does, so that it's put there again.
+pub fn setup() -> str {
+    let app = App { exe: "C:\\P\\P.exe", version: "" }
+    let all = plugin_text(app)
+    for distro in ["", "D"] {
+        for agent in ["claude", "codex", "pi"] {
+            let p = Place { agent: agent.clone(), distro: distro.clone(), dir: "" }
+            all.push(servers_text(p, app))
+            all.push(codex_part(p, app))
+            all.push(extension_text(p, app))
+        }
+    }
+    std.enc.hex_str(std.hash.blake3(std.bytes.of_str(all)))[0..12].clone()
+}
+
+/// False when something of the same name is there that isn't Paperview's.
+fn connect_one(p: Place, app: App) -> bool needs { std.sys.Fs } fails { Wrong } {
+    match p.agent { "claude" => connect_claude(p, app)?, "codex" => connect_codex(p, app)?, _ => connect_pi(p, app)? }
+}
+
+/// Connects the agents that are found. `usual` is from `usual_places`, `distros` are the names of the WSL
+/// distributions, and `before` is where they were connected. Returns where they are now. One that fails
+/// where it was connected stays listed, so that it can be disconnected. Something of the same name
+/// that isn't Paperview's is left alone. This can take a while.
+pub fn connect(app: App, usual: Vec<Place>, distros: Vec<str>, before: Vec<Place>) -> Vec<Place> needs { std.sys.Fs, winshell.Programs } {
+    let out: Vec<Place> = []
+    for p in agents_here(usual, distros, before) {
+        if connect_one(p, app) ?? before.contains(p) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// Takes away what `connect` put there. Returns where that failed.
+pub fn disconnect(places: Vec<Place>) -> Vec<Place> needs { std.sys.Fs } {
+    let out: Vec<Place> = []
+    for p in places {
+        let done = try { match p.agent { "claude" => disconnect_claude(p)?, "codex" => disconnect_codex(p)?, "pi" => disconnect_pi(p)?, _ => {} } }
+        if done is .Err(_) { out.push(p.clone()) }
+    }
+    out
+}

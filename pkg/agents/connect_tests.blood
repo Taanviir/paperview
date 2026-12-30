@@ -1,0 +1,94 @@
+/// Agents are connected without touching what's the user's, and disconnected without a trace.
+namespace agents
+
+/// WSL answers for "Ubuntu" only.
+priv layer Programs.Wsl: winshell.Programs {
+    fn run(exe: str, args: Vec<str>, input: [u8], wait_ms: u32) -> winshell.Ran fails { winshell.Error } {
+        assert exe == "wsl.exe" && args[2] == "--cd"
+        if args[1] != "Ubuntu" { fail .Missing }
+        winshell.Ran { status: 0, out: std.bytes.of_str("Welcome!\nfound claude /home/ada/.claude\nfound other /x\nfound pi /home/ada/.pi/agent\n") }
+    }
+}
+
+priv fn app() -> App { App { exe: "/It's 100%/Paperview Blood.exe", version: "1.0.0" } }
+priv fn win(agent: str) -> Place { Place { agent: agent.clone(), dir: "/win/$agent" } }
+priv fn wsl(agent: str) -> Place { Place { agent: agent.clone(), distro: "Ubuntu", dir: "/wsl/$agent" } }
+
+/// As `connect`, in these places whatever is found.
+priv fn put_in(places: Vec<Place>) -> Vec<Place> needs { std.sys.Fs } {
+    let out: Vec<Place> = []
+    for p in places {
+        if connect_one(p, app()) ?? false { out.push(p.clone()) }
+    }
+    out
+}
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)) == .Ok(true) }
+
+test "connected twice is as good as once, and gone without a trace" {
+    provide { std.sys.MemFs } {
+        let places: Vec<Place> = []
+        for a in ["claude", "codex", "pi"] { places.push(win(a)); places.push(wsl(a)) }
+        std.sys.Fs.make_dir_all("/wsl/codex")?
+        // The original Paperview is connected too.
+        let mine = "# Mine\r\nmodel = \"x\"\n\n[tui]\ntheme = \"dark\"\n\n# Paperview, switched on in its Settings\n[mcp_servers.paperview]\ncommand = \"C:\\\\P.exe\"\n# End of Paperview\n"
+        std.sys.write_text("/wsl/codex/config.toml", mine)?
+        for f in ["/win/claude/skills/paperview/.mcp.json", "/win/pi/extensions/paperview.js"] { std.sys.Fs.make_dir_all(winshell.folder_of(f))?; std.sys.write_text(f, "original")? }
+        assert put_in(places) == places
+        let once = std.sys.Fs.read_text("/wsl/codex/config.toml")?
+        assert once.starts_with(mine) && once.contains("\n\n$FIRST\n[mcp_servers.paperview-blood]\ncommand = \"sh\"\n") && once.contains("WSL_INTEROP")
+        assert std.sys.Fs.read_text("/win/codex/config.toml")? == "$FIRST\n[mcp_servers.paperview-blood]\ncommand = \"/It's 100%/Paperview Blood.exe\"\nargs = [\"--mcp\"]\n$LAST\n"
+        assert put_in(places) == places && std.sys.Fs.read_text("/wsl/codex/config.toml")? == once
+        let files = ["/win/claude/skills/paperview-blood/.mcp.json", "/wsl/claude/skills/paperview-blood/.mcp.json", "/win/pi/extensions/paperview-blood.js", "/wsl/pi/extensions/paperview-blood.js"]
+        for f in files { assert there(f) }
+        assert std.sys.Fs.read_text(files[1])?.contains("wslpath '/It'\\\\''s 100%/wsl/paperview'")
+
+        // What Codex writes after it stays, and what it puts between our lines.
+        let between = "\n# About x\n[projects.\"/x\"]\ntrust_level = \"trusted\"\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = \"mine\"\n"
+        std.sys.write_text("/wsl/codex/config.toml", "${once.replace("$LAST\n", "\n[mcp_servers.paperview-blood.tools]\nx = 1\n$between$LAST\n")}\n[hooks.state]\n")?
+        assert disconnect(places).is_empty()
+        assert std.sys.Fs.read_text("/wsl/codex/config.toml")? == "$mine$between\n[hooks.state]\n"
+        assert std.sys.Fs.read_text("/win/codex/config.toml")? == ""
+        for f in files { assert !there(f) }
+        for f in ["/win/claude/skills/paperview-blood", "/wsl/claude/skills/paperview-blood"] { assert !there(f) }
+        for f in ["/win/claude/skills/paperview/.mcp.json", "/win/pi/extensions/paperview.js"] { assert std.sys.Fs.read_text(f)? == "original" }
+        assert disconnect(places).is_empty()
+    }
+}
+
+test "something of the user's own by that name stays theirs" {
+    provide { std.sys.MemFs } {
+        let own = [("claude", "/win/claude/skills/paperview-blood/SKILL.md", "mine"), ("codex", "/win/codex/config.toml", "[mcp_servers.\"paperview-blood\"]\ncommand = \"mine\"\n"), ("pi", "/win/pi/extensions/paperview-blood.js", "mine")]
+        let theirs: Vec<Place> = []
+        for (agent, file, text) in own { std.sys.Fs.make_dir_all(winshell.folder_of(file))?; std.sys.write_text(file, text)?; theirs.push(win(agent)) }
+        assert put_in(theirs).is_empty()
+        assert disconnect(theirs).is_empty()
+        for (_, file, text) in own { assert std.sys.Fs.read_text(file)? == text }
+        // Nothing can be added to these.
+        for text in ["mcp_servers = { x = { command = \"a\" } }\n", "[mcp_servers]\npaperview-blood = { command = \"a\" }\n", "$FIRST\n[mcp_servers.paperview-blood]\ncommand = \"no end\"\n"] {
+            std.sys.write_text("/win/codex/config.toml", text)?
+            assert put_in([win("codex")]).is_empty() && std.sys.Fs.read_text("/win/codex/config.toml")? == text
+        }
+        // Settings that can't be read aren't written over.
+        std.sys.Fs.write("/win/codex/config.toml", [0xff, 0xfe, 'a'])?
+        assert put_in([win("codex")]).is_empty() && std.sys.Fs.read("/win/codex/config.toml")? == [0xffu8, 0xfe, 'a']
+        assert disconnect([win("codex")]) == [win("codex")]
+    }
+}
+
+test "the agents that are there" {
+    provide { std.sys.MemFs, Programs.Wsl, std.sys.Env.Fixed(std.sys.EnvMap.from([("USERPROFILE", "C:\\Users\\ada"), ("CODEX_HOME", "D:\\codex"), ("PI_CODING_AGENT_DIR", "")])?) } {
+        assert usual_places() == [Place { agent: "claude", dir: "C:\\Users\\ada\\.claude" }, Place { agent: "codex", dir: "D:\\codex" }, Place { agent: "pi", dir: "C:\\Users\\ada\\.pi\\agent" }]
+        for d in ["/win/claude", "/win/codex"] { std.sys.Fs.make_dir_all(d)? }
+        let was: Vec<Place> = [Place { agent: "codex", distro: "Debian", dir: "\\\\wsl.localhost\\Debian\\root\\.codex" }, Place { agent: "claude", distro: "Gone", dir: "x" }]
+        let usual: Vec<Place> = [win("claude"), win("codex"), win("pi")]
+        // A folder without what only the agent makes doesn't count, and a distribution that doesn't answer has what it had.
+        let found = agents_here(usual, ["Ubuntu", "Debian"], was)
+        assert found == [win("codex"), Place { agent: "claude", distro: "Ubuntu", dir: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\.claude" }, Place { agent: "pi", distro: "Ubuntu", dir: "\\\\wsl.localhost\\Ubuntu\\home\\ada\\.pi\\agent" }, was[0].clone()]
+        std.sys.Fs.make_dir_all("/win/claude/projects")?
+        assert agents_here(usual, [], []) == [win("claude"), win("codex")]
+        assert connect(app(), usual, [], []) == [win("claude"), win("codex")] && there("/win/claude/skills/paperview-blood/.mcp.json")
+    }
+    assert setup() == setup() && setup().len() == 12
+    assert look().starts_with("d=$${CLAUDE_CONFIG_DIR:-$$HOME/.claude}; [ -d \"$$d/projects\" ] && echo \"found claude $$(readlink -f \"$$d\")\"\nd=")
+}

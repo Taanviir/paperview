@@ -3,12 +3,15 @@ namespace winshell
 
 struct MemoryState {
     calls: Vec<str> = []
+    said: Vec<(u64, str)> = []
 }
 
 /// Shows what was asked of it.
 pub service MemoryControl {
     /// Each call in order, as its name and its arguments: `rename C:\a.txt b.txt`.
     fn calls() -> Vec<str>
+    /// Has an agent say something, for `agents_take`.
+    fn agent_says(client: u64, line: str)
 }
 
 priv fn asked(s: view std.sync.Shared<std.sync.Mutex<MemoryState>>, line: str) {
@@ -26,6 +29,23 @@ pub layer Host.Memory: Host, MemoryControl {
     let state: std.sync.Shared<std.sync.Mutex<MemoryState>> = std.sync.Shared.new_mutex<MemoryState>(MemoryState {})
 
     fn calls() -> Vec<str> { std.sync.Shared.with_mutex<MemoryState, Vec<str>>(state, { mut st => st.calls.clone() }) }
+
+    fn agent_says(client: u64, line: str) { std.sync.Shared.with_mutex<MemoryState, ()>(state, { mut st => st.said.push((client, line.clone())) }) }
+    fn agents_take() -> Vec<(u64, str)> { std.sync.Shared.with_mutex<MemoryState, Vec<(u64, str)>>(state, { mut st => std.mem.take(mut st.said) }) }
+
+    fn agents_listen(pipe: str, key: str) fails { Error } {
+        check_pipe(pipe, key)?
+        asked(state, "agents_listen")
+    }
+
+    fn agents_say(client: u64, line: str) fails { Error } {
+        let _ = one_line(line)?
+        asked(state, "agents_say $client $line")
+    }
+
+    fn agents_stop() { asked(state, "agents_stop") }
+    fn call_attention(rgb: u32, what: str, flash: bool) fails { Error } { asked(state, "call_attention $rgb $what $flash") }
+    fn calm() { asked(state, "calm") }
 
     fn open_dialog(title: str, folder: Option<str>, pick_folders: bool, many: bool) -> Vec<str> fails { Error } {
         check_text("title", title, 1024)?

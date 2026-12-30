@@ -144,3 +144,22 @@ test "a program's name may have spaces" {
     check_instance("Paperview Blood Look", ["a b"])?
     assert (try check_instance("a\\b", [])) is .Err(_) && (try check_instance("", [])) is .Err(_)
 }
+
+test "a letter from WSL that would stand for a slash stays as it is" {
+    assert in_wsl("\\\\wsl.localhost\\Ubuntu\\home\\me\\a\u{f02f}b") == .Some(("Ubuntu", "/home/me/a\u{f02f}b"))
+    assert to_linux("\\a\u{f03a}b") == "/a:b"
+}
+
+test "a pipe for agents" {
+    let key = "0123456789abcdef".repeat(2)
+    check_pipe("\\\\.\\pipe\\paperview-blood-1", key)?
+    for (pipe, k) in [("\\\\server\\pipe\\x", key.clone()), ("\\\\.\\pipe\\", key.clone()), ("\\\\.\\pipe\\a\\b", key.clone()), ("\\\\.\\pipe\\a", "short"), ("\\\\.\\pipe\\a", "\"".repeat(32))] { assert refused(try check_pipe(pipe, k)) }
+    assert one_line("é")? == [0xc3u8, 0xa9, '\n']
+    for l in ["", "a\nb"] { assert refused(try one_line(l)) }
+    provide { Host.Memory } {
+        MemoryControl.agent_says(3, "{}")
+        assert Host.agents_take() == [(3, "{}")] && Host.agents_take().is_empty()
+        Host.agents_say(3, "{\"id\":1}")?
+        assert MemoryControl.calls() == ["agents_say 3 {\"id\":1}"]
+    }
+}

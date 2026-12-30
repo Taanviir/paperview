@@ -79,6 +79,21 @@ uint32_t pv_shell_take_messages(void);
 uint32_t pv_shell_fetch(const uint16_t *url, size_t url_n, const uint16_t *path, size_t path_n);
 uint32_t pv_shell_fetched(void);
 
+// Agents, in win/agents_win.c. Lines are UTF-8, and end with a newline on their way in. A line that was taken or heard
+// waits on the calling thread for pv_shell_agents_line.
+uint32_t pv_shell_agents_listen(const uint16_t *pipe, size_t pipe_n, const uint8_t *key, size_t key_n);
+void pv_shell_agents_stop(void);
+uint32_t pv_shell_agents_take(uint64_t *client, uint64_t *n);
+uint32_t pv_shell_agents_line(uint8_t *out, size_t n);
+uint32_t pv_shell_agents_say(uint64_t client, const uint8_t *line, size_t n);
+uint32_t pv_shell_door_open(const uint16_t *pipe, size_t pipe_n, uint32_t pid);
+uint32_t pv_shell_door_say(const uint8_t *line, size_t n);
+uint32_t pv_shell_door_hear(uint32_t wait_ms, uint64_t *n);
+void pv_shell_door_close(void);
+uint32_t pv_shell_door_start(const uint16_t *exe, size_t exe_n);
+uint32_t pv_shell_attention(uint32_t rgb, const uint16_t *what, size_t what_n, uint32_t flash);
+void pv_shell_calm(void);
+
 uint32_t pv_shell_icon_px(uint64_t window, uint32_t big);
 // Quick look, in win/look_win.c.
 uint32_t pv_shell_look_watch(const uint16_t *exe, size_t exe_n);
