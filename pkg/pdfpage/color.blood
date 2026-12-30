@@ -12,6 +12,8 @@ enum Space {
     Rgb
     Cmyk
     Lab { range: [f64; 4] }
+    /// Grey, RGB or CMYK as a colour profile has them.
+    Profiled { by: icc.Profile }
     Indexed { table: Vec<svg.Rgba8> }
     /// Separation and DeviceN: `func` turns the tints into `base`. `clear` is the None colorant.
     Tint { n: u32, base: u32, func: u32, clear: bool }
@@ -19,6 +21,8 @@ enum Space {
 }
 
 priv const MAX_SPACES: u64 = 65_536
+/// The rest go by their number of channels.
+priv const MAX_PROFILES: u64 = 64
 
 /// Finds a colour space by name or from its array. `res` holds the page's own names.
 fn File.space(mut f: File, o: Obj, res: Obj, depth: u64) -> Option<u32> {
@@ -43,23 +47,62 @@ fn File.space(mut f: File, o: Obj, res: Obj, depth: u64) -> Option<u32> {
         if named is .Null || f.a.is_name(named, key) { return .None }
         return f.space(named, res, depth + 1)
     }
-    let .Array { .. } = o else { return .None }
+    let .Array { at, .. } = o else { return .None }
+    // One that's written out in place is found again by where it sits.
+    let key = at | 0x8000_0000
+    if f.space_of.lookup(key) is .Some(s) { return .Some(s) }
     if f.spaces.len() > MAX_SPACES { return .None }
+    let made = f.new_space(o, res, depth)
+    if made is .Some(s) { f.space_of.insert(key, s) }
+    made
+}
+
+priv fn File.new_space(mut f: File, o: Obj, res: Obj, depth: u64) -> Option<u32> {
     let kind = f.at(o, 0)
     let w = std.text.from_utf8_lossy(f.a.text(kind))
     match w {
         "ICCBased" => {
-            let icc = f.at(o, 1)
-            match f.key(icc, b"N").int_or(0) {
+            let held = f.at(o, 1)
+            let number: u32 = match f.a.item(o, 1) { .Ref(n) => n, _ => 0 }
+            if f.space_of.lookup(number) is .Some(s) { return .Some(s) }
+            let n = f.key(held, b"N").int_or(0)
+            if f.profiles < MAX_PROFILES && (n == 1 || n == 3 || n == 4) {
+                f.profiles += 1
+                if icc.read(f.stream_data(held, 16_000_000)) is .Some(p) {
+                    if p.n.to_i64() == n {
+                        let s = if p.is_plain() { RGB } else { f.add_space(.Profiled { by: move p }) }
+                        if number > 0 { f.space_of.insert(number, s) }
+                        return .Some(s)
+                    }
+                }
+            }
+            match n {
                 1 => return .Some(GRAY)
                 3 => {
-                    let other = f.key(icc, b"Alternate")
+                    let other = f.key(held, b"Alternate")
                     if f.a.is_name(f.at(other, 0), b"Lab") { return f.space(other, res, depth + 1) }
                     return .Some(RGB)
                 }
                 4 => return .Some(CMYK)
-                _ => return f.space(f.a.find(icc, b"Alternate"), res, depth + 1)
+                _ => return f.space(f.a.find(held, b"Alternate"), res, depth + 1)
             }
+        }
+        "CalGray" => {
+            if f.profiles >= MAX_PROFILES { return .Some(GRAY) }
+            f.profiles += 1
+            return .Some(f.add_space(.Profiled { by: icc.of_gamma(f.key(f.at(o, 1), b"Gamma").f64_or(1.0)) }))
+        }
+        "CalRGB" => {
+            let given = f.at(o, 1)
+            let g = f.nums(f.key(given, b"Gamma"), 3)
+            let m = f.nums(f.key(given, b"Matrix"), 9)
+            let w = f.nums(f.key(given, b"WhitePoint"), 3)
+            if g.len() < 3 { g = [1.0, 1.0, 1.0] }
+            if m.len() < 9 { m = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }
+            if w.len() < 3 || f.profiles >= MAX_PROFILES { return .Some(RGB) }
+            f.profiles += 1
+            let .Some(p) = icc.of_numbers([g[0], g[1], g[2]], [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]], [w[0], w[1], w[2]]) else { return .Some(RGB) }
+            return .Some(if p.is_plain() { RGB } else { f.add_space(.Profiled { by: move p }) })
         }
         "Lab" => {
             let range = f.nums(f.key(f.at(o, 1), b"Range"), 4)
@@ -112,6 +155,7 @@ priv fn space_size(spaces: [Space], id: u32) -> u64 {
         .Gray | .Indexed { .. } => 1
         .Rgb | .Lab { .. } => 3
         .Cmyk => 4
+        .Profiled { by } => by.n
         .Tint { n, .. } => n.to_u64()
         .Pattern { .. } => 0
     }
@@ -138,6 +182,7 @@ priv fn first_color(spaces: [Space], id: u32) -> Vec<f64> {
     match spaces[id] {
         .Cmyk => [0.0, 0.0, 0.0, 1.0]
         .Tint { n, .. } => Vec.filled(n.to_u64(), 1.0)
+        .Profiled { by } if by.n == 4 => [0.0, 0.0, 0.0, 1.0]
         _ => Vec.filled(space_size(spaces, id), 0.0)
     }
 }
@@ -199,6 +244,10 @@ priv fn rgb_of(spaces: [Space], fns: [Func], space: u32, color: [f64]) -> svg.Rg
             .Gray => return opaque(c[0], c[0], c[0])
             .Rgb => return opaque(c[0], c[1], c[2])
             .Cmyk => return cmyk_rgb(c[0], c[1], c[2], c[3])
+            .Profiled { by } => {
+                let o = by.color([unit8(c[0]), unit8(c[1]), unit8(c[2]), unit8(c[3])])
+                return svg.rgba(o[0], o[1], o[2], 255)
+            }
             .Lab { range } => return lab_rgb(c[0], c[1], c[2], range)
             .Indexed { table } => {
                 let i: u64 = c[0].to_u64()

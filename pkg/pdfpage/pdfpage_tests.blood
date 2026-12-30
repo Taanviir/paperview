@@ -577,3 +577,29 @@ test "a font with two bytes to a letter is written with two" {
         assert f.coded(id, 0x43) is .Some(c) && c.bytes == [0, 0x43]
     }
 }
+
+/// Adobe RGB, by its matrix and curves.
+priv const ADOBE: str = "78da6360400541ee4e0a1191510ac86289c9c5050cb4036c45400b81f41920164982b01f80d8e910f61710bb2824c89981819103c8164887b02540ec24085b03c446b87b0e50ce7f290303cb1f84989a2150893e03c3be390831935e0686053a0c0cfc53934b8bcaa0ee616432666020c40700f3431fa9"
+
+test "colours with a profile, or with numbers of their own, come out as sRGB" {
+    provide { std.tasks.PoolTasks } {
+        let wide = stream(5, "/N 3/Filter[/ASCIIHexDecode/FlateDecode]", ADOBE)
+        let four = stream(5, "/N 4/Filter[/ASCIIHexDecode/FlateDecode]", ADOBE)
+        let own = "[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 2.2 2.2]/Matrix[0.5767 0.2974 0.0270 0.1856 0.6273 0.0707 0.1882 0.0753 0.9911]>>]"
+        let red: (i32, i32, i32) = (237, 48, 47)
+        for (space, more, paint, want) in [
+            ("[/ICCBased 5 0 R]", wide.clone(), "0.8 0.2 0.2 sc", red)
+            (own, "", "0.8 0.2 0.2 sc", red)
+            ("[/Indexed[/ICCBased 5 0 R]0<cc3333>]", wide.clone(), "0 sc", red)
+            ("[/ICCBased 5 0 R]", four, "0 0 0 1 sc", (35, 31, 32))
+            ("[/CalGray<</WhitePoint[1 1 1]/Gamma 1>>]", "", "0.5 sc", (188, 188, 188))
+        ] {
+            let (p, _) = page_of(small("/ColorSpace<</C$space>>", "${stream(4, "", "/C cs $paint 0 0 9 9 re f")}$more"))?
+            let c = last_fill(p)
+            assert (c.r.to_i32() - want.0).abs() < 3 && (c.g.to_i32() - want.1).abs() < 3 && (c.b.to_i32() - want.2).abs() < 3
+        }
+        let picture = stream(6, "/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/ICCBased 5 0 R]/Filter/ASCIIHexDecode", "cc3333>")
+        let (_, doc) = page_of(small("/XObject<</P 6 0 R>>", "${stream(4, "", "9 0 0 9 0 0 cm /P Do")}$wide$picture"))?
+        assert (doc.images[0].rgba[0].to_i32() - 237).abs() < 3 && (doc.images[0].rgba[1].to_i32() - 48).abs() < 3
+    }
+}
