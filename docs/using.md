@@ -21,6 +21,8 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open.
 
+Code of about 40 kinds is coloured, while you read and while you edit, web pages, style sheets, settings and makefiles too.
+
 GIFs play. A moving WebP or PNG shows its first picture. Blurs and soft shadows in an SVG are left out.
 
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
