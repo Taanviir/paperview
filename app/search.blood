@@ -62,7 +62,7 @@ pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
     v.stack("search", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
-            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(l.text), pad: ui.Insets.xy(12.0, 10.0) })
+            let plain = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if q.query == "" { l.muted } else { l.text }), caret_ink: .Some(l.text), pad: ui.Insets.xy(12.0, 10.0) })
             let root = if s.tree.root == "" { "" } else if base_name(s.tree.root) == "" { s.tree.root.clone() } else { base_name(s.tree.root) }
             type_box(s, .Quick, "q", if q.beside { "Show beside this one: find a file" } else if q.pdfs { "Add the pages of" } else if q.without != "" { "Compare with" } else if root == "" { "Find a file" } else { "Find a file in $root" }, q.query, .Fill, SEARCH_HEAD - 1.0, plain, mut v)
             v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
@@ -71,7 +71,7 @@ pub fn search_view(s: State, q: Quick, mut v: ui.View<Msg>, l: Look) {
                 if say != "" { v.row("say", ui.Box { h: .Fixed { pt: SEARCH_ROW }, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("t", say, text_of_size(mut v, 13.0, l.muted)) } }
                 if q.inside is .Some(d) {
                     let from = first_row(d.on, SEARCH_HITS)
-                    for i in from..std.num.min(from + SEARCH_HITS, d.hits.len()) { hit_row(d, i, mut v, l) }
+                    for i in from..std.num.min(from + SEARCH_HITS, d.hits.len()) { hit_row(d, i, s.dark, mut v, l) }
                 } else {
                     let from = first_row(q.on, SEARCH_HITS + 3)
                     for i in from..std.num.min(from + SEARCH_HITS + 3, rows.len()) { found_row(s, q, rows[i], i, mut v, l) }
@@ -131,12 +131,21 @@ priv fn found_row(s: State, q: Quick, r: Listed, i: u64, mut v: ui.View<Msg>, l:
     }
 }
 
-priv fn hit_row(d: Deep, i: u64, mut v: ui.View<Msg>, l: Look) {
+priv fn hit_row(d: Deep, i: u64, dark: bool, mut v: ui.View<Msg>, l: Look) {
     let h = d.hits[i]
     let on = i == d.on
     act(mut v, "hit", .Some(i), h.line, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 9.0, align: .Center }, pick_style(on, l), .DeepPick { index: i }) { mut v =>
         file_icon(mut v, "i", file_art(h.path), l)
         v.row("who", ui.Box { w: .Fixed { pt: 150.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("n", shorten(base_name(h.path), 20), text_of_size(mut v, 13.0, l.text)) }
-        v.text("l", cut(h.line, 58), text_of_size(mut v, 12.5, l.muted))
+        let line = cut(h.line, 58)
+        let ink = text_of_size(mut v, 12.5, l.muted)
+        let hits = wanted(d.query).all(line, 0, 1)
+        if hits.is_empty() || (layout.reads_from_right(line) ?? false) { v.text("l", line, ink); return }
+        let (a, b) = hits[0]
+        v.row("l", ui.Box { w: .Hug }) { mut v =>
+            v.text("a", line[0..a], ink)
+            v.row("m", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if dark { 0x7a6420 } else { 0xfde68a }, 1.0)), radius: 2.0 }) }) { mut v => v.text("t", line[a..b], text_of_size(mut v, 12.5, l.text)) }
+            v.text("z", line[b..line.len()], ink)
+        }
     }
 }

@@ -26,7 +26,8 @@ pub enum Todo {
     Save
     Quit
     Print
-    Browse { dir: str, step: bool = false }
+    /// `at` is what the keyboard starts on, instead of where the user came from.
+    Browse { dir: str, step: bool = false, way: Way = .None, at: str = "" }
     Compare { path: str }
     Aside { path: str }
     AsideSwap
@@ -59,7 +60,8 @@ pub enum Todo {
     UndoMove
     AddPicture
     ReplaceInPdf
-    Rename { path: str, name: str }
+    /// `row` is when it was typed in the list, where there's no box to say what's wrong.
+    Rename { path: str, name: str, row: bool }
     Delete { paths: Vec<str>, for_good: bool }
     NewFolder { dir: str, name: str }
     OpenUsual { path: str }
@@ -252,6 +254,7 @@ pub enum Msg {
     MenuStep { down: bool }
     MenuClose
     SideScroll { dy: f32 }
+    PinScroll { dy: f32 }
     SideMove { by: i64 }
     SideGo
     SideToggle
@@ -260,7 +263,9 @@ pub enum Msg {
     SideLetter { text: str }
     /// Opens the file the keyboard stopped on.
     SideShow
-    SideWide { to: f32 }
+    SideGrab
+    /// How far its edge was dragged since.
+    SideWide { by: f32 }
     SideReset
     Refresh
     Collapse
@@ -287,7 +292,6 @@ pub enum Msg {
     GoPageText { text: str }
     QuickInto
     QuickShut
-    NameMenu
     RootFold
     RateMenu
     AloudRate { to: f64 }
@@ -306,6 +310,8 @@ pub enum Msg {
     /// Whether what's selected is highlighted at once.
     Pen
     AskText { text: str }
+    /// The name couldn't be used, so it's asked for again.
+    AskAgain { kind: AskKind, text: str, wrong: str }
     AskDone
     Cut { paths: Vec<str> }
     CutOn
@@ -325,6 +331,8 @@ pub enum Msg {
     CardRun { by: i64 }
     CardRunRow { down: bool }
     CardAll
+    CardEdge { end: bool }
+    CardPage { down: bool }
     /// Zooms by a turn of the wheel, or a part of one as a pinch sends, around a point of the view.
     ZoomAt { x: f32, y: f32, dy: f32 }
     FitToggle
@@ -371,6 +379,8 @@ pub enum Msg {
     ClashStep { forward: bool }
     ClashTake { mine: bool, all: bool }
     Tip { text: str, x: f32, y: f32, w: f32, h: f32 }
+    /// A name in a list, which waits each time: going down the list, nothing should jump about.
+    NameTip { text: str, x: f32, y: f32, w: f32, h: f32 }
     TipOn
     TipOff
     ThumbGrab { what: Scroller }
@@ -414,7 +424,8 @@ pub fn snap(s: State, v: f32) -> f32 { (v * s.scale).round() / s.scale }
 
 /// The parts of the window around the pages, each a whole number of pixels so that what's beside
 /// them starts on one.
-pub fn side_w(s: State) -> f32 { snap(s, s.side_wide) }
+/// With the line at its right.
+pub fn side_w(s: State) -> f32 { snap(s, 1.0 + std.f32.min(s.side_wide, if is_narrow(s) { s.win_w - 48.0 } else { s.win_w - 320.0 })) }
 pub fn info_w(s: State) -> f32 { snap(s, 300.0) }
 
 /// What the details take from the page. In a small window they lie over it.
@@ -603,6 +614,7 @@ pub struct State {
     pub drawing: u64 = 0
     pub side_wide: f32 = SIDE_WIDE
     pub side_scroll: f32 = 0.0
+    pub pins_scroll: f32 = 0.0
     /// How far the list or the cards were scrolled when their scrollbar was taken hold of.
     pub thumb_from: f32 = 0.0
     /// The keyboard is on the list, on this row.
@@ -961,12 +973,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Pick { folder } => s.todo.push(.Pick { folder: folder })
         .Reveal => { if s.path != "" { s.todo.push(.Reveal) } }
         .Browse => {
-            if s.folder.is_some() { s.folder = .None; return }
+            // With no file behind it, the folder stays.
+            if s.folder.is_some() { if s.path != "" { s.folder = .None }; return }
+            s.side_focus = false
             let dir = if s.path != "" { dir_name(s.path) } else { s.tree.root.clone() }
             if dir != "" { s.todo.push(.Browse { dir: dir }) }
         }
         .BrowseUp => {
             if s.folder.is_none() { if came_from(s, s.path) is .Some(from) { s.todo.push(.OpenPath { path: from.clone() }); return } }
+            s.side_focus = false
             let from = match s.folder { .Some(f) => f.dir.clone(), .None => s.path.clone() }
             if from != "" { if parent_of(from) is .Some(up) { s.todo.push(.Browse { dir: up.clone() }) } }
         }
@@ -1019,8 +1034,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CompareEnd => end_compare(mut s)
-        .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p, .Back) } }
-        .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p, .Forward) } }
+        .Back => { if s.past.try_pop() is .Some(p) { if stop_of(s) != "" { s.ahead.push(stop_of(s)) }; go_stop(mut s, p, .Back) } }
+        .Forward => { if s.ahead.try_pop() is .Some(p) { if stop_of(s) != "" { s.past.push(stop_of(s)) }; go_stop(mut s, p, .Forward) } }
         // The file behind a folder isn't in sight, so this only leaves the folder.
         .CloseFile if s.folder.is_some() => { if s.path != "" { s.folder = .None } }
         .CloseFile => { if s.changed { s.over = .Leave(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
@@ -1120,8 +1135,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .QuickMove { down } => {
             if std.mem.take(mut s.quick) is .Some(q) {
-                if down && q.on + 1 < found_rows(s, q).len() { q.on += 1 }
-                if !down && q.on > 0 { q.on -= 1 }
+                let n = found_rows(s, q).len()
+                if n > 0 { q.on = if down { (q.on + 1) % n } else { (q.on + n - 1) % n } }
                 s.quick = .Some(move q)
             }
         }
@@ -1156,14 +1171,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Shade { rgb } => { if s.over is .Colours(c) { let to = c.fill; s.over = .None; restyle(mut s, if to { PdfAct.Fill { rgb: .Some(rgb) } } else { .Ink { rgb: rgb } }); refocus(s, mut cmds) } }
         .MenuWheel { down } => menu_wheel(mut s, down)
         .RootFold => s.root_shut = !s.root_shut
-        .NameMenu => {
-            let (path, dir) = if s.folder is .Some(f) { (f.dir.clone(), true) } else { (s.path.clone(), false) }
-            if path == "" { return }
-            let m = file_menu(s, .Nothing, path, dir)
-            let x = name_box(s).0
-            let y = bar_h(s) - 2.0
-            show_menu(mut s, move m, x, y)
-        }
         .Print => { if s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some() { s.todo.push(.Print) } }
         .Sidebar => {
             s.tip = .None
@@ -1255,7 +1262,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Escape => {
             if leaving(s).is_some() { stay(mut s) } else if s.over is .Move(p) && p.copy.is_some() { let back = match p.copy { .Some(c) => match c.leave { .Some(n) => Over.Leave(n.clone()), .None => Over.None }, .None => Over.None }; s.over = move back } else if is_modal(s) { if !(s.over is .Setup(_)) { s.over = .None } }
-            else if s.press.is_some() { s.press = .None }
+            else if s.press.is_some() { press_drop(mut s) }
             else if presenting(s) || in_cinema(s) { leave_screen(mut s) }
             else if inside(s) { if std.mem.take(mut s.quick) is .Some(q) { q.inside = .None; s.quick = .Some(move q) } }
             else if s.quick.is_some() { s.quick = .None }
@@ -1440,12 +1447,16 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let warm = match s.tip { .Some(t) => t.shown, .None => false }
             s.tip = .Some(Tip { text: text.clone(), x: x, y: y, w: w, h: h, shown: warm })
         }
+        .NameTip { text, x, y, w, h } => s.tip = .Some(Tip { text: text.clone(), x: x, y: y, w: w, h: h })
         .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = true; s.tip = .Some(move t) } }
         .TipOff => s.tip = .None
-        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
+        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Pins => s.pins_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
         .ThumbMove { what, dy } => {
             if what == .Side {
-                s.side_scroll = s.thumb_from + thumb_scroll(list_h(s), s.tree.rows.len().to_f32() * row_h(s), dy)
+                s.side_scroll = s.thumb_from + thumb_scroll(list_h(s), side_long(s), dy)
+                settle_side(mut s)
+            } else if what == .Pins {
+                s.pins_scroll = s.thumb_from + thumb_scroll(pins_room(s), pins_long(s), dy)
                 settle_side(mut s)
             } else if what == .Pack {
                 if s.pack is .Some(p) { let to = s.thumb_from + thumb_scroll(viewer_h(s), pack_h(s, p), dy) - p.scroll; pack_scroll(mut s, to) }
@@ -1631,14 +1642,20 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
         .RightAt { x, y } => {
-            s.press = .None
+            press_drop(mut s)
             let _ = take_menu(mut s)
             if is_modal(s) || s.quick.is_some() || pages_shown(s) && x > side_room(s) { return }
             let (px, pw) = name_box(s)
-            if y < bar_h(s) && x >= px && x < px + pw { on(mut s, .NameMenu, mut cmds); return }
             let at = under(s, x, y)
+            if y < bar_h(s) && at == .Nothing {
+                if x < px || x >= px + pw { return }
+                let m = if s.folder is .Some(f) { file_menu(s, .Within, f.dir, true) } else if s.path != "" { file_menu(s, .Nothing, s.path, false) } else { [] }
+                show_menu(mut s, move m, x, y)
+                return
+            }
             if thing_at(s, at) is .Some(t) {
-                if at is .Row { .. } { s.side_focus = true; s.side_on = t.0.clone() }
+                if at is .Row { .. } { s.side_focus = true; s.side_on = t.0.clone(); if !s.side_picked.contains(t.0) { s.side_picked.clear() } }
+                if at is .Card { i } { s.side_focus = false; if std.mem.take(mut s.folder) is .Some(f) { f.on = i; if !f.picked.contains(t.0) { f.picked.clear(); f.anchor = i }; s.folder = .Some(move f) } }
                 let m = file_menu(s, at, t.0, t.1)
                 show_menu(mut s, move m, x, y)
             } else if s.table is .Some(_) && x >= side_room(s) && x < side_room(s) + viewer_w(s) && y > s.win_h - viewer_h(s) && y < s.win_h - tabs_h(s) && s.folder.is_none() && s.sheet == .None && s.compare.is_none() {
@@ -1677,6 +1694,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let m = file_menu(s, .Row { i: i }, s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)
                 let y = list_top(s) + (i + 1).to_f32() * row_h(s) - s.side_scroll
                 show_menu(mut s, move m, 40.0, y)
+                menu_step(mut s, true)
                 return
             } }
             if s.folder is .Some(f) { if f.on < f.cards.len() {
@@ -1686,6 +1704,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let x = side_room(s) + cards_left(s) + col.to_f32() * (CARD_W + CARD_GAP) + 30.0
                 let y = s.win_h - viewer_h(s) + k.top(row) - f.scroll + k.high(row) * 0.4
                 show_menu(mut s, move m, x, y)
+                menu_step(mut s, true)
             } }
         }
         .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 5.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
@@ -1709,6 +1728,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if index < m.entries.len() { if m.entries[index].msg is .Some(x) { on(mut s, x.clone(), mut cmds) } }
         }
         .SideScroll { dy } => { s.side_scroll += dy; settle_side(mut s) }
+        .PinScroll { dy } => { s.pins_scroll += dy; settle_side(mut s) }
         .SideMove { by } => { s.backward = by < 0; side_move(mut s, by) }
         .SideGo => {
             let .Some(i) = side_row(s) else { return }
@@ -1726,10 +1746,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let path = std.mem.take(mut s.side_next)
             if path != "" && path != s.path { s.todo.push(.OpenPath { path: path, how: How { step: true, quiet: true } }) }
         }
-        .SideWide { to } => { s.side_wide = if to < 170.0 { 170.0 } else if to > s.win_w * 0.6 { s.win_w * 0.6 } else { to }; settle(mut s); settle_side(mut s) }
-        .SideReset => { s.side_wide = SIDE_WIDE; settle(mut s) }
+        .SideGrab => s.thumb_from = side_w(s) - 1.0
+        .SideWide { by } => { s.side_wide = std.f32.clamp(s.thumb_from + by, 180.0, std.f32.max(std.f32.min(s.win_w - 320.0, 560.0), 180.0)); settle(mut s); settle_side(mut s) }
+        .SideReset => { s.side_wide = SIDE_WIDE; settle(mut s); settle_side(mut s) }
         .Refresh => { s.todo.push(.Reread); if s.path != "" && !s.changed { s.todo.push(.Reload) } }
-        .Collapse => { let i: u64 = 0; while i < s.tree.rows.len() { if s.tree.rows[i].depth > 0 { let _ = s.tree.rows.try_remove(i) } else { s.tree.rows[i].open = false; i += 1 } }; settle_side(mut s) }
+        .Collapse => { s.tree.rows.retain({ r => r.depth == 0 }); for i in 0..s.tree.rows.len() { s.tree.rows[i].open = false }; settle_side(mut s) }
         .Newest => { s.tree.rules.newest = !s.tree.rules.newest; s.todo.push(.Reread) }
         .HideShown => { s.tree.rules.show = !s.tree.rules.show; s.todo.push(.Reread) }
         .HideFolder { path } => {
@@ -1745,15 +1766,22 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             s.todo.push(.Reread)
         }
-        .PinAdd { path } => { if !s.pins.contains(path) { s.pins.push(path.clone()) } }
-        .PinDrop { path } => s.pins.retain({ p => p != path })
+        .PinAdd { path } => {
+            if s.pins.contains(path) { return }
+            s.pins.push(path.clone())
+            s.sidebar = true
+            settle(mut s)
+            settle_side(mut s)
+            s.toast = "${folder_name(path)} is pinned."
+        }
+        .PinDrop { path } => { s.pins.retain({ p => p != path }); settle_side(mut s); s.toast = "${folder_name(path)} is no longer pinned." }
         .OpenUsual { path } => s.todo.push(.OpenUsual { path: path.clone() })
         .OpenBrowser => { if s.path != "" { s.todo.push(.OpenUsual { path: s.path.clone() }) } }
         .OpenHere { dir } => s.todo.push(.OpenHere { dir: dir.clone() })
         .RevealPath { path } => s.todo.push(.RevealPath { path: path.clone() })
         .CopyPath { path } => s.todo.push(.CopyText { text: path.clone() })
         .RenameAsk { path } => {
-            s.over = .Ask(AskBox { kind: .Rename { path: path.clone() }, text: base_name(path) })
+            ask_rename(mut s, path, base_name(path), "")
             cmds.focus(ask_field())
         }
         .RenameOn => { if thing_on(s) is .Some(t) { on(mut s, .RenameAsk { path: t.0.clone() }, mut cmds) } }
@@ -1766,8 +1794,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             delete_soon(mut s, all, true)
         }
         .NewFolderAsk => {
-            let dir = if s.folder is .Some(f) { f.dir.clone() } else if s.tree.root != "" { s.tree.root.clone() } else { return }
-            s.over = .Ask(AskBox { kind: .NewFolder { dir: dir }, text: "" })
+            let dir = if s.folder is .Some(f) { f.dir.clone() } else if s.side_focus && thing_on(s) is .Some(t) { if t.1 { t.0.clone() } else { dir_name(t.0) } } else if s.path != "" { dir_name(s.path) } else if s.tree.root != "" { s.tree.root.clone() } else { return }
+            ask_folder(mut s, dir, "New folder", "")
             cmds.focus(ask_field())
         }
         .GoLineAsk => {
@@ -1790,13 +1818,17 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.picked = .None
         }
         .Pen => { s.tool = if s.tool is .Pen { .Ready } else { .Pen }; if s.tool is .Pen && s.selected.is_some() { on(mut s, .Highlight, mut cmds) } }
-        .AskText { text } => { if take_ask(mut s) is .Some(a) { a.text = text.clone(); s.over = .Ask(move a) } }
+        .AskAgain { kind, text, wrong } => {
+            match kind { .Rename { path } => ask_rename(mut s, path, text, wrong), .NewFolder { dir } => ask_folder(mut s, dir, text, wrong), .GoLine => {} }
+            cmds.focus(ask_field())
+        }
+        .AskText { text } => { if take_ask(mut s) is .Some(a) { a.text = text.clone(); a.wrong = ""; s.over = .Ask(move a) } }
         .AskDone => {
             let .Some(a) = take_ask(mut s) else { return }
             let text = a.text.trim().clone()
-            if text == "" { s.over = .Ask(move a); return }
+            if text == "" { if !a.row { s.over = .Ask(move a) }; return }
             match a.kind {
-                .Rename { path } => { if text != base_name(path) { s.todo.push(.Rename { path: path.clone(), name: text }) } }
+                .Rename { path } => { if text != base_name(path) { s.todo.push(.Rename { path: path.clone(), name: text, row: a.row }) } }
                 .NewFolder { dir } => s.todo.push(.NewFolder { dir: dir.clone(), name: text })
                 .GoLine => {
                     let n: Option<u64> = try std.num.parse_u64(text)
@@ -1808,7 +1840,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Cut { paths } => { s.cut = paths.clone(); s.toast = if paths.len() == 1 { "${base_name(paths[0])} is cut. Go to a folder and press Ctrl+V." } else { "${paths.len()} items are cut. Go to a folder and press Ctrl+V." } }
         .CutOn => { if thing_on(s) is .Some(t) { let all = with_picked(s, t.0); on(mut s, .Cut { paths: all }, mut cmds) } }
-        .Paste { dir } => { if s.cut.is_empty() { s.toast = "Nothing is cut. Select a file and press Ctrl+X first." } else { s.todo.push(.Move { paths: s.cut.clone(), dir: dir.clone(), undo: false }) } }
+        .Paste { dir } => { if s.cut.is_empty() { s.toast = "Nothing is cut. Select a file and press Ctrl+X first." } else if !s.cut.any({ p => dir_name(p) != dir }) { s.toast = if s.cut.len() == 1 { "${base_name(s.cut[0])} is already in this folder." } else { "They're already in this folder." } } else { s.todo.push(.Move { paths: s.cut.clone(), dir: dir.clone(), undo: false }) } }
         .PasteHere => {
             let dir = if s.side_focus { match thing_on(s) { .Some(t) => if t.1 { t.0.clone() } else { dir_name(t.0) }, .None => s.tree.root.clone() } } else if s.folder is .Some(f) { f.dir.clone() } else { return }
             on(mut s, .Paste { dir: dir }, mut cmds)
@@ -1832,6 +1864,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CardSelect => { if s.folder is .Some(f) { let i = f.on; pick_card(mut s, i, false) } }
         .CardRun { by } => card_run(mut s, { s, mut f => move_card(s, mut f, by) })
         .CardRunRow { down } => card_run(mut s, { s, mut f => move_card_row(s, mut f, down) })
+        .CardEdge { end } => on(mut s, .CardMove { by: if end { 1000000 } else { -1000000 } }, mut cmds)
+        .CardPage { down } => { for _ in 0..std.num.max((viewer_h(s) / (CARD_H + CARD_GAP)).to_u64(), 1) { on(mut s, .CardRow { down: down }, mut cmds) } }
         .CardAll => { if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); for c in f.cards { f.picked.push(c.path.clone()) }; s.folder = .Some(move f) } }
         .ZoomAt { x, y, dy } => { let z = std.f32.clamp(shown_zoom(s) * std.f32.exp(-std.f32.clamp(dy * WHEEL, -12.0, 12.0) / 100.0), 0.1, 8.0); s.zoomed = true; if s.table.is_some() || s.edit.is_some() || s.web.is_some() { zoom_to(mut s, z, false) } else { zoom_at(mut s, z, x, y) } }
         .FitToggle => zoom_to(mut s, 1.0, !s.fit)
@@ -2046,7 +2080,7 @@ fn next_after(mut s: State, path: str) {
     let .Some(i) = row_of(s.tree, path) else { return }
     let k = i + 1
     while k < s.tree.rows.len() && s.tree.rows[k].depth > s.tree.rows[i].depth { k += 1 }
-    if k < s.tree.rows.len() { s.side_on = s.tree.rows[k].path.clone() }
+    if k < s.tree.rows.len() { s.side_on = s.tree.rows[k].path.clone() } else if i > 0 { s.side_on = s.tree.rows[i - 1].path.clone() }
 }
 
 priv fn card_run(mut s: State, step: (State, mut Folder) -> ()) {
@@ -2525,10 +2559,20 @@ pub fn stop_of(s: State) -> str {
 /// Where a file that's opened by itself leads back to.
 pub fn back_from(s: State) -> str { if stop_of(s) != "" { stop_of(s) } else { s.last_stop.clone() } }
 
+/// Goes on past a stop that's gone.
+pub fn skip_stop(mut s: State, gone: str, way: Way) {
+    let here = stop_of(s)
+    if way == .Back { if s.ahead.len() > 0 && s.ahead[s.ahead.len() - 1] == here { let _ = s.ahead.try_pop() } }
+    else if s.past.len() > 0 && s.past[s.past.len() - 1] == here { let _ = s.past.try_pop() }
+    if (if way == .Back { s.past.is_empty() } else { s.ahead.is_empty() }) { s.toast = "${folder_name(gone)} is no longer there."; return }
+    let sink = ui.Cmds<Msg>.new()
+    on(mut s, if way == .Back { Msg.Back } else { .Forward }, mut sink)
+}
+
 priv fn go_stop(mut s: State, stop: str, way: Way) {
     // The open file is still there behind its folder.
     if stop == s.path && s.folder.is_some() { s.folder = .None; return }
-    s.todo.push(if stop.ends_with("\\") { Todo.Browse { dir: bare(stop), step: true } } else { .OpenPath { path: stop.clone(), how: How { step: true, way: way } } })
+    s.todo.push(if stop.ends_with("\\") { Todo.Browse { dir: bare(stop), step: true, way: way } } else { .OpenPath { path: stop.clone(), how: How { step: true, way: way } } })
 }
 
 /// The list has nothing to show until a folder's opened or pinned.

@@ -13,8 +13,25 @@ pub struct Menu { pub grows: bool = false, pub right: bool = false, pub entries:
 pub const MENU_PAD: f32 = 5.0
 priv const MENU_ROW: f32 = 29.0
 
+@derive(Eq)
 pub enum AskKind { Rename { path: str }, NewFolder { dir: str }, GoLine }
-pub struct AskBox { pub kind: AskKind, pub text: str = "" }
+/// `wrong` says why the last name couldn't be used. `row` is for one typed right in the list.
+pub struct AskBox { pub kind: AskKind, pub text: str = "", pub wrong: str = "", pub row: bool = false }
+
+/// The name is selected without its type, which mostly stays.
+fn ask_rename(mut s: State, path: str, text: str, wrong: str) {
+    let row = if s.side_focus && side_shown(s) { row_of(s.tree, path) } else { Option<u64>.None }
+    let is_dir = match thing_on(s) { .Some(t) => t.0 == path && t.1, .None => false }
+    if row is .Some(i) { is_dir = s.tree.rows[i].is_dir; show_row(mut s, i) }
+    let e = if is_dir { "" } else { ext_of(text) }
+    s.over = .Ask(AskBox { kind: .Rename { path: path.clone() }, text: text.clone(), wrong: wrong.clone(), row: row.is_some() })
+    pick_in_box(mut s, .Ask, text, 0, text.len() - (if e == "" { 0 } else { e.len() + 1 }))
+}
+
+fn ask_folder(mut s: State, dir: str, text: str, wrong: str) {
+    s.over = .Ask(AskBox { kind: .NewFolder { dir: dir.clone() }, text: text.clone(), wrong: wrong.clone() })
+    pick_in_box(mut s, .Ask, text, 0, text.len())
+}
 
 fn entry(icon: str, label: str, key: str, move msg: Msg) -> Entry { Entry { icon: icon.clone(), label: label.clone(), key: key.clone(), msg: .Some(move msg) } }
 
@@ -107,7 +124,7 @@ pub fn file_menu(s: State, at: Under, path: str, is_dir: bool) -> Vec<Entry> {
     let m: Vec<Entry> = []
     let many = with_picked(s, path)
     let one = many.len() == 1
-    let itself = !(at is .Cards) && !(at is .Name)
+    let itself = !(at is .Cards) && !(at is .Name) && !(at is .Within)
     let own = itself && !(at is .Pin { .. })
     if !is_dir && one {
         if s.path != "" && path != s.path { m.push(entry("", "Open beside", "", .BesidePath { path: path.clone() })) }

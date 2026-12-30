@@ -2,30 +2,36 @@
 /// is worked out here, so a click, a right click and a drop all find the same row.
 namespace paperview
 
-pub const SIDE_PAD: f32 = 7.0
+/// Beside the rows, and beside the pinned folders. At the right there's a scrollbar between.
+pub const SIDE_PAD: f32 = 6.0
+pub const SIDE_END: f32 = 10.0
+pub const PIN_PAD: f32 = 8.0
 pub const SIDE_WIDE: f32 = 250.0
 
 pub fn row_h(s: State) -> f32 { snap(s, 28.0) }
 /// The opened folder's own row, over its files.
 pub fn name_h(s: State) -> f32 { snap(s, 6.0) + row_h(s) }
 
-pub const PIN_H: f32 = 60.0
+pub const PIN_H: f32 = 61.0
 /// The word over them.
 pub const PINS_NAME: f32 = 30.0
 pub const PIN_GAP: f32 = 6.0
 
 /// How many pinned folders are beside each other, and how wide each is.
 pub fn pins_across(s: State) -> (u64, f32) {
-    let room = side_w(s) - 2.0 * SIDE_PAD
+    let room = side_w(s) - 2.0 * PIN_PAD - 1.0
     let n = std.num.max(((room + PIN_GAP) / (70.0 + PIN_GAP)).to_u64(), 1)
     (n, (room - (n - 1).to_f32() * PIN_GAP) / n.to_f32())
 }
 
 pub fn pins_h(s: State) -> f32 {
     if s.pins.is_empty() { return 0.0 }
-    let n = pins_across(s).0
-    snap(s, ((s.pins.len() + n - 1) / n).to_f32() * (PIN_H + PIN_GAP) + PINS_NAME + 4.0)
+    snap(s, std.f32.min(pins_long(s) + PINS_NAME + 5.0, std.f32.max((s.win_h - bar_h(s)) * 0.4, PINS_NAME + 5.0 + PIN_H + PIN_GAP)))
 }
+
+/// How long all rows of them are, and how much of that shows. The files keep most of the sidebar.
+pub fn pins_long(s: State) -> f32 { let n = pins_across(s).0; ((s.pins.len() + n - 1) / n).to_f32() * (PIN_H + PIN_GAP) }
+pub fn pins_room(s: State) -> f32 { pins_h(s) - PINS_NAME - 5.0 }
 
 pub fn pins_top(s: State) -> f32 { bar_h(s) }
 pub fn list_top(s: State) -> f32 { pins_top(s) + pins_h(s) + name_h(s) }
@@ -35,7 +41,11 @@ pub fn settle_side(mut s: State) {
     let most = s.tree.rows.len().to_f32() * row_h(s) - list_h(s)
     if s.side_scroll > most { s.side_scroll = most }
     if !(s.side_scroll > 0.0) { s.side_scroll = 0.0 }
+    s.pins_scroll = std.f32.max(std.f32.min(s.pins_scroll, pins_long(s) - pins_room(s)), 0.0)
 }
+
+/// How long the list is, for its scrollbar. Folded away it has none.
+pub fn side_long(s: State) -> f32 { if s.root_shut { 0.0 } else { s.tree.rows.len().to_f32() * row_h(s) } }
 
 /// The rows in view, first and one past the last.
 pub fn side_rows(s: State) -> (u64, u64) {
@@ -75,6 +85,7 @@ priv fn stuck_at(s: State, y: f32) -> Option<u64> {
 
 pub fn show_row(mut s: State, i: u64) {
     if i >= s.tree.rows.len() { return }
+    s.root_shut = false
     let y = i.to_f32() * row_h(s)
     // Below the folders that stay at the top.
     let over = y - std.num.min(s.tree.rows[i].depth, MOST_STUCK).to_f32() * row_h(s)
@@ -84,22 +95,24 @@ pub fn show_row(mut s: State, i: u64) {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Under { Nothing, Row { i: u64 }, Pin { i: u64 }, Card { i: u64 }, Cards, Name }
+pub enum Under { Nothing, Row { i: u64 }, Pin { i: u64 }, Card { i: u64 }, Cards, Name, Within }
 
 /// What's at a point of the window.
 pub fn under(s: State, x: f32, y: f32) -> Under {
     if presenting(s) { return .Nothing }
     let left = side_room(s)
+    if y < bar_h(s) { let (a, b) = within_box(s); return if s.quick.is_none() && x >= a && x < b { .Within } else { .Nothing } }
     if x < (if side_shown(s) { side_w(s) } else { 0.0 }) {
         let top = pins_top(s)
         if y < top { return .Nothing }
         if y < top + pins_h(s) {
             let (n, w) = pins_across(s)
-            let col = ((x - SIDE_PAD) / (w + PIN_GAP)).to_u64()
-            let i = ((y - top - PINS_NAME) / (PIN_H + PIN_GAP)).to_u64() * n + col
-            return if y < top + PINS_NAME || x < SIDE_PAD || col >= n { .Nothing } else if i < s.pins.len() { .Pin { i: i } } else { .Nothing }
+            let col = ((x - PIN_PAD) / (w + PIN_GAP)).to_u64()
+            let i = ((y - top - PINS_NAME + s.pins_scroll) / (PIN_H + PIN_GAP)).to_u64() * n + col
+            return if y < top + PINS_NAME || x < PIN_PAD || col >= n { .Nothing } else if i < s.pins.len() { .Pin { i: i } } else { .Nothing }
         }
         if y < list_top(s) { return .Name }
+        if s.root_shut { return .Nothing }
         if stuck_at(s, y - list_top(s)) is .Some(k) { return .Row { i: k } }
         let i = ((y - list_top(s) + s.side_scroll) / row_h(s)).to_u64()
         return if i < s.tree.rows.len() { .Row { i: i } } else { .Nothing }
@@ -129,6 +142,7 @@ pub fn thing_at(s: State, at: Under) -> Option<(str, bool)> {
         .Card { i } => match s.folder { .Some(f) => if i < f.cards.len() { .Some((f.cards[i].path.clone(), f.cards[i].is_dir)) } else { .None }, .None => .None }
         .Cards => match s.folder { .Some(f) => .Some((f.dir.clone(), true)), .None => .None }
         .Name => if s.tree.root != "" { .Some((s.tree.root.clone(), true)) } else { .None }
+        .Within => match within(s) { .Some(dir) => .Some((dir, true)), .None => .None }
         .Nothing => .None
     }
 }
@@ -144,6 +158,8 @@ pub struct Press {
     pub to_y: f32 = 0.0
     pub dragging: bool = false
     pub clicks: u32 = 1
+    /// Where a pinned folder was before it was dragged.
+    pub home: u64 = 0
 }
 
 /// The files a drag, a cut or a move is about: everything selected when `path` is part of that.
@@ -228,6 +244,8 @@ pub fn show_tree(mut s: State, move t: Tree) needs { std.sys.Fs } {
 pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32) {
     let at = under(s, x, y)
     let .Some((path, is_dir)) = thing_at(s, at) else { return }
+    if at is .Within { return }
+    if (at is .Card { .. }) || (at is .Cards) { s.side_focus = false }
     if at is .Card { i } {
         if ctrl || shift { pick_card(mut s, i, shift); return }
     }
@@ -238,7 +256,7 @@ pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32)
         if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); s.folder = .Some(move f) }
         return
     }
-    s.press = .Some(Press { from: at, path: path, is_dir: is_dir, x: x, y: y, to_x: x, to_y: y, clicks: clicks })
+    s.press = .Some(Press { from: at, path: path, is_dir: is_dir, x: x, y: y, to_x: x, to_y: y, clicks: clicks, home: if at is .Pin { i } { i } else { 0 } })
 }
 
 pub fn press_move(mut s: State, x: f32, y: f32) {
@@ -246,6 +264,8 @@ pub fn press_move(mut s: State, x: f32, y: f32) {
         p.to_x = x
         p.to_y = y
         if (x - p.x).abs() > 6.0 || (y - p.y).abs() > 6.0 { p.dragging = true }
+        // The others make room for a pinned folder as it goes.
+        if p.dragging && p.from is .Pin { i } { if under(s, x, y) is .Pin { i: to } { move_pin(mut s, i, to); p.from = .Pin { i: to } } }
         // Out of the window, it becomes a drag other programs can take.
         if p.dragging && !(p.from is .Pin { .. }) && (x < 0.0 || y < 0.0 || x >= s.win_w || y >= s.win_h) {
             s.dragged = with_picked(s, p.path)
@@ -265,10 +285,7 @@ pub fn drop_dir(s: State, x: f32, y: f32) -> Option<str> {
 pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let .Some(p) = std.mem.take(mut s.press) else { return }
     if p.dragging {
-        if p.from is .Pin { i } {
-            if under(s, p.to_x, p.to_y) is .Pin { i: to } { move_pin(mut s, i, to) }
-            return
-        }
+        if p.from is .Pin { .. } { return }
         s.press = .Some(Press { from: p.from, path: p.path.clone(), is_dir: p.is_dir, x: p.x, y: p.y, to_x: p.to_x, to_y: p.to_y, clicks: p.clicks, dragging: true })
         let over = over_pages(s)
         s.press = .None
@@ -304,12 +321,16 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
         // The one that's listed, or a second click, shows what's in it.
         .Pin { .. } => s.todo.push(if p.clicks >= 2 || p.path == s.tree.root && !s.alone { Todo.Browse { dir: p.path.clone() } } else { .ListOf { dir: p.path.clone() } })
         .Card { i } => {
-            s.side_focus = false
+            // The second half of a double-click would open what's in the folder that just opened.
+            if p.clicks > 1 { return }
             on(mut s, .CardPick { index: i }, mut cmds)
         }
         _ => {}
     }
 }
+
+/// Gives up a drag. A pinned folder goes back to where it was.
+pub fn press_drop(mut s: State) { if std.mem.take(mut s.press) is .Some(p) { if p.from is .Pin { i } { move_pin(mut s, i, p.home) } } }
 
 pub fn move_pin(mut s: State, from: u64, to: u64) {
     if from == to || to >= s.pins.len() { return }
@@ -366,7 +387,7 @@ pub fn side_letter(mut s: State, text: str) {
 
 /// What has a scrollbar of its own.
 @derive(Copy, Eq)
-pub enum Scroller { Side, Cards, Pack, Pages, Sheet, Across }
+pub enum Scroller { Side, Pins, Cards, Pack, Pages, Sheet, Across }
 
 /// How long a scrollbar's thumb is and how far down it, in a view `room` high. None when all of
 /// `long` is in view.
