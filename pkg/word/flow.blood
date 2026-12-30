@@ -63,6 +63,8 @@ priv struct Sheet {
     /// Where the columns start and end.
     top: f64 = 0.0
     bottom: f64 = 0.0
+    /// How much further down there is nothing, up to the footer.
+    spare: f64 = 0.0
     /// A lower end for columns that are being evened out.
     cap: Option<f64> = .None
     /// The lowest any column has come.
@@ -372,7 +374,8 @@ priv fn open_page(mut j: Job, hard: bool, mut book: layout.Book) needs { layout.
     // A header taller than the page would leave no room at all.
     top = std.f64.min(top, s.h * 0.75)
     let bottom = std.f64.max(s.h - foot, top + 24.0)
-    j.sheet = Sheet { body: page.Page { w: s.w, h: s.h }, section: k, number, turn, y: top, top, bottom, low: top, hard, after: move after, filled: !new_section && !first && j.sheet.filled, floats: j.known.clone(), line: if s.lines is .Some(n) { if n.restart is .Page || n.restart is .Section && new_section { 0 } else { j.sheet.line } } else { 0 } }
+    let spare = std.f64.clamp(s.h - bottom - (if fh > 0.0 { s.footer + fh } else { 10.0 }), 0.0, HINT_OVER)
+    j.sheet = Sheet { body: page.Page { w: s.w, h: s.h }, section: k, number, turn, y: top, top, bottom, spare, low: top, hard, after: move after, filled: !new_section && !first && j.sheet.filled, floats: j.known.clone(), line: if s.lines is .Some(n) { if n.restart is .Page || n.restart is .Section && new_section { 0 } else { j.sheet.line } } else { 0 } }
     let owed = std.mem.take(mut j.note_left)
     for n in move owed { put_note(mut j, move n.stack, n.from, mut book) }
     j.page_start = .Some(save(j))
@@ -1329,7 +1332,7 @@ priv fn hang(mut j: Job, f: Afloat, c: Column, mut book: layout.Book) needs { la
 
 // ---------- where Word broke its pages ----------
 
-/// How far short of the end of a page Word's own break still counts, and how far past it.
+/// How far short of the end of a page Word's own break still counts, and how far past it if there is room.
 priv const HINT_SHORT: f64 = 0.2
 priv const HINT_OVER: f64 = 30.0
 
@@ -1347,6 +1350,9 @@ priv fn hint_after(p: Paragraph, from: u32, skip: u32) -> Option<u32> {
     .None
 }
 
+/// How far past its end the text of this page may go: not over notes, nor over the footer.
+priv fn over_by(j: Job) -> f64 { if j.sheet.notes_h > 0.0 { 0.0 } else { j.sheet.spare } }
+
 /// Moves a page break to where Word last had it, if that is close by: fonts and rules differ a
 /// little, and over many pages that adds up.
 priv fn with_hints(mut j: Job, i: u64, p: Paragraph, l: layout.Lines, base: u32, skip: u64, k: u64, natural: u64, y: f64, y0: f64, limit: f64, starts: bool, ends: bool, mut book: layout.Book) -> u64 needs { layout.FontFiles } {
@@ -1354,6 +1360,7 @@ priv fn with_hints(mut j: Job, i: u64, p: Paragraph, l: layout.Lines, base: u32,
     let n = l.lines.len()
     if n <= skip { return k }
     let tall = j.sheet.bottom - j.sheet.top
+    let over = over_by(j)
     if hint_after(p, if starts { 0 } else { j.at.text + 1 }, j.at.breaks) is .Some(at) {
         let r = if starts && at <= p.label { skip } else { line_at(l, if at >= base { at - base } else { 0 }) }
         if r < skip { return k }
@@ -1362,13 +1369,13 @@ priv fn with_hints(mut j: Job, i: u64, p: Paragraph, l: layout.Lines, base: u32,
             if line_y > limit - tall * HINT_SHORT && !(r == skip && j.sheet.fresh) { return r }
             return k
         }
-        if line_y - limit < HINT_OVER && line_y < j.src.sections[j.sheet.section].h - 10.0 { return r }
+        if line_y - limit < over { return r }
         return k
     }
     // The next paragraph starts Word's page: this one still fits on the page here if it nearly does.
     if ends && k < n {
         let low = y + l.lines[n - 1].y + l.lines[n - 1].height - y0
-        if low - limit < HINT_OVER && low < j.src.sections[j.sheet.section].h - 10.0 && starts_page(mut j, i + 1, mut book) { return n }
+        if low - limit < over && starts_page(mut j, i + 1, mut book) { return n }
     }
     k
 }
@@ -1577,7 +1584,7 @@ priv fn fill_table(mut j: Job, i: u64, t: PlacedTable, mut book: layout.Book) ->
             break
         }
         let over = y + h + extra - limit
-        let squeezed = over > 0.05 && over < HINT_OVER && j.src.sections[j.section].columns.len() == 1 && row + 1 < n && t.rows[row + 1].hint
+        let squeezed = over > 0.05 && over < over_by(j) && j.src.sections[j.section].columns.len() == 1 && row + 1 < n && t.rows[row + 1].hint
         if over <= 0.05 || squeezed {
             if !empty && split.len() == 0 && r.keep && row + 1 < n {
                 // Rows that keep with the next move together.

@@ -16,7 +16,9 @@ pub struct Level {
     para: ParaProps = ParaProps {}
     run: RunProps = RunProps {}
     style: str = ""
-    picture: bool = false
+    /// The part with the picture its items have for a bullet, and that as wide as it is high times this.
+    picture: str = ""
+    shape: f64 = 1.0
 }
 
 priv struct Abstract { id: i64, levels: Vec<u32>, link: str, own_link: str }
@@ -30,7 +32,12 @@ pub struct Numbering { levels: Vec<Level> = [], bases: Vec<Abstract> = [], nums:
 
 priv const MAX_LISTS: u64 = 60_000
 
-priv fn read_level(t: Tree, id: u32, th: Theme) -> Level {
+/// The pictures lists have for bullets: the number, the part and its shape.
+priv struct Dot { id: i64, part: str, shape: f64 }
+
+priv fn read_level(t: Tree, id: u32, th: Theme, dots: Vec<Dot>) -> Level {
+    let dot = t.int(t.child(id, "lvlPicBulletId"), "val")
+    let at = for i in 0..dots.len() { if dot == .Some(dots[i].id) { break i } } else { dots.len() }
     let after = t.child(id, "suff")
     let format = t.child(id, "numFmt")
     if format == 0 { format = t.child(t.choice(t.child(id, "AlternateContent")), "numFmt") }
@@ -45,22 +52,37 @@ priv fn read_level(t: Tree, id: u32, th: Theme) -> Level {
         para: read_para(t, t.child(id, "pPr"), th)
         run: read_run(t, t.child(id, "rPr"), th)
         style: t.attr(t.child(id, "pStyle"), "val")
-        picture: t.child(id, "lvlPicBulletId") != 0
+        picture: if at < dots.len() { dots[at].part.clone() } else { "" }
+        shape: if at < dots.len() { dots[at].shape } else { 1.0 }
     }
 }
 
-priv fn read_numbering(t: Tree, th: Theme) -> Numbering {
+priv fn read_dot(t: Tree, id: u32, rels: Vec<parts.Rel>) -> Dot {
+    let shape: f64 = 1.0
+    let look = t.find(id, "shape")
+    if look != 0 {
+        let c = read_css(t.attr(look, "style"))
+        shape = std.f64.clamp(css_length(css(c, "width"), 1.0) / css_length(css(c, "height"), 1.0), 0.1, 10.0)
+        if shape.is_nan() { shape = 1.0 }
+    }
+    let old = t.attr(t.find(id, "imagedata"), "id")
+    Dot { id: t.int(id, "numPicBulletId") ?? -1, part: rel_by_id(rels, if old.len() > 0 { old } else { t.attr(t.find(id, "blip"), "embed") }), shape }
+}
+
+priv fn read_numbering(t: Tree, th: Theme, rels: Vec<parts.Rel>) -> Numbering {
     let n = Numbering {}
+    let dots: Vec<Dot> = []
     let c = t.at(t.top()).child
     while c != 0 {
-        if t.is(c, "abstractNum") && n.bases.len() < MAX_LISTS {
+        if t.is(c, "numPicBullet") && dots.len() < 1000 { dots.push(read_dot(t, c, rels)) }
+        else if t.is(c, "abstractNum") && n.bases.len() < MAX_LISTS {
             let a = Abstract { id: t.int(c, "abstractNumId") ?? -1, levels: [], link: t.attr(t.child(c, "numStyleLink"), "val"), own_link: t.attr(t.child(c, "styleLink"), "val") }
             let k = t.at(c).child
             while k != 0 {
                 if t.is(k, "lvl") && a.levels.len() < 9 {
                     let at = std.num.clamp<i64>(t.int(k, "ilvl") ?? a.levels.len().to_i64(), 0, 8).to_u64()
                     while a.levels.len() < at { a.levels.push(keep_level(mut n, Level {})) }
-                    let l = keep_level(mut n, read_level(t, k, th))
+                    let l = keep_level(mut n, read_level(t, k, th, dots))
                     if at < a.levels.len() { a.levels[at] = l } else { a.levels.push(l) }
                 }
                 k = t.at(k).next
@@ -75,7 +97,7 @@ priv fn read_numbering(t: Tree, th: Theme) -> Numbering {
             while k != 0 && row.overrides.len() < 9 {
                 if t.is(k, "lvlOverride") {
                     let own = t.child(k, "lvl")
-                    row.overrides.push(Override { level: std.num.clamp<i64>(t.int(k, "ilvl") ?? 0, 0, 8).to_u32(), start: t.int(t.child(k, "startOverride"), "val"), own: if own == 0 { .None } else { .Some(keep_level(mut n, read_level(t, own, th))) } })
+                    row.overrides.push(Override { level: std.num.clamp<i64>(t.int(k, "ilvl") ?? 0, 0, 8).to_u32(), start: t.int(t.child(k, "startOverride"), "val"), own: if own == 0 { .None } else { .Some(keep_level(mut n, read_level(t, own, th, dots))) } })
                 }
                 k = t.at(k).next
             }
@@ -189,7 +211,7 @@ priv fn label_of(n: Numbering, num: i64, level: u32, l: Level, row: [i64; 9]) ->
         i += 1
     }
     out.push(l.text[from..])
-    if out.len() == 0 && l.picture { return "•" }
+    if out.len() == 0 && l.picture.len() > 0 { return "•" }
     out
 }
 
@@ -379,7 +401,7 @@ test "numbers are written as Word writes them" {
 
 test "levels start over under a new parent, and lists made from one definition count on" {
     let xml = "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"upperRoman\"/><w:lvlText w:val=\"%1.\"/></w:lvl><w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:isLgl/><w:lvlText w:val=\"%1.%2\"/></w:lvl></w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"7\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"7\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride></w:num></w:numbering>"
-    let n = read_numbering(read_tree(std.bytes.of_str(xml)), Theme {})
+    let n = read_numbering(read_tree(std.bytes.of_str(xml)), Theme {}, [])
     let c = Counters {}
     assert c.next(n, 1, 0) == "I."
     assert c.next(n, 1, 1) == "1.1"
