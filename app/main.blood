@@ -2407,6 +2407,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         draw_art(mut s, mut r, mut crew, jobs, done)
         fill_cards(mut s, mut r, jobs)
         fill_sheets(mut s, mut r, mut crew, files)
+        if std.mem.take(mut s.edit) is .Some(d) {
+            if std.mem.take(mut d.split) is .Some(p) { if winshell.Host.word_in(d.e.lines[p.line].clone(), p.at) is .Some((a, b)) { d.pick_part(a, b) } }
+            s.edit = .Some(move d)
+        }
         show_editor(mut s, mut r, desk.edit_picture(mut s))
         let at = caret_place(s)
         if at != typing_at { typing_at = at; winshell.Host.type_at(at.0, at.1, at.2) }
@@ -2654,6 +2658,13 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "What it was before couldn't be read." }
                 }
                 .UndoMove => undo_move(mut s)
+                .Word { at } => {
+                    let .Some(r) = s.selected else { continue }
+                    if at.page >= s.doc.pages.len() || r.to.span >= s.doc.pages[at.page].spans.len() { continue }
+                    let (text, here) = pieces_of(s.doc.pages[at.page], r, at)
+                    if !is_unspaced(text) { continue }
+                    if winshell.Host.word_in(text, here) is .Some((a, b)) { s.selected = .Some(word_part(s.doc.pages[at.page], r, a, b)) }
+                }
                 .TabOn { back } => {
                     let to: Option<Stop> = .None
                     if r.find_slot(.Main) is .Some(k) { if r.take_slot(k) is .Some(w) { to = next_stop(w.session.scene, s, back); if to == .Some(.Files) { w.session.scene.eph.focus = ui.Id.none() }; r.restore_slot(k, move w) } }

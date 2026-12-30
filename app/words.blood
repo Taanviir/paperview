@@ -84,6 +84,31 @@ pub fn word_around(text: str, at: u64) -> (u64, u64) {
     (marks[a], marks[b + 1])
 }
 
+/// Whether words follow each other in it without spaces, as in Chinese, Japanese and Thai.
+pub fn is_unspaced(s: str) -> bool {
+    for c in s.chars() { if c >= 0x3040 && c < 0x3100 || c >= 0x3400 && c < 0xa000 || c >= 0xe00 && c < 0xe80 || c >= 0x20000 && c < 0x32000 { return true } }
+    false
+}
+
+/// The text of the pieces that `r` lies in, and where in it a place is.
+pub fn pieces_of(p: page.Page, r: Range, at: Spot) -> (str, u64) {
+    let text = ""
+    let here: u64 = 0
+    for k in r.from.span..=r.to.span { if k == at.span { here = text.len() + at.at }; text.push(p.spans[k].text) }
+    (text, here)
+}
+
+/// The part of `r` from byte `a` to `b` of those pieces.
+pub fn word_part(p: page.Page, r: Range, a: u64, b: u64) -> Range {
+    let starts: Vec<u64> = []
+    let n: u64 = 0
+    for k in r.from.span..=r.to.span { starts.push(n); n += p.spans[k].text.len() }
+    let from = spot_in(starts, r.from.page, a, false)
+    let to = spot_in(starts, r.from.page, b, true)
+    let out = Range { from: Spot { span: from.span + r.from.span, ..from }, to: Spot { span: to.span + r.from.span, ..to } }
+    Range { from: if before(out.from, r.from) { r.from } else { out.from }, to: if before(r.to, out.to) { r.to } else { out.to } }
+}
+
 priv const MAX_HITS: u64 = 10000
 
 pub fn before(a: Spot, b: Spot) -> bool {

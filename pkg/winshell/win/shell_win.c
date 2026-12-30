@@ -900,6 +900,32 @@ void pv_shell_turn_arrows(uint32_t on) { g_arrows_turned = on != 0u; }
 static RECT g_type;
 
 // Where letters go in that Windows doesn't know of, for what's typed in Chinese, Japanese or Korean. No height is nowhere.
+// From icu.dll, which Windows has since 1903.
+typedef void *(*BreakOpen)(int, const char *, const wchar_t *, int32_t, int *);
+typedef int32_t (*BreakTo)(void *, int32_t);
+typedef void (*BreakClose)(void *);
+
+uint32_t pv_shell_word(const uint16_t *text, size_t text_n, int32_t at, int32_t *out, size_t n) {
+    static HMODULE icu;
+    NEED(n == 2u && text_n > 1u && text_n < 100000u && at >= 0);
+    if (icu == NULL) icu = LoadLibraryExW(L"icu.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (icu == NULL) return ERROR_MOD_NOT_FOUND;
+    BreakOpen open = (BreakOpen)(void *)GetProcAddress(icu, "ubrk_open");
+    BreakTo before = (BreakTo)(void *)GetProcAddress(icu, "ubrk_preceding"), after = (BreakTo)(void *)GetProcAddress(icu, "ubrk_following");
+    BreakClose close = (BreakClose)(void *)GetProcAddress(icu, "ubrk_close");
+    if (open == NULL || before == NULL || after == NULL || close == NULL) return ERROR_PROC_NOT_FOUND;
+    int32_t all = (int32_t)text_n - 1;
+    int failed = 0;
+    void *words = open(1, "", W(text), all, &failed);
+    if (failed > 0 || words == NULL) return ERROR_INVALID_DATA;
+    at = min(at, all - 1);
+    out[0] = max(before(words, at + 1), 0);
+    out[1] = after(words, at);
+    if (out[1] < 0) out[1] = all;
+    close(words);
+    return 0u;
+}
+
 void pv_shell_type_at(int32_t x, int32_t y, int32_t h) { g_type = (RECT){ x, y, x + 1, y + h }; }
 
 static void place_typing(HWND w) {

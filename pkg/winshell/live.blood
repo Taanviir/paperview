@@ -4,6 +4,7 @@ namespace winshell
 pub extern service Shell {
     fn turn_arrows(on: u32) = "pv_shell_turn_arrows"
     fn type_at(x: i32, y: i32, h: i32) = "pv_shell_type_at"
+    fn word(text: [u16], at: i32, mut out: [i32]) -> u32 = "pv_shell_word"
     fn pointer(kind: u32) = "pv_shell_pointer"
     fn still() -> u32 = "pv_shell_still"
     fn answer_len() -> u64 = "pv_shell_answer_len"
@@ -91,6 +92,17 @@ priv fn done(code: u32) fails { Error } {
 }
 
 priv fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s) }
+
+/// The byte of `s` that `units` of UTF-16 come before.
+priv fn byte_in(s: str, units: i32) -> u64 {
+    let n: i32 = 0
+    for i in 0..s.len() {
+        if !s.is_char_boundary(i) { continue }
+        if n >= units { return i }
+        n += if s.byte(i) >= 0xf0 { 2 } else { 1 }
+    }
+    s.len()
+}
 
 priv fn answers() -> Vec<str> needs { Shell } {
     let n = Shell.answer_len()
@@ -378,6 +390,14 @@ pub layer Host.Live: Host needs { Shell, Programs } {
 
     fn turn_arrows(on: bool) { Shell.turn_arrows(if on { 1 } else { 0 }) }
     fn type_at(x: i32, y: i32, h: i32) { Shell.type_at(x, y, h) }
+
+    fn word_in(text: str, at: u64) -> Option<(u64, u64)> {
+        let out = Vec.filled<i32>(2, 0)
+        let before = (wide(text[0..at].clone()).len() - 1).to_i32()
+        if Shell.word(wide(text), before, mut out.slice_mut(0, 2)) != 0 { return .None }
+        .Some((byte_in(text, out[0]), byte_in(text, out[1])))
+    }
+
     fn set_pointer(kind: u32) { Shell.pointer(kind) }
     fn is_still() -> bool { Shell.still() != 0 }
     fn set_bar(bar: [i32]) fails { Error } { done(Shell.frame_set(bar))? }

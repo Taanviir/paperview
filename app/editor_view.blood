@@ -60,6 +60,8 @@ pub struct Edit {
     pub by: u32 = 1
     pub begun: Pos = Pos {}
     pub begun_to: Pos = Pos {}
+    /// Where two clicks picked words that follow each other without spaces, until one of them is picked.
+    pub split: Option<Pos> = .None
     /// Where a drag is that has gone past the edge, which moves the text along.
     pub pull: Option<(f32, f32)> = .None
     /// The caret shows, between blinks. A key or a click since the last one keeps it showing.
@@ -321,6 +323,14 @@ priv fn past_edge(y: f32, view: f64) -> f64 {
     if at < 0.0 { at * 0.3 - 4.0 } else if at > view { (at - view) * 0.3 + 4.0 } else { 0.0 }
 }
 
+/// Picks only the word from byte `a` to `b` of the line.
+pub fn Edit.pick_part(mut d: Edit, a: u64, b: u64) {
+    d.begun = Pos { at: std.num.max(a, d.begun.at), ..d.begun }
+    d.begun_to = Pos { at: std.num.min(b, d.begun_to.at), ..d.begun_to }
+    d.e.put(d.begun, false)
+    d.e.put(d.begun_to, true)
+}
+
 /// Selects from what the drag began with up to `p`, by whole words or lines if it began with one.
 priv fn Edit.reach(mut d: Edit, p: Pos) {
     if d.by == 1 { d.e.put(p, true); return }
@@ -413,6 +423,7 @@ pub fn Edit.act(mut d: Edit, act: EditAct, view: f64) {
             if clicks > 1 && !select {
                 d.by = std.num.min(clicks, 3)
                 let took = if d.by == 2 { d.e.word_at(p) } else { d.e.line_at(p) }
+                if d.by == 2 && is_unspaced(d.e.lines[p.line][took.0.at..took.1.at].clone()) { d.split = .Some(p) }
                 d.begun = took.0
                 d.begun_to = took.1
                 d.e.put(took.0, false)
