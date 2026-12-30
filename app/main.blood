@@ -217,6 +217,9 @@ priv fn check_disk(mut s: State) needs { std.sys.Fs } {
     s.toast = if now == "" { "${base_name(s.path)} was moved or deleted." } else { "Another program changed ${base_name(s.path)}. Save your changes, then press F5 to see it." }
 }
 
+/// How long a file that's cut short may still be being written, after its last change.
+priv const SETTLES: i64 = 3000000000
+
 /// Whether there's something of the file to see.
 priv fn has_shown(s: State) -> bool { s.leaves.len() > 0 || s.table.is_some() || s.pack.is_some() || s.web.is_some() }
 
@@ -234,11 +237,13 @@ priv fn read_again(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
     let ready: Option<Opened> = .None
     if now != "" && read_ahead(path) {
         let o = open_file(stand_in(s, path), Desk { places: desk.places.clone(), library: desk.library.clone() }, path, desk.secret())
-        // Half written it would take the good one away, so it's looked at once more. What can't be shown then is said.
+        // Half written it would take the good one away, so it has to stay as it is for a while first. What can't be shown then is said.
         let bad = o.s.note != "" && o.s.password.is_none()
-        if has_shown(s) && (bad || s.told != now && oddity_of(path) != "") {
-            if s.told == now { s.toast = o.s.note.clone(); s.seen = now } else { s.told = now }
-            return
+        if has_shown(s) && (bad || oddity_of(path) != "") {
+            let at = std.sys.Clock.wall().ns
+            if s.told != now { s.told = now.clone(); s.told_at = at }
+            if at - s.told_at < SETTLES { return }
+            if bad { s.toast = o.s.note.clone(); s.seen = now; return }
         }
         ready = .Some(move o)
     }
