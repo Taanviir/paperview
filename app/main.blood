@@ -125,8 +125,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
         if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
     } catch { std.sys.IoError { kind, .. } => { let say = "Couldn't open ${base_name(path)}: ${kind}."; if s.path == "" && s.folder.is_none() { s.note = say } else { s.toast = say }; return } }
     if !gone { if led_to(path) is .Some(to) { s.todo.push(.OpenPath { path: to, how: how.clone() }); return } }
-    free_cards(mut s)
-    s.folder = .None
+    leave_folder(mut s)
     s.sheet = .None
     // Which folds are open goes with the file that's closed.
     winshell.Guard.on(path)
@@ -1051,10 +1050,6 @@ priv fn take_news(mut s: State, news: Vec<News>) needs { std.sys.Fs } {
     }
 }
 
-priv fn free_cards(mut s: State) {
-    if s.folder is .Some(f) { for c in f.cards { if !c.image.is_none() { s.loose.push(c.image) } } }
-}
-
 /// The kinds whose first page tells one file from another.
 priv fn has_face(path: str) -> bool { match kind_of(path) { .Image | .Pdf | .Word | .Slides | .Text | .Sheet => true, _ => false } }
 
@@ -1114,7 +1109,7 @@ priv fn open_pages(mut s: State, mut desk: Desk) needs { std.sys.Fs } {
     let locked = desk.secret() != "" || (match desk.pdf { .Some(f) => pdfsave.is_locked(f), .None => true })
     if locked { s.toast = "This PDF is locked against changes, so its pages can't be changed."; return }
     s.sheet = .None
-    s.folder = .None
+    leave_folder(mut s)
     s.info = false
     s.find = .None
     s.aloud = .None
@@ -2355,7 +2350,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         for i in 0..f.cards.len() { if f.cards[i].path == from { f.on = i } }
                         let left = stop_of(s)
                         s.sheet = .None
-                        free_cards(mut s)
+                        leave_folder(mut s)
                         move_card(s, mut f, 0)
                         f.anchor = f.on
                         s.folder = .Some(move f)

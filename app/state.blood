@@ -960,7 +960,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Pick { folder } => s.todo.push(.Pick { folder: folder })
         .Reveal => { if s.path != "" { s.todo.push(.Reveal) } }
         .Browse => {
-            if s.folder.is_some() { if s.path != "" { s.folder = .None }; return }
+            if s.folder.is_some() { if s.path != "" { leave_folder(mut s) }; return }
             let dir = if s.path != "" { dir_name(s.path) } else { s.tree.root.clone() }
             if dir != "" { s.todo.push(.Browse { dir: dir }) }
         }
@@ -1021,7 +1021,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p, .Back) } }
         .Forward => { if s.ahead.try_pop() is .Some(p) { s.past.push(stop_of(s)); go_stop(mut s, p, .Forward) } }
         // The file behind a folder isn't in sight, so this only leaves the folder.
-        .CloseFile if s.folder.is_some() => { if s.path != "" { s.folder = .None } }
+        .CloseFile if s.folder.is_some() => { if s.path != "" { leave_folder(mut s) } }
         .CloseFile => { if s.changed { s.over = .Leave(.Close) } else if s.path != "" { s.todo.push(.CloseFile) } }
         .Reload => { if s.path != "" && !s.changed { let paging = pages_shown(s); s.todo.push(.Reload); if paging { s.todo.push(.Pages) } } }
         .CheckDisk => { if s.path != "" && !s.changed && s.edit.is_none() && s.playing.is_none() { s.todo.push(.CheckDisk) } }
@@ -1268,7 +1268,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.cut.len() > 0 { s.cut.clear() }
             else if s.side_picked.len() > 0 { s.side_picked.clear() }
             else if s.folder is .Some(f) && f.picked.len() > 0 { if std.mem.take(mut s.folder) is .Some(g) { g.picked.clear(); s.folder = .Some(move g) } }
-            else if s.folder.is_some() && s.path != "" { s.folder = .None }
+            else if s.folder.is_some() && s.path != "" { leave_folder(mut s) }
             else if s.paging.is_some() { s.paging = .None }
             else if s.link.is_some() { s.link = .None }
             else if s.clip.is_some() { s.todo.push(.ClipDo { ask: .Shut }) }
@@ -1345,7 +1345,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Sign => {
             if !s.signable { return }
             s.tip = .None
-            s.folder = .None
+            leave_folder(mut s)
             let_go(mut s)
             if can_change(s) && !s.pdf.on { pdf_act(mut s, .Open) }
             s.pdf.tool = .Text
@@ -1712,7 +1712,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SideGo => {
             let .Some(i) = side_row(s) else { return }
             let path = s.tree.rows[i].path.clone()
-            if !s.tree.rows[i].is_dir { s.side_next = ""; s.folder = .None; s.sheet = .None; if path != s.path { s.todo.push(.OpenPath { path: path }) }; return }
+            if !s.tree.rows[i].is_dir { s.side_next = ""; leave_folder(mut s); s.sheet = .None; if path != s.path { s.todo.push(.OpenPath { path: path }) }; return }
             // Once more goes into what's shown.
             if s.folder is .Some(f) { if f.dir == path { off_list(mut s); return } }
             if !s.tree.rows[i].open { s.todo.push(.Toggle { row: i }) }
@@ -1843,7 +1843,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.leaves.is_empty() || s.edit.is_some() { return }
             s.screen = .Present { at: middle_page(s), full: is_full(s) }
             s.fit = true
-            s.folder = .None
+            leave_folder(mut s)
             s.sheet = .None
             s.info = false
             s.agents.open = false
@@ -2469,7 +2469,7 @@ priv fn card_go(mut s: State, index: u64) {
     let path = f.cards[index].path.clone()
     if f.cards[index].is_dir { s.todo.push(.Browse { dir: path }) }
     // The open file is already there behind the cards.
-    else if path == s.path && (s.leaves.len() > 0 || s.table.is_some() || s.playing.is_some() || s.web.is_some() || s.pack.is_some()) { let from = stop_of(s); s.folder = .None; note_opened(mut s, from, path, false) }
+    else if path == s.path && (s.leaves.len() > 0 || s.table.is_some() || s.playing.is_some() || s.web.is_some() || s.pack.is_some()) { let from = stop_of(s); leave_folder(mut s); note_opened(mut s, from, path, false) }
     else { s.todo.push(.OpenPath { path: path }) }
 }
 
@@ -2554,7 +2554,7 @@ pub fn back_from(s: State) -> str { if stop_of(s) != "" { stop_of(s) } else { s.
 
 priv fn go_stop(mut s: State, stop: str, way: Way) {
     // The open file is still there behind its folder.
-    if stop == s.path && s.folder.is_some() { s.folder = .None; return }
+    if stop == s.path && s.folder.is_some() { leave_folder(mut s); return }
     s.todo.push(if stop.ends_with("\\") { Todo.Browse { dir: bare(stop), step: true } } else { .OpenPath { path: stop.clone(), how: How { step: true, way: way } } })
 }
 
