@@ -193,7 +193,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
                 for p in s.spots { if p.path == path { from = p.at } }
                 if from > 0.0 { let _: Option<()> = try media.Player.seek(h, from) }
                 s.playing = .Some(Playing { handle: h, now: media.Player.state(h)?, muted: s.muted, cues: read_cues(path) })
-            } catch { _ => s.note = if s.linux { "${base_name(path)} can't be played. It may need more of GStreamer's plugins." } else { "Windows can't play ${base_name(path)}. Another player may." } }
+            } catch { _ => s.note = cannot_play(s) }
         }
     }
 }
@@ -314,6 +314,8 @@ priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     r.wake_now()
 }
 
+priv fn cannot_play(s: State) -> str { if s.linux { "${base_name(s.path)} can't be played. It may need more of GStreamer's plugins." } else { "Windows can't play ${base_name(s.path)}. Another player may." } }
+
 /// Takes the player's newest state and video frame.
 priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>) needs { ui.WindowHost, media.Player } {
     if std.mem.take(mut s.clip) is .Some(c) {
@@ -323,7 +325,11 @@ priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>)
     }
     let .Some(p) = std.mem.take(mut s.playing) else { return }
     take_frame(mut p, mut r, mut frame, (viewer_w(s) * s.scale).to_u32(), (s.win_h * s.scale).to_u32(), frame_slot(s))
-    s.playing = .Some(p)
+    if p.now.failed.is_none() { s.playing = .Some(p); return }
+    let _: Option<()> = try media.Player.close(p.handle)
+    leave_screen(mut s)
+    s.note = if p.shown || p.now.position > 0.0 { "${base_name(s.path)} stopped playing. It may be damaged, or was moved." } else { cannot_play(s) }
+    r.invalidate(.Main)
 }
 
 priv fn take_frame(mut p: Playing, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>, wide: u32, high: u32, slot: ui.ExternalSlot) needs { ui.WindowHost, media.Player } {
@@ -391,7 +397,7 @@ priv fn player_wait(s: State) -> u64 { if s.spin.is_some() { return 1 }; if s.mo
 
 /// What floats over the pages now: left, top, width and height of each.
 priv fn floating(s: State) -> Vec<(f32, f32, f32, f32)> {
-    let floats: Vec<(f32, f32, f32, f32)> = [dock_box(s), find_box(s)]
+    let floats: Vec<(f32, f32, f32, f32)> = [dock_box(s), find_box(s), web_ask_box(s)]
     if s.over is .Menu(m) { floats.push((m.x, m.y, m.w, menu_h(m))) }
     if s.quick is .Some(q) { floats.push(search_box(s, q)) }
     if toast_of(s) != "" { floats.push(toast_box(s)) }
@@ -511,7 +517,14 @@ priv fn ask_clip(mut s: State, ask: ClipAsk) needs { media.Player } {
     s.clip = .Some(move c)
 }
 
+/// The bar is there at once, however long the player takes.
+priv fn go_in_film(mut p: Playing, to: f64) needs { media.Player } fails { media.Error } {
+    p.now.position = std.f64.max(std.f64.min(to, p.now.duration), 0.0)
+    media.Player.seek(p.handle, p.now.position)?
+}
+
 priv fn tell_player(mut s: State, mut p: Playing, ask: Ask) needs { media.Player } {
+    if s.controls != .Held { s.controls = Controls.fresh() }
     try {
         match ask {
             .PlayPause => {
@@ -520,11 +533,8 @@ priv fn tell_player(mut s: State, mut p: Playing, ask: Ask) needs { media.Player
                     media.Player.play(p.handle)?
                 }
             }
-            .By { seconds } => {
-                let to = p.now.position + seconds
-                media.Player.seek(p.handle, if to > 0.0 { to } else { 0.0 })?
-            }
-            .To { seconds } => media.Player.seek(p.handle, seconds)?
+            .By { seconds } => go_in_film(mut p, p.now.position + seconds)?
+            .To { seconds } => go_in_film(mut p, seconds)?
             .Faster => { p.rate = step_rate(p.rate, true); media.Player.set_rate(p.handle, p.rate)? }
             .Rate { to } => { p.rate = to; media.Player.set_rate(p.handle, to)? }
             .Slower => { p.rate = step_rate(p.rate, false); media.Player.set_rate(p.handle, p.rate)? }
@@ -792,6 +802,7 @@ priv fn beside_tab(mut s: State, mut desk: Desk, mut second: Desk, i: u64) needs
     redraw_cells(mut o)
     s.beside.push(move o)
     if std.mem.take(mut s.compare) is .Some(c) { c.hunks = move hunks; c.on = 0; c.extra_on = extra; s.compare = .Some(move c) }
+    bring_tab(mut s)
     go_hunk(mut s, 0)
 }
 
@@ -1928,10 +1939,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             sh.on_change { w => .Resized { w: w.w, h: w.h, scale: w.scale } }
             if s.changed && s.edit.is_none() { sh.every("work", std.time.millis(1500), .KeepWork) }
             if s.edit.is_some() { sh.every("edit", std.time.millis(2000), .EditWatch) }
-            if stirred(s) { sh.every("rest", std.time.millis(2500), .Rest) }
+            if s.playing is .Some(p) { if p.now.playing && p.now.has_video && (s.controls is .Shown { .. }) { sh.every("rest", std.time.millis(800), .Rest) } }
             sh.every("news", std.time.millis(if s.update is .Asking || s.update is .Getting { .. } { 400 } else { 60000 }), .Tick)
             if s.side_next != "" { sh.every("step", std.time.millis(140), .SideShow) }
             if s.tip is .Some(t) { if !t.shown { sh.every("tip", std.time.millis(450), .TipOn) } }
+            if table_pull(s) != (0.0, 0.0) { sh.every("pull", std.time.millis(16), .TablePull) }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
             if s.toast != "" { sh.every("toast", std.time.millis(4000), .ToastDone) }
         }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && !s.info { s.still = false }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
@@ -2248,7 +2260,13 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 r.invalidate(.Main)
             }
             let over = floating(s)
+            let asked = web_asks(s).is_some()
             if follow_web(mut s, over) { r.invalidate(.Main) }
+            if !asked && web_asks(s).is_some() {
+                // The page can't take keys while it waits.
+                if s.web is .Some(w) { let _: Option<()> = try webview.Host.blur(w.handle) }
+                let _ = r.send(mut s, .Main, .WebAsked, { mut s, move m, mut c => on(mut s, move m, mut c) })
+            }
             if s.web_pdf is .Some(made) {
                 let done = if s.web is .Some(w) { w.now.pdf is .Done } else { false }
                 let failed = if s.web is .Some(w) { w.now.pdf is .Failed { .. } } else { true }

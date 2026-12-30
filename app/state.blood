@@ -213,6 +213,8 @@ pub enum Msg {
     AloudStop
     Web { ask: WebAsk }
     WebReply { text: str }
+    /// The page has just asked something.
+    WebAsked
     Agents { ask: AgentAsk }
     QuickOpen
     QuickText { text: str }
@@ -348,15 +350,21 @@ pub enum Msg {
     /// A video fills the screen, or goes back.
     Cinema
     Cues
-    Stir
+    Stir { on_bar: bool }
     Rest
+    /// A press on the playing picture.
+    Film { clicks: u32 }
     /// The mouse on the sheet, from its top left. `clicks` is 0 while it moves.
     TablePoint { x: f32, y: f32, clicks: u32, more: bool }
     TableUp
+    /// The mouse is past the edge of the sheet with cells held, which scrolls it.
+    TablePull
+    TableHover { what: TableGrip, x: f32, y: f32, w: f32, h: f32 }
+    TabsBy { dx: f32 }
     Cells { ask: CellAsk }
     /// Opens a file of the open zip.
     PackOpen { row: u64 }
-    PackStep { down: bool }
+    PackStep { by: i64 }
     History { ask: Past }
     /// Opens what quick look shows in Paperview's own window, or puts it away.
     Glance { open: bool }
@@ -596,6 +604,7 @@ pub struct State {
     pub aloud_speed: f64 = 1.0
     pub aloud_voice: str = ""
     pub screen: Screen = .Window
+    pub controls: Controls = Controls.fresh()
     pub folder: Option<Folder> = .None
     /// Previews asked for that haven't come back.
     pub waiting: u64 = 0
@@ -912,7 +921,22 @@ pub fn zoom_at(mut s: State, zoom: f32, x: f32, y: f32) {
 }
 
 /// Changes the zoom around the middle of the view, so the reader keeps their place.
+/// Zooms a sheet, and leaves what's at a point of the view there.
+priv fn zoom_sheet(mut s: State, zoom: f32, x: f32, y: f32) {
+    let before = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    s.zoom = zoom
+    s.fit = false
+    let now = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    if std.mem.take(mut s.table) is .Some(t) {
+        t.x += x.to_f64() / before - x.to_f64() / now
+        t.y += y.to_f64() / before - y.to_f64() / now
+        s.table = .Some(move t)
+    }
+    slide(mut s, 0.0, 0.0)
+}
+
 priv fn zoom_to(mut s: State, zoom: f32, fit: bool) {
+    if s.table.is_some() { let (x, y) = (viewer_w(s) / 2.0, table_h(s) / 2.0); zoom_sheet(mut s, zoom, x, y); return }
     let before = shown_zoom(s)
     let middle = s.scroll + viewer_h(s) / 2.0
     s.zoom = zoom
@@ -1147,6 +1171,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let x = dock_part_left(s, "rate")
             let y = s.win_h - 50.0 - menu_tall(m)
             show_menu(mut s, move m, x, y)
+            // It opens on the speed it has.
+            if take_menu(mut s) is .Some(open) { if s.playing is .Some(p) { for i in 0..open.entries.len() { if open.entries[i].label == times(p.rate) { open.on = i } } }; s.over = .Menu(move open) }
         }
         .AloudRate { to } => { if std.mem.take(mut s.aloud) is .Some(a) { a.speed = to; s.aloud_speed = to; a.jump = true; s.aloud = .Some(move a) } }
         .Colours { fill } => s.over = .Colours(Colours { fill: fill, x: dock_part_left(s, if fill { "wheelfill" } else { "wheel" }), y: dock_box(s).1 - COLOURS_H - 6.0, hex: "" })
@@ -1191,24 +1217,24 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Actual => zoom_to(mut s, 1.0, false)
         .Scroll { dy } if s.edit.is_some() => edit_act(mut s, .Scroll { dy: dy })
         .Scroll { dy } if s.pack.is_some() => pack_scroll(mut s, dy)
-        .PackStep { down } => pack_step(mut s, down)
+        .PackStep { by } => pack_step(mut s, by)
         .History { ask } => past(mut s, ask)
         .Sure => { if s.over is .Sure(q) { let what = q.then; s.over = .None; s.todo.push(.History { ask: what }) } }
         .Glance { open } => s.todo.push(.Glance { open: open })
         .GlanceLarge => { if s.looking { s.look_large = !s.look_large; s.todo.push(.GlanceLarge) } }
         .SwitchLook => s.todo.push(.SwitchLook)
         .SwitchUpdates => { s.auto_update = !s.auto_update; if s.auto_update { s.todo.push(.UpdateAsk) } }
-        .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = row; s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }
+        .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = .Some(row); s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }
         .Scroll { dy } => { if s.table.is_some() { slide(mut s, 0.0, dy) } else { s.scroll += dy; settle(mut s) } }
         .PageTurn { down } => {
             let by = viewer_h(s) - 40.0
-            if s.pack.is_some() { pack_scroll(mut s, if down { by } else { -by }); return }
+            if s.pack.is_some() { let n = std.num.max((by / PACK_ROW).to_i64() - 1, 1); pack_step(mut s, if down { n } else { -n }); return }
             if s.table.is_some() { slide(mut s, 0.0, if down { by } else { -by }); return }
             s.scroll += if down { by } else { -by }
             settle(mut s)
         }
         .Edge { end } => {
-            if s.pack.is_some() { pack_scroll(mut s, if end { 1.0e9 } else { -1.0e9 }); return }
+            if s.pack.is_some() { pack_step(mut s, if end { 1000000 } else { -1000000 }); return }
             if s.table.is_some() { slide(mut s, -1.0e9, if end { 1.0e9 } else { -1.0e9 }); return }
             s.scroll = if end { content_h(s) } else { 0.0 }
             settle(mut s)
@@ -1248,13 +1274,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.quick is .Some(q) { if q.inside is .Some(d) { let to = d.on; deep_go(mut s, to); return }; let at = q.on; on(mut s, .QuickPick { index: at }, mut cmds) }
             else if s.folder is .Some(f) { let at = f.on; card_go(mut s, at) }
             else if s.password.is_some() { s.todo.push(.Unlock) }
-            else if s.pack is .Some(p) { let at = p.on; on(mut s, .PackOpen { row: at }, mut cmds) }
+            else if s.pack is .Some(p) { if p.on is .Some(at) { on(mut s, .PackOpen { row: at }, mut cmds) } }
             else if s.web is .Some(w) && s.edit.is_none() { s.todo.push(.Web { ask: if w.now.dialog.is_some() { .Answer { yes: true } } else { .Find { forward: true } } }) }
             else if s.edit.is_some() { find_in_edit(mut s, true) }
             else { step_find(mut s, true) }
         }
         .Escape => {
-            if leaving(s).is_some() { stay(mut s) } else if s.over is .Move(p) && p.copy.is_some() { let back = match p.copy { .Some(c) => match c.leave { .Some(n) => Over.Leave(n.clone()), .None => Over.None }, .None => Over.None }; s.over = move back } else if is_modal(s) { if !(s.over is .Setup(_)) { s.over = .None } }
+            if web_asks(s).is_some() && !is_modal(s) && s.quick.is_none() { s.todo.push(.Web { ask: .Answer { yes: false } }) } else if leaving(s).is_some() { stay(mut s) } else if s.over is .Move(p) && p.copy.is_some() { let back = match p.copy { .Some(c) => match c.leave { .Some(n) => Over.Leave(n.clone()), .None => Over.None }, .None => Over.None }; s.over = move back } else if is_modal(s) { if !(s.over is .Setup(_)) { s.over = .None } }
             else if s.press.is_some() { s.press = .None }
             else if presenting(s) || in_cinema(s) { leave_screen(mut s) }
             else if inside(s) { if std.mem.take(mut s.quick) is .Some(q) { q.inside = .None; s.quick = .Some(move q) } }
@@ -1319,6 +1345,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         // Going to the page would drop what was typed.
         .Web { ask: .Code } if s.edit.is_some() => on(mut s, .EditToggle, mut cmds)
         .Web { ask } => { if s.web.is_some() || ask == .Code { s.todo.push(.Web { ask: ask }) } }
+        .WebAsked => { if web_asks(s) is .Some(d) { if d.kind == .Prompt { cmds.focus(reply_field()) } } }
         .WebReply { text } => { if std.mem.take(mut s.web) is .Some(w) { w.reply = text.clone(); s.web = .Some(move w) } }
         .Password { text } => { if s.password.is_some() { s.password = .Some(text.clone()) } }
         .PointUp => {
@@ -1394,10 +1421,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Cinema => {
             let video = if s.playing is .Some(p) { p.now.has_video } else { false }
-            if in_cinema(s) { s.screen = .Window } else if video { s.screen = .Cinema { stirred: true } }
+            if in_cinema(s) { s.screen = .Window } else if video { s.screen = .Cinema; s.controls = Controls.fresh() }
         }
-        .Cues => { s.no_cues = !s.no_cues; if s.playing is .Some(p) { if p.cues.is_empty() { s.toast = "This video has no subtitles." } } }
-        .Stir => { if in_cinema(s) { s.screen = .Cinema { stirred: true } } }
+        .Cues => { if s.playing is .Some(p) { if p.cues.len() > 0 { s.no_cues = !s.no_cues } else if p.now.has_video { s.toast = "This video has no subtitles." } } }
+        .Stir { on_bar } => s.controls = if on_bar { .Held } else { Controls.fresh() }
+        // The second press of a double click takes the first back.
+        .Film { clicks } => { s.todo.push(.Player { ask: .PlayPause }); if clicks == 2 { on(mut s, .Cinema, mut cmds) } }
         .ReplaceText { text } => s.replace_with = text.clone()
         .ReplaceOne => {
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
@@ -1481,7 +1510,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SetupTheme { name } => {
             s.theme = name.clone(); s.dark = if name == "" { s.system_dark } else { name == "dark" }
             // Text is set in the look's own colours.
-            if (s.what == .Text) && s.edit.is_none() { s.todo.push(.Reload) }
+            if ((s.what == .Text) || s.letter.is_some()) && s.edit.is_none() { s.todo.push(.Reload) }
         }
         .SetupGo { forward } => {
             let .Some(x) = take_setup(mut s) else { return }
@@ -1495,6 +1524,18 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .CopyImage { path } => s.todo.push(.CopyImage { path: path.clone() })
         .Cells { ask } => { if s.table.is_some() && s.compare.is_none() { s.todo.push(.Cells { ask: ask.clone() }) } }
+        .TabsBy { dx } => move_tabs(mut s, dx)
+        .TableHover { what, x, y, w, h } => {
+            let say = match what { .Edge { .. } => "Drag to resize. Double-click to reset.", .Rows { .. } => "Read this row", _ => "" }
+            if say != "" { on(mut s, .Tip { text: say, x: x, y: y, w: w, h: h }, mut cmds) } else { s.tip = .None }
+            if std.mem.take(mut s.table) is .Some(t) { t.hover = what; s.table = .Some(move t) }
+        }
+        .TablePull => {
+            let (dx, dy) = table_pull(s)
+            slide(mut s, dx, dy)
+            let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+            if std.mem.take(mut s.table) is .Some(t) { let (x, y) = (t.at_x.to_f64() / unit, t.at_y.to_f64() / unit); table_point(mut t, x, y, 0, false); s.table = .Some(move t) }
+        }
         .TableUp => {
             if std.mem.take(mut s.table) is .Some(t) {
                 // A click on a row's number reads that row. Dragging over several picks them.
@@ -1513,11 +1554,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if clicks == 2 && t.on_cells(px, py) { s.todo.push(.Cells { ask: .First }) }
                 if clicks > 0 && !t.has(px, py) { s.table = .Some(move t); return }
                 if clicks > 0 { t.row = .None; t.said_for = .None }
+                t.at_x = x
+                t.at_y = y
                 table_point(mut t, px, py, clicks, more)
                 s.table = .Some(move t)
             } }
         }
-        .Rest => { if in_cinema(s) { s.screen = .Cinema { stirred: false } } }
+        .Rest => { if s.controls is .Shown { left } { if s.over is .None { s.controls = if left > 1 { .Shown { left: left - 1 } } else { .Hidden } } } }
         .EditAsk => { if s.edit.is_some() || can_edit(s) || can_change(s) { on(mut s, .EditToggle, mut cmds) } else if s.path != "" && s.folder.is_none() { s.toast = "This kind of file can't be edited." } }
         .Export => { if s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some() { s.todo.push(.Export) } }
         .InfoGo { index } => {
@@ -1833,7 +1876,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CardRun { by } => card_run(mut s, { s, mut f => move_card(s, mut f, by) })
         .CardRunRow { down } => card_run(mut s, { s, mut f => move_card_row(s, mut f, down) })
         .CardAll => { if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); for c in f.cards { f.picked.push(c.path.clone()) }; s.folder = .Some(move f) } }
-        .ZoomAt { x, y, dy } => { let z = std.f32.clamp(shown_zoom(s) * std.f32.exp(-std.f32.clamp(dy * WHEEL, -12.0, 12.0) / 100.0), 0.1, 8.0); s.zoomed = true; if s.table.is_some() || s.edit.is_some() || s.web.is_some() { zoom_to(mut s, z, false) } else { zoom_at(mut s, z, x, y) } }
+        .ZoomAt { x, y, dy } => { let z = std.f32.clamp(shown_zoom(s) * std.f32.exp(-std.f32.clamp(dy * WHEEL, -12.0, 12.0) / 100.0), 0.1, 8.0); s.zoomed = true; if s.table.is_some() { zoom_sheet(mut s, z, x, y) } else if s.edit.is_some() || s.web.is_some() { zoom_to(mut s, z, false) } else { zoom_at(mut s, z, x, y) } }
         .FitToggle => zoom_to(mut s, 1.0, !s.fit)
         .ScrollX { dx } => { s.scroll_x += dx; settle(mut s) }
         .Info => { if presenting(s) { return }; s.info = !s.info; if s.info { s.agents.open = false }; settle(mut s) }
@@ -1918,11 +1961,18 @@ pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFi
 /// What fills the screen. A page or slide is presented one at a time, and a video shows its controls
 /// while the mouse has moved lately. The window follows this, and nothing else changes it.
 @derive(Copy, Eq, Show)
-pub enum Screen { Window, Full, Present { at: u64 }, Cinema { stirred: bool } }
+pub enum Screen { Window, Full, Present { at: u64 }, Cinema }
 
 pub fn presenting(s: State) -> bool { s.screen is .Present { .. } }
-pub fn in_cinema(s: State) -> bool { s.screen is .Cinema { .. } }
-pub fn stirred(s: State) -> bool { s.screen == .Cinema { stirred: true } }
+pub fn in_cinema(s: State) -> bool { s.screen == .Cinema }
+
+/// Whether a video's controls show. They leave it alone once the mouse rests: `left` is how many ticks that takes.
+@derive(Copy, Eq, Show)
+pub enum Controls { Hidden, Shown { left: u64 }, Held }
+
+pub fn Controls.fresh() -> Controls { .Shown { left: 3 } }
+
+pub fn bar_shown(s: State, p: Playing) -> bool { !p.now.playing || !p.now.has_video || s.controls != .Hidden }
 pub fn slide_at(s: State) -> u64 { if s.screen is .Present { at } { at } else { 0 } }
 
 /// Back to the window from a presentation or a video, for something that needs it.
@@ -2211,8 +2261,11 @@ fn bring_cells(mut s: State, row: u64, col: u64) {
 
 /// Selects cells, columns or rows, or changes a column's width by its edge.
 pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
-    let (row, col) = cell_under(t, x, y)
     let at = t.parts()
+    // Cells that go on under the headings are picked before those, as long as there are any.
+    let y1 = match t.grip { .Cells { row: r, .. } | .Rows { row: r } if clicks == 0 && r >= t.pin.to && t.y > 0.0 => std.f64.max(y, at.pin_end), _ => y }
+    let x1 = match t.grip { .Cells { col: c, .. } | .Cols { col: c } if clicks == 0 && c >= t.frozen_cols && t.x > 0.0 => std.f64.max(x, at.fixed_x), _ => x }
+    let (row, col) = cell_under(t, x1, y1)
     let last_row = t.ys.len() - 2
     let last_col = t.xs.len() - 2
     if clicks > 0 {
@@ -2220,7 +2273,8 @@ pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
             if clicks == 2 { let w = t.first_xs[c + 1] - t.first_xs[c]; widen(mut t, c, w) } else { t.grip = .Edge { col: c } }
             return
         }
-        if more && t.sel is .Some(s) { t.grip = .Cells { row: s.0, col: s.1 } }
+        let from: Option<(u64, u64)> = match (t.walk, t.sel) { (.Some(k), .Some(b)) if more && boxed(k) == b => .Some(k.from), (_, .Some(b)) if more => .Some((b.0, b.1)), _ => .None }
+        if from is .Some(f) { t.grip = if y < at.cells_y { .Cols { col: f.1 } } else if x < at.cells_x { .Rows { row: f.0 } } else { .Cells { row: f.0, col: f.1 } } }
         else if x < at.cells_x && y < at.cells_y { t.sel = .Some((t.first_row, t.first_col, last_row, last_col)); return }
         else if y < at.cells_y { t.grip = .Cols { col: col } }
         else if x < at.cells_x { t.grip = .Rows { row: row } }
@@ -2229,9 +2283,25 @@ pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
     match t.grip {
         .None => {}
         .Edge { col: c } => { let w = into_column(t, c, x); widen(mut t, c, w) }
-        .Cells { row: r, col: c } => t.sel = .Some((std.num.min(r, row), std.num.min(c, col), std.num.max(r, row), std.num.max(c, col)))
+        .Cells { row: r, col: c } => { let k = Walk { from: (r, c), to: (row, col) }; t.walk = .Some(k); t.sel = .Some(boxed(k)) }
         .Cols { col: c } => t.sel = .Some((t.first_row, std.num.min(c, col), last_row, std.num.max(c, col)))
         .Rows { row: r } => t.sel = .Some((std.num.min(r, row), t.first_col, std.num.max(r, row), last_col))
+    }
+}
+
+/// How far a sheet scrolls in one tick, as cells are dragged past its edge: faster the further out the mouse is.
+pub fn table_pull(s: State) -> (f32, f32) {
+    let .Some(t) = s.table else { return (0.0, 0.0) }
+    let p = t.parts()
+    let unit = shown_zoom(s) * 4.0 / 3.0
+    let far: fn(f32, f64, f32, f32) -> f32 = { at, from, unit, to => let low = from.to_f32() * unit; let out = if at < low { at - low } else if at > to - 4.0 { at - to + 4.0 } else { 0.0f32 }; std.f32.clamp(out * 0.4, -48.0, 48.0) }
+    let across = if t.x > 0.0 { p.fixed_x } else { -1.0e6 }
+    let down = if t.y > 0.0 { p.pin_end } else { -1.0e6 }
+    match t.grip {
+        .Cells { row, col } => (far(t.at_x, if col >= t.frozen_cols { across } else { -1.0e6 }, unit, viewer_w(s)), far(t.at_y, if row >= t.pin.to { down } else { -1.0e6 }, unit, table_h(s)))
+        .Cols { .. } => (far(t.at_x, across, unit, viewer_w(s)), 0.0)
+        .Rows { .. } => (0.0, far(t.at_y, down, unit, table_h(s)))
+        _ => (0.0, 0.0)
     }
 }
 
@@ -2259,6 +2329,7 @@ pub fn slide(mut s: State, dx: f32, dy: f32) {
         let (wide, tall) = t.size()
         t.x = std.f64.max(std.f64.min(t.x + dx.to_f64() / unit, wide - w), 0.0)
         t.y = std.f64.max(std.f64.min(t.y + dy.to_f64() / unit, tall - h), 0.0)
+        t.hover = .None
         s.table = .Some(move t)
     }
 }
@@ -2381,7 +2452,20 @@ priv fn quick_go(mut s: State, index: u64) {
 pub fn web_bars(s: State) -> f32 {
     if s.edit.is_some() { return 0.0 }
     let .Some(w) = s.web else { return 0.0 }
-    (if w.now.wants.is_some() && may_go_online(s) { find_h(s) } else { 0.0 }) + (if w.now.dialog.is_some() { find_h(s) } else { 0.0 })
+    if w.now.wants.is_some() && may_go_online(s) { snap(s, 38.0) } else { 0.0 }
+}
+
+/// What the page asks, while it waits for an answer.
+pub fn web_asks(s: State) -> Option<webview.Dialog> { if s.edit.is_some() || s.folder.is_some() { .None } else { match s.web { .Some(w) => w.now.dialog.clone(), .None => .None } } }
+
+/// Left, top, width and height of that, over the page.
+pub fn web_ask_box(s: State) -> (f32, f32, f32, f32) {
+    let .Some(d) = web_asks(s) else { return (0.0, 0.0, 0.0, 0.0) }
+    let w = std.f32.min(400.0, viewer_w(s) - 24.0)
+    let lines: f32 = 0.0
+    for part in cut(d.message, 600).split("\n") { lines += std.f32.max((said_wide(part, 13.0) * 1.08 / (w - 36.0)).ceil(), 1.0) }
+    let h = std.f32.min(102.0 + lines * 18.0 + (if d.kind == .Prompt { 42.0 } else { 0.0 }), viewer_h(s) - 16.0)
+    (snap(s, side_room(s) + (viewer_w(s) - w) / 2.0), snap(s, s.win_h - viewer_h(s) + 8.0), snap(s, w), snap(s, h))
 }
 
 /// Where the page goes in the window's pixels. It's hidden under anything Paperview draws there,

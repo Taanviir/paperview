@@ -70,8 +70,14 @@ pub struct TableInfo {
     pub first_col: u64 = 0
     pub noted: bool = false
     pub sel: Option<(u64, u64, u64, u64)> = .None
-    /// How far the keys have gone, when it was they that picked the cells.
+    /// Where picking those began and how far it has come, when it began at a cell.
     pub walk: Option<Walk> = .None
+    /// How far the row of sheet names is scrolled, and what the mouse is over.
+    pub tabs: f32 = 0.0
+    pub hover: TableGrip = .None
+    /// Where the mouse was last while it held something.
+    pub at_x: f32 = 0.0
+    pub at_y: f32 = 0.0
     /// Goes up when a column's width changes.
     pub rev: u64 = 0
     pub grip: TableGrip = .None
@@ -282,14 +288,17 @@ pub fn widen(mut t: TableInfo, col: u64, w: f64) {
 pub fn bring(mut t: TableInfo, row: u64, col: u64, w: f64, h: f64, near: bool = false) {
     let p = t.parts()
     let top = over_sheet(t.noted)
+    // One larger than the view shows from its start.
     if row < t.pin.from || row >= t.pin.to {
         let under = if row < t.pin.from { p.cells_y } else { p.pin_end }
-        if t.ys[row] + p.dy < under { t.y = t.ys[row] + top - (if row < t.pin.from { 0.0 } else { p.pin_end - p.pin_y }) }
-        else if t.ys[row + 1] + p.dy > h - 20.0 { t.y = t.ys[row + 1] + top + HEAD_H - if near { h - 20.0 } else { h / 2.0 } }
+        let first = t.ys[row] + top - (if row < t.pin.from { 0.0 } else { p.pin_end - p.pin_y })
+        if t.ys[row] + p.dy < under { t.y = first }
+        else if t.ys[row + 1] + p.dy > h - 20.0 { t.y = std.f64.min(first, t.ys[row + 1] + top + HEAD_H - if near { h - 20.0 } else { h / 2.0 }) }
     }
     if col >= t.frozen_cols {
-        if t.xs[col] + p.dx < p.fixed_x { t.x = t.xs[col] + LEFT - t.xs[t.frozen_cols] }
-        else if t.xs[col + 1] + p.dx > w - 10.0 { t.x = t.xs[col + 1] + LEFT + t.head_w - if near { w - 10.0 } else { w / 2.0 } }
+        let first = t.xs[col] + LEFT - t.xs[t.frozen_cols]
+        if t.xs[col] + p.dx < p.fixed_x { t.x = first }
+        else if t.xs[col + 1] + p.dx > w - 10.0 { t.x = std.f64.min(first, t.xs[col + 1] + LEFT + t.head_w - if near { w - 10.0 } else { w / 2.0 }) }
     }
 }
 
@@ -603,7 +612,10 @@ priv fn set_text(text: str, look: layout.Style, w: f64, side: layout.Align, mut 
     let para = layout.Para { align: side, rtl: from_right(text), spacing: .Exactly(look.size * CELL_LINE) }
     para.text(text, look)
     let (up, down, _) = book.metrics(book.pick(look.family, look.bold, look.italic))
-    (layout.set(para, w, mut book), (up + down - CELL_LINE) / 2.0 * look.size)
+    let lines = layout.set(para, w, mut book)
+    // Letters from another face, such as Arabic ones, stand on the same line as the rest.
+    for l in mut lines.lines { l.ascent = (CELL_LINE - down) * look.size }
+    (move lines, (up + down - CELL_LINE) / 2.0 * look.size)
 }
 
 priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book) needs { layout.FontFiles } {
@@ -667,7 +679,7 @@ priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book
 }
 
 /// One cell of a merged one stands for all of it.
-priv fn Table.whole(t: Table, b: (u64, u64, u64, u64)) -> (u64, u64, u64, u64) {
+fn Table.whole(t: Table, b: (u64, u64, u64, u64)) -> (u64, u64, u64, u64) {
     if !one_cell(b) { return b }
     let .Some(i) = t.merge_at(b.0, b.1) else { return b }
     let m = t.sheet.merges[i]

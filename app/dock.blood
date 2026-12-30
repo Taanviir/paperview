@@ -165,7 +165,7 @@ pub fn dock_parts(s: State) -> Vec<Part> {
         return [said("url", shown, wide_of_word(shown)), .Word { key: "go", text: "Open in browser", msg: .LinkOpen, main: true }, named("no", "Cancel", .Escape)]
     }
     if s.playing is .Some(p) {
-        if p.now.failed.is_some() || (in_cinema(s) && p.now.playing && !stirred(s)) { return [] }
+        if !bar_shown(s, p) { return [] }
         return player_parts(s, p, room_beside(s).1)
     }
     if s.filling.is_some() && !s.pdf.on { return [] }
@@ -230,14 +230,14 @@ pub fn dock_view(s: State, mut v: ui.View<Msg>, l: Look) {
 /// White on a shade over a video, and a bar of its own under music.
 priv fn player_bar(s: State, video: bool, all: Vec<Part>, at: (f32, f32, f32, f32), mut v: ui.View<Msg>, l: Look) {
     let white = ui.Color.from_rgb(0xffffff, 1.0)
-    let look = if video { Look { art: Art { tools: l.art.white, fine: l.art.white, ..l.art }, text: white, muted: white, hover: ui.Color.with_alpha(white, 0.06), active: ui.Color.with_alpha(white, 0.1), accent: white, line: ui.Color.with_alpha(white, 0.1), ..l } } else { l }
+    let look = if video { Look { art: Art { tools: l.art.white, fine: l.art.white, ..l.art }, text: white, muted: white, sel_bg: ui.Color.with_alpha(white, 0.18), hover: ui.Color.with_alpha(white, 0.06), active: ui.Color.with_alpha(white, 0.1), accent: white, line: ui.Color.with_alpha(white, 0.1), ..l } } else { l }
     let shade = ui.Color.from_rgb(0x000000, 0.0)
     v.row("dock", ui.Box { w: .Hug, h: .Hug, style: v.style(if video { fading(0.0) } else { ui.Style.plain() }), pad: ui.Insets { left: at.0, top: at.1 } }) { mut v =>
         v.col("box", ui.Box { w: .Fixed { pt: at.2 }, h: .Fixed { pt: at.3 }, justify: .End, style: v.style(if video { ui.Style { gradient: .Some(ui.Gradient { from: shade, to: ui.Color.from_rgb(0x000000, 0.8) }) } } else { ui.Style { bg: .Some(l.panel) } }) }) { mut v =>
             if !video { v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
             v.row("in", ui.Box { h: .Fixed { pt: 50.0 }, gap: PART_GAP, align: .Center, pad: ui.Insets.xy(PLAYER_PAD, 0.0) }) { mut v => for i in 0..all.len() { part(s, all[i], i, mut v, look) } }
         }
-        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, .Move => if in_cinema(s) && !stirred(s) { .Send(.Stir) } else { .Pass }, _ => .Pass } }
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, .Move => if video && s.controls != .Held { .Send(.Stir { on_bar: true }) } else { .Pass }, .Leave => if video { .Send(.Stir { on_bar: false }) } else { .Pass }, _ => .Pass } }
     }
 }
 

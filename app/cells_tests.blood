@@ -252,7 +252,7 @@ test "the open sheet's tab has a line under it, at the end of a bar 38 high" {
         let w = ui.Scene.open<Msg>(512, 1000.0, 700.0)
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        let names = content_id().child("tabs").child("names")
+        let names = content_id().child("tabs").child("names").child("all")
         let .Some(first) = w.rect_of(names.index(0)) else { assert false; return }
         let .Some(second) = w.rect_of(names.index(1)) else { assert false; return }
         let .Some(under) = w.rect_of(names.index(0).child("in").child("under")) else { assert false; return }
@@ -334,4 +334,80 @@ test "a cell the keys go to stays in view" {
         assert walked(mut s, mut d, "*down")? == "A400" && walked(mut s, mut d, "*home")? == "A1"
         assert match s.table { .Some(u) => u.y == 0.0, .None => false }
     }
+}
+
+/// A sheet of 200 rows by 30 columns, 45 by 15 points each, with its first row as the heading.
+priv fn long_sheet() -> State {
+    let s = State { win_w: 1000.0, win_h: 800.0, sidebar: false, zoom: 1.0, fit: false }
+    let t = TableInfo { names: ["One"] }
+    t.xs = [i.to_f64() * 45.0 for i in 0..=30u64]
+    t.ys = [i.to_f64() * 15.0 for i in 0..=200u64]
+    t.first_xs = t.xs.clone()
+    t.pin = Rows { from: 0, to: 1 }
+    s.table = .Some(move t)
+    s
+}
+
+priv fn picked_in(s: State) -> (u64, u64, u64, u64) { match s.table { .Some(t) => t.sel ?? (9999, 9999, 9999, 9999), .None => (9999, 9999, 9999, 9999) } }
+
+test "cells dragged past the edge scroll the sheet, and back up stops at the headings" {
+    let s = long_sheet()
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .TablePoint { x: 200.0, y: 200.0, clicks: 1, more: false }, mut c)
+    let from = picked_in(s)
+    assert table_pull(s) == (0.0, 0.0)
+    on(mut s, .TablePoint { x: 200.0, y: table_h(s) + 30.0, clicks: 0, more: false }, mut c)
+    let first = picked_in(s).2
+    assert table_pull(s).1 > 0.0
+    for _ in 0..40u64 { on(mut s, .TablePull, mut c) }
+    assert picked_in(s).2 > first + 10 && picked_in(s).0 == from.0 && slid_to(s).1 > 100.0
+    on(mut s, .TablePoint { x: 200.0, y: 25.0, clicks: 0, more: false }, mut c)
+    // The heading isn't picked with rows out of view between.
+    assert table_pull(s).1 < 0.0 && picked_in(s).0 > 0
+    for _ in 0..400u64 { on(mut s, .TablePull, mut c) }
+    assert slid_to(s).1 == 0.0 && table_pull(s) == (0.0, 0.0)
+    on(mut s, .TableUp, mut c)
+    assert table_pull(s) == (0.0, 0.0)
+}
+
+test "a shift-click goes on from where picking began" {
+    let s = long_sheet()
+    let c = ui.Cmds<Msg>.new()
+    for (row, col, more) in [(8u64, 5u64, false), (4, 3, true), (12, 7, true)] {
+        let (x, y) = ((18.0 + 30.0 + col.to_f32() * 45.0 + 20.0) * 4.0 / 3.0, (4.5 + 16.875 + row.to_f32() * 15.0 + 7.0) * 4.0 / 3.0)
+        on(mut s, .TablePoint { x: x, y: y, clicks: 1, more: more }, mut c)
+        on(mut s, .TableUp, mut c)
+    }
+    assert picked_in(s) == (8, 5, 12, 7)
+}
+
+test "zooming a sheet leaves what's under the mouse there, and no empty desk past its end" {
+    let s = long_sheet()
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .Slide { dx: 300.0, dy: 900.0 }, mut c)
+    let (x, y) = slid_to(s)
+    on(mut s, .ZoomAt { x: 400.0, y: 300.0, dy: -10.0 }, mut c)
+    let z = shown_zoom(s)
+    assert z > 1.05 && std.f32.abs((slid_to(s).0 + 400.0) / z - (x + 400.0)) < 0.5 && std.f32.abs((slid_to(s).1 + 300.0) / z - (y + 300.0)) < 0.5
+    on(mut s, .Edge { end: true }, mut c)
+    on(mut s, .Actual, mut c)
+    assert slid_to(s).1 + table_h(s) <= sheet_long(s).1 + 0.5
+}
+
+test "many sheets' names scroll, and the open one's comes into view without moving the others about" {
+    let s = long_sheet()
+    if std.mem.take(mut s.table) is .Some(t) { t.names = ["Sheet number $i" for i in 0..40u64]; s.table = .Some(move t) }
+    let c = ui.Cmds<Msg>.new()
+    let tabs: fn(State) -> f32 = { s => match s.table { .Some(t) => t.tabs, .None => 0.0 } }
+    on(mut s, .TabsBy { dx: 500.0 }, mut c)
+    assert tabs(s) == 500.0
+    on(mut s, .TabsBy { dx: 1.0e6 }, mut c)
+    let end = tabs(s)
+    assert end > 2000.0 && end < 1.0e5
+    if std.mem.take(mut s.table) is .Some(t) { t.active = 38; s.table = .Some(move t) }
+    bring_tab(mut s)
+    assert tabs(s) == end
+    if std.mem.take(mut s.table) is .Some(t) { t.active = 0; s.table = .Some(move t) }
+    bring_tab(mut s)
+    assert tabs(s) == 0.0
 }
