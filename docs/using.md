@@ -129,13 +129,13 @@ Right-click a file and pick **Open beside**, or use the button with two halves i
 
 Ctrl+D asks for a second file and suggests ones with nearly the same name. It works for documents, PDFs, slides, spreadsheets, pictures and text.
 
-The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked. Long PDFs show at once, and the bar at the bottom says **Comparing…** until their words have been read.
+The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked. Long PDFs show at once, and the bar at the top says **Comparing…** until their words have been read.
 
 Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Sheets that only the other workbook has come last. Long sheets are compared to their last row.
 
 ## Earlier versions of a file
 
-Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Compare with an earlier version**, under the button with two halves, shows the open file beside the version before, with what changed marked. The date in the bar at the bottom lists the others.
+Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier versions of your documents. It's off until you do. Then **Compare with an earlier version**, under the button with two halves, shows the open file beside the version before, with what changed marked. The date in the bar at the top lists the others.
 
 - **Restore** makes the file that version again. The one it replaces is kept first, so you can go back.
 - The bin deletes the earlier versions of this file and leaves the file.
