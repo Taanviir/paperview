@@ -86,8 +86,11 @@ test "Ctrl+D adds carets at the same word, and all of them are typed in and undo
     assert e.text() == "pq= 1\nprint(pq\npq pq"
     e.step_back()
     e.step_back()
-    e.step_back()
+    // Undone, they're all there again with what they had selected.
     assert e.text() == "cost = 1\nprint(cost)\ncost, cost\n" && !e.is_changed()
+    assert e.others.len() == 3 && e.selected() == "cost"
+    e.step_forward()
+    assert e.text() == "pq = 1\nprint(pq)\npq, pq\n" && e.others.len() == 3
 }
 
 test "lines move, and are commented out and back in" {
@@ -301,4 +304,61 @@ test "a bracket goes around what's selected, and a closing one on its own line g
     f.go(.Bottom, false)
     strike(mut f, "}")
     assert f.text() == "{\n}"
+}
+
+test "taking letters away is undone a word at a time, with the caret where it was" {
+    let e = edit("one two")
+    e.go(.LineEnd, false)
+    for _ in 0..5u64 { e.delete(.Left) }
+    assert e.text() == "on"
+    e.step_back()
+    assert e.text() == "one " || e.text() == "one"
+    e.step_back()
+    assert e.text() == "one two" && e.caret == Pos { line: 0, at: 7 } && e.anchor == e.caret
+    e.go(.LineStart, false)
+    for _ in 0..3u64 { e.delete(.Right) }
+    assert e.text() == " two" && e.undo.len() == 1
+}
+
+test "typing something and taking it away again isn't a change" {
+    let e = edit("ab")
+    e.replace("x", true)
+    e.go(.Right, false)
+    e.go(.Left, false)
+    e.delete(.Left)
+    assert e.text() == "ab" && !e.is_changed()
+}
+
+test "word by word the caret stops at the end of words and of other signs" {
+    let e = edit("foo.bar(x)  — é中文。b")
+    let stops: Vec<u64> = []
+    for _ in 0..9u64 { e.go(.WordRight, false); stops.push(e.caret.at) }
+    let s = e.text()
+    assert stops[0..6] == [3u64, 4, 7, 8, 9, 10]
+    assert s[0..stops[6]] == "foo.bar(x)  —" && s[0..stops[7]] == "foo.bar(x)  — é中文" && s[0..stops[8]] == "foo.bar(x)  — é中文。"
+    let f = edit("a = b();   ")
+    f.go(.LineEnd, false)
+    f.delete(.WordLeft)
+    assert f.text() == "a = b();"
+    f.delete(.WordLeft)
+    assert f.text() == "a = b"
+    f.go(.LineStart, false)
+    f.delete(.WordRight)
+    assert f.text() == " = b"
+    f.delete(.WordRight)
+    assert f.text() == " b"
+}
+
+test "a double click takes the word on either side of it, or the signs" {
+    let e = edit("a foo() b")
+    for (at, want) in [(3u64, "foo"), (5, "foo"), (6, "()"), (9, "b"), (0, "a")] { e.pick_word(Pos { line: 0, at }); assert e.selected() == want }
+}
+
+test "the indent is the one most lines have" {
+    assert edit("a\n  b\n    c\n").unit == "  " && edit("a\n        b\nc\n    d\ne\n    f").unit == "    " && edit("a\n\tb").unit == "\t" && edit("x").unit == "  "
+}
+
+test "in a line of Arabic the arrow keys go the way they point" {
+    let e = edit("مرحبا")
+    assert e.turned(.Left) == .Right && e.turned(.WordRight) == .WordLeft && edit("a م").turned(.Left) == .Left
 }

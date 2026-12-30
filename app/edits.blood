@@ -181,7 +181,7 @@ pub fn watch_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     if d.e.is_changed() && d.kept != d.e.rev {
         let kept: Option<()> = try keep_edits(s.path, d.e.text(), d.base)
         if kept.is_some() { d.kept = d.e.rev }
-    }
+    } else if !d.e.is_changed() && d.kept > 0 { drop_edits(s.path); d.kept = 0 }
     let now: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
     if now is .Some(b) {
         if !d.conflict && hash_of(b.view_of()) != d.base {
@@ -223,7 +223,7 @@ pub fn settle_edit(mut s: State, mine: bool, all: bool) {
         d.conflict = false
         // Only what was settled with. A change made since then asks again.
         d.base = d.met.clone()
-        if std.text.join(d.theirs, "\n") == d.e.text() { d.e.mark_saved() } else { d.e.saved = .None }
+        if std.text.join(d.theirs, "\n") == d.e.text() { d.e.mark_saved() } else { d.e.mark_unsaved() }
     } else { d.e.put(Pos { line: std.num.min(d.clash[d.on_clash].from, d.e.lines.len() - 1), at: 0 }, false) }
     d.lay_out(d.cols)
     s.changed = d.e.is_changed()
@@ -275,7 +275,7 @@ pub fn read_drafts() -> Vec<Draft> needs { std.sys.Env, std.sys.Fs } {
             know_code(mut d.e, k.path)
             d.e.replace(k.text, false)
             d.e.put(Pos {}, false)
-            d.e.saved = .None
+            d.e.mark_unsaved()
             out.push(Draft { path: k.path.clone(), edit: move d })
             continue
         }
