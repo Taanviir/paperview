@@ -103,6 +103,16 @@ pub enum EditAct {
     /// The mouse came over the numbers, or left them.
     Margin { on: bool }
     CopyLine { down: bool }
+    /// One more caret a row up or down.
+    CaretBeside { down: bool }
+    /// A new line under this one, wherever the caret is in it.
+    LineBelow
+    Shift { out: bool }
+    ToBracket
+    /// Every place with what's selected.
+    AllSame
+    PickLine
+    Fold { shut: bool, all: bool }
     DeleteLine
     /// Left to the state, which knows the language.
     Comment
@@ -369,6 +379,13 @@ pub fn Edit.act(mut d: Edit, act: EditAct, view: f64) {
         .MoveLine { down } => d.e.move_lines(down)
         .CopyLine { down } => d.e.copy_lines(down)
         .DeleteLine => d.e.delete_lines()
+        .CaretBeside { down } => d.caret_beside(down)
+        .LineBelow => d.e.line_below()
+        .Shift { out } => d.e.shift_lines(out)
+        .ToBracket => d.e.to_bracket()
+        .AllSame => { d.e.all_same(); d.lay_out(d.cols); return }
+        .PickLine => { let c = d.e.caret; let took = d.e.line_at(c); d.e.put(took.0, false); d.e.put(took.1, true) }
+        .Fold { shut, all } => { d.fold_here(shut, all); d.keep_in(view); return }
         .Margin { on } => { if d.over != on { d.over = on; d.e.looked += 1 }; return }
         .More { x, y } => { let q = d.under(x, y); let p = d.place(q.0, q.1); d.e.add_caret(p) }
         .Block { x, y, start } => {

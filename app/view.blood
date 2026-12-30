@@ -721,7 +721,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 /// One with no keys starts a group.
 struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
-const KEYS: [KeyRow; 72] = [
+const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "", does: "Files and folders" },
     KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
@@ -784,6 +784,9 @@ const KEYS: [KeyRow; 72] = [
     KeyRow { keys: "Delete", does: "Remove what you placed, or the selected pages", when: "sign" },
     KeyRow { keys: "Alt+← Alt+→", does: "Move the selected pages", when: "paging" },
     KeyRow { keys: "Ctrl+D", does: "While editing: a cursor at the next same word", when: "typing", main: true },
+    KeyRow { keys: "Ctrl+Shift+L", does: "While editing: a cursor at every same word", when: "typing" },
+    KeyRow { keys: "Ctrl+Alt+↑ ↓", does: "While editing: a cursor above or below", when: "typing" },
+    KeyRow { keys: "Ctrl+Shift+[ ]", does: "While editing: fold and unfold", when: "typing" },
     KeyRow { keys: "Alt+↑ Alt+↓", does: "While editing: move the line", when: "typing" },
     KeyRow { keys: "Shift+Alt+↑ ↓", does: "While editing: copy the line", when: "typing" },
     KeyRow { keys: "Ctrl+Shift+K", does: "While editing: delete the line", when: "typing" },
@@ -940,6 +943,8 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
             .Right => .Go { go: if ctrl { .WordRight } else { .Right }, select: sel }
             .Home => .Go { go: if ctrl { .Top } else { .LineStart }, select: sel }
             .End => .Go { go: if ctrl { .Bottom } else { .LineEnd }, select: sel }
+            .Up if e.mods.opt && ctrl => .CaretBeside { down: false }
+            .Down if e.mods.opt && ctrl => .CaretBeside { down: true }
             .Up if e.mods.opt && sel => .CopyLine { down: false }
             .Down if e.mods.opt && sel => .CopyLine { down: true }
             .Up if e.mods.opt => .MoveLine { down: false }
@@ -950,13 +955,18 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
             .PageDown => .Page { down: true, select: sel }
             .Backspace => .Delete { go: if ctrl { .WordLeft } else { .Left } }
             .Delete => .Delete { go: if ctrl { .WordRight } else { .Right } }
-            .Enter => .Enter
+            .Enter => if ctrl { .LineBelow } else { .Enter }
             // The space bar comes as a key, not as text.
             .Space => return if ctrl || e.mods.opt { .None } else { .Some(.EditType { text: " " }) }
             .Tab => if ctrl { return .None } else { .Tab { out: sel } }
             .Char { ch } => {
-                if !ctrl { return .None }
+                if !ctrl { return if e.mods.opt && ch == 'l' { .Some(.Edit { act: .PickLine }) } else { .None } }
                 match ch {
+                    // With Shift the same key can give the other sign on it.
+                    '[' | '{' => if e.mods.opt { .Fold { shut: true, all: true } } else if sel { .Fold { shut: true, all: false } } else { .Shift { out: true } }
+                    ']' | '}' => if e.mods.opt { .Fold { shut: false, all: true } } else if sel { .Fold { shut: false, all: false } } else { .Shift { out: false } }
+                    '\\' | '|' => if sel { .ToBracket } else { return .None }
+                    'l' => if sel { .AllSame } else { return .None }
                     'd' => .AddNext
                     'k' => if sel { .DeleteLine } else { return .None }
                     '/' => .Comment

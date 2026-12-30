@@ -198,3 +198,43 @@ test "in the box for finding, Enter goes on or replaces, by where the caret is" 
     let .Some(d) = s.edit else { assert false; return }
     assert d.e.text() == "dog cat" && d.e.span() == (Pos { line: 0, at: 4 }, Pos { line: 0, at: 7 })
 }
+
+test "the keys of the original: carets above and below, a line below, lines in and out, brackets, and every same word" {
+    let d = edit_of("one two\n  one x\n(one)")
+    d.e.put(Pos { line: 0, at: 5 }, false)
+    d.act(.CaretBeside { down: true }, 300.0)
+    d.act(.CaretBeside { down: true }, 300.0)
+    assert d.e.others.len() == 2 && d.e.caret == Pos { line: 2, at: 5 }
+    d.act(.CaretBeside { down: true }, 300.0)
+    assert d.e.others.len() == 2
+    d.e.one_caret()
+    d.act(.ToBracket, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 0 }
+    d.act(.ToBracket, 300.0)
+    assert d.e.caret == Pos { line: 2, at: 5 }
+    d.e.put(Pos { line: 0, at: 1 }, false)
+    d.act(.AllSame, 300.0)
+    assert d.e.others.len() == 2 && d.e.selected() == "one"
+    d.e.put(Pos { line: 1, at: 4 }, false)
+    d.act(.LineBelow, 300.0)
+    assert d.e.text() == "one two\n  one x\n  \n(one)" && d.e.caret == Pos { line: 2, at: 2 }
+    d.act(.Undo, 300.0)
+    assert d.e.caret == Pos { line: 1, at: 4 }
+    d.act(.Shift { out: false }, 300.0)
+    assert d.e.lines[1] == "    one x" && d.e.caret == Pos { line: 1, at: 6 }
+    d.act(.Shift { out: true }, 300.0)
+    assert d.e.lines[1] == "  one x"
+}
+
+test "folding by the keys takes what the caret is in, or everything" {
+    let d = edit_of("a {\n  b {\n    c\n  }\n}\nd {\n  e\n}")
+    d.e.put(Pos { line: 2, at: 1 }, false)
+    d.act(.Fold { shut: true, all: false }, 300.0)
+    assert d.folds == [(1, 2)] && d.e.caret.line == 1
+    d.act(.Fold { shut: false, all: false }, 300.0)
+    assert d.folds.is_empty()
+    d.act(.Fold { shut: true, all: true }, 300.0)
+    assert d.folds == [(0, 3), (5, 6)] && d.e.caret.line == 0
+    d.act(.Fold { shut: false, all: true }, 300.0)
+    assert d.folds.is_empty() && d.tops[d.tops.len() - 1] == 8
+}
