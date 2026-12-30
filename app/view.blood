@@ -601,10 +601,63 @@ priv fn table(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     sheet_bar(s, t, mut v, l)
 }
 
+priv fn under_mouse(s: State, t: TableInfo, x: f32, y: f32) -> TableGrip {
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let (px, py) = (x.to_f64() / unit, y.to_f64() / unit)
+    if s.compare.is_some() || !t.has(px, py) { return .None }
+    if edge_under(t, px, py) is .Some(c) { return .Edge { col: c } }
+    let p = t.parts()
+    let (row, col) = cell_under(t, px, py)
+    if py < p.cells_y { return if px < p.cells_x { .None } else { .Cols { col: col } } }
+    if px < p.cells_x { if row >= t.pin.to { .Rows { row: row } } else { .None } } else { .Cells { row: row, col: col } }
+}
+
+/// The letter's edge or the row's number that the mouse is on: left, top, width and height.
+priv fn hover_box(s: State, t: TableInfo, what: TableGrip) -> (f32, f32, f32, f32) {
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let p = t.parts()
+    let (x, y, w, h) = match what {
+        .Edge { col } => (t.xs[col + 1] + (if col < t.frozen_cols { p.cells_x } else { p.dx }), p.top, 0.0f64, HEAD_H)
+        .Rows { row } | .Cells { row, .. } => (p.left, t.ys[row] + p.dy, t.head_w, t.ys[row + 1] - t.ys[row])
+        .Cols { col } => (t.xs[col] + (if col < t.frozen_cols { p.cells_x } else { p.dx }), p.top, t.xs[col + 1] - t.xs[col], HEAD_H)
+        .None => (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    }
+    ((x * unit).to_f32(), (y * unit).to_f32(), (w * unit).to_f32(), (h * unit).to_f32())
+}
+
+priv fn tint(s: State, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, x), top: snap(s, y) } }) { mut v => v.rect("r", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(c) }) }) }
+}
+
+/// Tints the row the mouse is on, its number and its column's letter, or shows the edge that can be dragged.
+priv fn hovered(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
+    if t.hover == .None { return }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let p = t.parts()
+    let (x, y, w, h) = hover_box(s, t, t.hover)
+    match t.hover {
+        .Edge { .. } => tint(s, mut v, "edge", x - 2.0, y, 2.0, h, l.accent)
+        .Cells { row, .. } | .Rows { row } if row >= t.pin.to => {
+            let top = std.f32.max(y, (p.pin_end * unit).to_f32())
+            let left = (p.cells_x * unit).to_f32()
+            tint(s, mut v, "number", x, top, w, y + h - top, ui.Color.with_alpha(l.accent, 0.14))
+            tint(s, mut v, "row", left, top, std.f32.min((std.f64.max(t.xs[t.xs.len() - 1] + p.dx, p.fixed_x) * unit).to_f32(), viewer_w(s)) - left, y + h - top, ui.Color.with_alpha(l.accent, 0.06))
+        }
+        _ => {}
+    }
+    if t.hover is .Cells { col, .. } {
+        let (cx, cy, cw, ch) = hover_box(s, t, .Cols { col: col })
+        let left = std.f32.max(cx, ((if col < t.frozen_cols { p.cells_x } else { p.fixed_x }) * unit).to_f32())
+        tint(s, mut v, "letter", left, cy, cx + cw - left, ch, ui.Color.with_alpha(l.accent, 0.14))
+    }
+}
+
 priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let h = table_h(s)
     v.stack("table", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if !t.image.is_none() { v.image("cells", ui.Size { w: t.px_w.to_f32() / s.scale, h: t.px_h.to_f32() / s.scale }, t.image) }
+        if t.grip == .None { hovered(s, t, mut v, l) }
         let (wide, tall) = sheet_long(s)
         // The two workbooks of a comparison move together, so one bar does.
         if !s.passive {
@@ -621,7 +674,11 @@ priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
             }
             .Down { .. } | .Up { .. } | .Move if s.passive => .Pass
             .Down { button: .Left, clicks } => .Send(.TablePoint { x: e.x, y: e.y, clicks: clicks, more: e.mods.shift })
-            .Move => if t.grip != .None { .Send(.TablePoint { x: e.x, y: e.y, clicks: 0, more: false }) } else { .Pass }
+            .Move => if t.grip != .None { .Send(.TablePoint { x: e.x, y: e.y, clicks: 0, more: false }) } else {
+                let what = under_mouse(s, t, e.x, e.y)
+                if what == t.hover { .Pass } else { let b = hover_box(s, t, what); .Send(.TableHover { what: what, x: e.rect.x + b.0, y: e.rect.y + b.1, w: b.2, h: b.3 }) }
+            }
+            .Leave => if t.hover == .None { .Pass } else { .Send(.TableHover { what: .None, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) }
             .Up { .. } => if t.grip != .None { .Send(.TableUp) } else { .Pass }
             _ => .Pass
         }
@@ -645,23 +702,36 @@ priv fn scrollbar(s: State, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
+/// The page's question, over the page.
+priv fn web_ask(s: State, d: webview.Dialog, mut v: ui.View<Msg>, l: Look) {
+    let (x, y, w, h) = web_ask_box(s)
+    v.row("webask", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: 8.0, style: pop_style(mut v, l, ui.Insets.xy(18.0, 14.0)) }) { mut v =>
+            v.text("title", "This page says", strong_of(mut v, 13.0, l.text))
+            v.text_box("say", cut(d.message, 600), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+            if d.kind == .Prompt { type_box(s, .Reply, "reply", "Answer", match s.web { .Some(p) => p.reply.clone(), .None => "" }, .Fill, 32.0, field_style(mut v, l, match s.web { .Some(p) => p.reply.clone(), .None => "" }), mut v) }
+            v.space()
+            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                v.space()
+                if d.kind != .Alert { word(mut v, "no", "Cancel", l, .Web { ask: .Answer { yes: false } }) }
+                primary(mut v, "yes", "OK", l, .Web { ask: .Answer { yes: true } })
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+}
+
+fn reply_field() -> ui.Id { ui.key("win").child("webask").child("box").child("reply") }
+
 /// What the page asks for, over the clear place it shows through.
 priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
-    let bar = ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 5.0), clip_children: true }
-    let say = ui.Style { font: font(13.0), color: .Some(l.sel_fg) }
-    if w.now.wants is .Some(site) && may_go_online(s) {
-        v.row("webbar", ui.Box { style: v.style(bar), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
-            word(mut v, "allow", "Allow internet", l, .Web { ask: .Allow })
-            v.text("say", "This page wants to use the internet ($site). It could send out what's in its folder.", v.style(say))
+    let online = w.now.wants.is_some() && may_go_online(s)
+    if web_bars(s) > 0.0 {
+        v.row("webbar", ui.Box { style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(14.0, 0.0), clip_children: true }), h: .Fixed { pt: web_bars(s) - 1.0 }, gap: 10.0, align: .Center }) { mut v =>
+            v.text("say", if online { "This page wants to load from the internet: ${w.now.wants ?? ""}." } else { "This page is empty. It may be part of an app that needs its own server to run." }, text_of_size(mut v, 13.0, l.text))
+            if online { tip_word(mut v, "allow", "Allow", "For this file, until you close Paperview", l, .Web { ask: .Allow }) } else { tip_word(mut v, "code", "Show the code", "", l, .Web { ask: .Code }) }
         }
-    }
-    if w.now.dialog is .Some(d) {
-        v.row("webask", ui.Box { style: v.style(bar), h: .Fixed { pt: find_h(s) }, gap: 8.0, align: .Center }) { mut v =>
-            if d.kind == .Prompt { type_box(s, .Reply, "reply", "Answer", w.reply, .Fixed { pt: 220.0 }, 30.0, field_style(mut v, l, w.reply), mut v) }
-            word(mut v, "yes", "OK", l, .Web { ask: .Answer { yes: true } })
-            if d.kind != .Alert { word(mut v, "no", "Cancel", l, .Web { ask: .Answer { yes: false } }) }
-            v.text("say", "The page says: ${d.message}", v.style(say))
-        }
+        v.rect("webline", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     }
     if w.now.failed is .Some(why) {
         v.col("webfail", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0, style: v.style(ui.Style { bg: .Some(l.bg) }) }) { mut v =>
@@ -671,7 +741,8 @@ priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
         }
         return
     }
-    v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) })
+    // On Linux the page lies over this, which shows until the page does. On Windows it lies under the window.
+    v.rect("hole", ui.Box { h: .Fill, style: v.style(if s.linux { ui.Style { bg: .Some(if s.letter.is_some() { l.bg } else { ui.Color.from_rgb(0xffffff, 1.0) }) } } else { ui.Style { vibrancy: true } }) })
 }
 
 priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
@@ -1189,6 +1260,15 @@ fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
     }
 }
 
+/// The same, smaller, with a tooltip.
+priv fn tip_word(mut v: ui.View<Msg>, key: str, text: str, tip: str, l: Look, move msg: Msg) {
+    act_on(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 25.0 }, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg, true, { move e => match e.kind {
+        .Move => if tip == "" || l.tip_x == e.rect.x && l.tip_y == e.rect.y { .Pass } else { .Send(.Tip { text: tip.clone(), x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }) }
+        .Leave => .Send(.TipOff)
+        _ => .Pass
+    } }) { mut v => v.text("w", text, text_of_size(mut v, 13.0, l.text)) }
+}
+
 /// Where a signature is drawn, loaded or picked. Its sizes are the original's.
 priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
     let rows = (s.kept.len() + 3) / 4
@@ -1273,28 +1353,26 @@ pub fn frame_slot(s: State) -> ui.ExternalSlot { ui.ExternalSlot { raw: if s.asi
 
 priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
     let st = v.style(ui.Style { bg: .Some(if in_cinema(s) || p.now.has_video && p.shown { ui.Color.from_rgb(0x000000, 1.0) } else { l.bg }), clip_children: true })
-    let bar = !in_cinema(s) || !p.now.playing || stirred(s)
+    let bar = bar_shown(s, p)
     v.stack("player", ui.Box { style: st, h: .Fill }) { mut v =>
         let room_w = if in_cinema(s) { s.win_w } else { viewer_w(s) }
         let room_h = if in_cinema(s) { s.win_h } else if p.now.has_video { viewer_h(s) } else { viewer_h(s) - PLAYER_BAR }
         v.col("stage", ui.Box { h: .Fixed { pt: room_h }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
-            if p.now.failed is .Some(why) {
-                v.text("why", why, text_of_size(mut v, 14.0, l.muted))
-            } else if p.now.has_video && p.shown {
+            if p.now.has_video && p.shown {
                 let w = p.now.width.to_f32()
                 let h = p.now.height.to_f32()
                 let z = if room_w / w < room_h / h { room_w / w } else { room_h / h }
                 v.image("frame", ui.Size { w: w * z, h: h * z }, ui.ImageId.external(frame_slot(s)))
             } else if !p.now.has_video {
                 icon(mut v, "note", LARGE, l.art, .Large, file_art(s.path))
-                v.text("song", from_left(base_name(s.path)), text_of_size(mut v, 16.0, l.text))
+                v.text("song", from_left(base_name(s.path)), strong_of(mut v, 16.0, l.text))
                 if p.now.ready && is_film(s.path) { v.text("why", "Only the sound plays here: this PC can't decode the picture.", text_of_size(mut v, 13.0, l.muted)) }
             }
         }
         v.on_input { move e =>
             match e.kind {
-                .Down { button: .Left, clicks } => .Send(if clicks == 2 { Msg.Cinema } else { .Player { ask: .PlayPause } })
-                .Move => if in_cinema(s) && !stirred(s) { .Send(.Stir) } else { .Pass }
+                .Down { button: .Left, clicks } => .Send(.Film { clicks: clicks })
+                .Move => if p.now.has_video && s.controls != Controls.fresh() { .Send(.Stir { on_bar: false }) } else { .Pass }
                 _ => .Pass
             }
         }
@@ -1310,10 +1388,10 @@ priv fn player(s: State, p: Playing, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-/// 1 is "1x", and 1.25 is "1.25x".
+/// 1 is "1×", and 1.25 is "1.25×".
 pub fn times(n: f64) -> str {
     let h = (n * 100.0 + 0.5).to_u64()
-    if h % 100 == 0 { "${h / 100}x" } else if h % 10 == 0 { "${h / 100}.${h / 10 % 10}x" } else { "${h / 100}.${h / 10 % 10}${h % 10}x" }
+    if h % 100 == 0 { "${h / 100}×" } else if h % 10 == 0 { "${h / 100}.${h / 10 % 10}×" } else { "${h / 100}.${h / 10 % 10}${h % 10}×" }
 }
 
 /// The words to show now. Where two overlap, the one that began first is at the bottom.
@@ -1335,8 +1413,7 @@ fn slider(key: str, w: f32, share: f32, mut v: ui.View<Msg>, l: Look, send: |f32
         v.row("knob", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: at * (w - 14.0) } }) { mut v => v.rect("k", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(l.accent), radius: 7.0 }) }) }
         v.decorative()
     }
-    v.on_input { move e => if e.kind is .Down { .. } { .Send(send(std.f32.clamp((e.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .Pass } }
-    v.on_drag { e => if e.kind is .Move { .Some(send(std.f32.clamp((e.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .None } }
+    v.on_drag { e => if e.kind is .Start || e.kind is .Move { .Some(send(std.f32.clamp((e.x - e.rect.x - 7.0) / (w - 14.0), 0.0, 1.0))) } else { .None } }
 }
 
 fn seek_bar(p: Playing, w: f32, mut v: ui.View<Msg>, l: Look) {
@@ -1361,7 +1438,7 @@ fn side_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Something of Paperview's is open that's typed in, or used with the keys.
-pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || s.boxed || s.find.is_some() || s.side_focus || s.sheet != .None }
+pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || s.boxed || s.find.is_some() || s.side_focus || s.sheet != .None || web_asks(s).is_some() }
 
 /// A menu, over a clear sheet that closes it.
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
@@ -1376,8 +1453,7 @@ priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
                     act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(11.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .MenuPick { index: i }) { mut v =>
                         if e.icon != "" { icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon)) }
                         v.text("n", e.label, text_of_size(mut v, 13.0, l.text))
-                        v.space()
-                        if e.key != "" { v.text("k", e.key, text_of_size(mut v, 12.0, l.muted)) }
+                        if e.key != "" { v.space(); v.text("k", e.key, text_of_size(mut v, 12.0, l.muted)) }
                     }
                 }
             }
@@ -1511,6 +1587,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         let over = Look { text: ui.Color.from_rgb(if s.dark { 0xffffff } else { 0x000000 }, 1.0), ..l }
         if s.tool is .Sign(p) { signature_pad(s, p, mut v, over) }
         if s.sheet is .Settings { .. } { settings_view(s, mut v, over) } else if s.sheet is .Keys { .. } { keys_view(s, mut v, over) }
+        if web_asks(s) is .Some(d) { web_ask(s, d, mut v, over) }
         if s.find is .Some(f) { find_view(s, f, mut v, l) }
         if side_shown(s) && is_narrow(s) && !presenting(s) && !in_cinema(s) { side_drawer(s, mut v, l) }
         if s.tip is .Some(t) { if t.shown && !is_modal(s) { tip_view(s, t, mut v, l) } }
@@ -1721,8 +1798,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         // They move what's selected on a PDF instead.
         if s.pdf.on && s.picked.is_some() || s.table.is_some() && !reading { return }
         v.key(.Space, ui.Mods { shift: true }, .PageTurn { down: false })
-        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Glide { dy: 60.0 } })
-        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Glide { dy: -60.0 } })
+        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { by: 1 } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Glide { dy: 60.0 } })
+        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { by: -1 } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Glide { dy: -60.0 } })
         if s.table.is_none() { v.key(.Right, ui.Mods {}, .Arrow { right: true }); v.key(.Left, ui.Mods {}, .Arrow { right: false }) }
     }
 }

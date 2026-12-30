@@ -687,6 +687,13 @@ static HRESULT on_tall(Page *p, void *a, void *b) {
     return S_OK;
 }
 
+// Its height, or 2 for one with nothing to see.
+static void measure(Page *p) {
+    HRESULT hr;
+    WITH_HOOK(hr, p, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, on_tall, ICoreWebView2_28_CallDevToolsProtocolMethod(p->web, L"Runtime.evaluate", L"{\"expression\":\"(b=>!b?1:!b.innerText.trim()&&!b.querySelector('img,svg,canvas,video,iframe,input,button')?2:Math.max(b.offsetHeight,3))(document.body)\",\"returnByValue\":true}", h));
+    p->tall = SUCCEEDED(hr) ? 0.0 : 1.0;
+}
+
 static HRESULT on_loaded(Page *p, void *s, void *b) {
     ICoreWebView2NavigationCompletedEventArgs *args = b;
     UINT64 id = 0u;
@@ -700,7 +707,7 @@ static HRESULT on_loaded(Page *p, void *s, void *b) {
     (void)ICoreWebView2NavigationCompletedEventArgs_get_WebErrorStatus(args, &why);
     p->loading = false;
     p->tall = 1.0;
-    if (ok) { HRESULT hr; WITH_HOOK(hr, p, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, on_tall, ICoreWebView2_28_CallDevToolsProtocolMethod(p->web, L"Runtime.evaluate", L"{\"expression\":\"document.body ? document.body.offsetHeight : 1\",\"returnByValue\":true}", h)); p->tall = SUCCEEDED(hr) ? 0.0 : 1.0; }
+    if (ok) measure(p);
     if (!ok && why != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED && p->fail == PV_FAIL_NONE) fail_page(p, PV_FAIL_LOAD, (uint32_t)why);
     return S_OK;
 }
@@ -1159,6 +1166,7 @@ uint32_t pv_web_do(uint64_t handle, uint32_t what, double value) {
             p->loading = true;
             return from_hr(ICoreWebView2_28_Navigate(p->web, p->url));
         case PV_ZOOM: return from_hr(ICoreWebView2Controller_put_ZoomFactor(p->controller, value));
+        case PV_MEASURE: measure(p); return 0u;
         case PV_STOP_FIND:
             set_text(&p->term, NULL);
             return p->find != NULL ? from_hr(ICoreWebView2Find_Stop(p->find)) : 0u;
