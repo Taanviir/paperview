@@ -1,0 +1,341 @@
+/// Requirements and C4 diagrams, which are boxes and arrows, and flows and radars, which aren't.
+namespace textpage
+
+// ---- requirements ----
+
+priv const REQUIREMENTS: [(str, str); 7] = [("requirement ", "Requirement"), ("functionalRequirement ", "Functional requirement"), ("interfaceRequirement ", "Interface requirement"), ("performanceRequirement ", "Performance requirement"), ("physicalRequirement ", "Physical requirement"), ("designConstraint ", "Design constraint"), ("element ", "Element")]
+
+priv fn read_requirements(mut source: Source) -> Option<Chart> {
+    let lines = source.lines.clone()
+    let c = Chart {}
+    let filling: Option<u64> = .None
+    for i in 1..lines.len() {
+        source.at = i
+        let s = lines[i].clone()
+        if filling is .Some(k) {
+            if s == "}" { filling = .None; continue }
+            let .Some((name, value)) = cut_at(s, ":") else { return .None }
+            let shown = match name.lower() { "id" => "ID", "text" => "Text", "risk" => "Risk", "verifymethod" => "Verification", "type" => "Type", "docref" => "Document", _ => { return .None } }
+            if c.spots[k].parts.is_empty() { c.spots[k].parts = [[]] }
+            c.spots[k].parts[0].push("$shown: ${clean_label(value)}")
+            continue
+        }
+        if turn_to(mut c, s) || c.wardrobe.read(s, false) || is_styling(s) { continue }
+        let made = false
+        for (word, kind) in REQUIREMENTS {
+            if !s.starts_with(word) || made { continue }
+            let (head, _) = cut_at(s[word.len()..].clone(), "{") ?? (s[word.len()..].clone(), "")
+            c.wardrobe.note(head)
+            let name = clean_label(without_class(head))
+            if name == "" { return .None }
+            let k = spot_named(mut c, name, name, .Box, .None)
+            c.spots[k].label = "«$kind»\n$name"
+            if c.spots[k].parts.is_empty() { c.spots[k].parts = [[]] }
+            if s.ends_with("{") { filling = .Some(k) }
+            made = true
+        }
+        if made { continue }
+        // `a - satisfies -> b`, or the other way round.
+        let (from, how, to) = ("", "", "")
+        if cut_at(s, " -> ") is .Some((left, right)) { let .Some((a, w)) = cut_at(left, " - ") else { return .None }; from = a; how = w; to = right }
+        else if cut_at(s, " <- ") is .Some((left, right)) { let .Some((w, b)) = cut_at(right, " - ") else { return .None }; from = b; how = w; to = left }
+        else if s.contains(":::") { c.wardrobe.note(s); continue } else { return .None }
+        if !" contains copies derives satisfies verifies refines traces ".contains(" $how ") { return .None }
+        let (a, b) = (clean_label(from), clean_label(to))
+        let x = spot_named(mut c, a, a, .Box, .None)
+        let y = spot_named(mut c, b, b, .Box, .None)
+        join(mut c, x, y, "«$how»", true, .Arrow, .None)
+    }
+    if filling.is_some() { return .None }
+    source.at = lines.len()
+    dress(mut c, [])
+    fits(c)
+}
+
+// ---- C4 ----
+
+/// `Name(a, "b, c", $d="e")`, as its name and what's between the brackets.
+priv fn call_of(s: str) -> Option<(str, Vec<str>)> {
+    let .Some((name, rest)) = cut_at(s, "(") else { return .None }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let quoted = false
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if c == '"' { quoted = !quoted }
+        if quoted || c != ',' && c != ')' { continue }
+        let part = rest[from..i].trim().clone()
+        // Ones with a name are links, pictures and tags.
+        if !part.starts_with("$") { out.push(clean_label(part)) }
+        from = i + 1
+        if c == ')' { return .Some((name, out)) }
+    }
+    .None
+}
+
+priv fn read_c4(mut source: Source) -> Option<Chart> {
+    let lines = source.lines.clone()
+    let c = Chart {}
+    let inside: Vec<u64> = []
+    let homes: Vec<str> = []
+    for i in 1..lines.len() {
+        source.at = i
+        let s = lines[i]
+        if after(s, "title") is .Some(x) { source.title = clean_label(x); continue }
+        if s == "}" { if inside.try_pop().is_none() { return .None }; continue }
+        if s == "{" || turn_to(mut c, s) || is_styling(s) { continue }
+        let .Some((name, all)) = call_of(s) else { return .None }
+        let group: Option<u64> = if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }
+        if name.starts_with("Update") || name.starts_with("Lay_") { continue }
+        if name.starts_with("Rel") || name.starts_with("BiRel") {
+            let skip: u64 = if name == "RelIndex" { 1 } else { 0 }
+            if all.len() < skip + 2 { return .None }
+            let (a, b) = (all[skip].clone(), all[skip + 1].clone())
+            let words = if all.len() > skip + 2 { all[skip + 2].clone() } else { "" }
+            if all.len() > skip + 3 { if all[skip + 3] != "" { words = "$words\n[${all[skip + 3]}]" } }
+            let x = spot_named(mut c, a, a, .Box, .None)
+            let y = spot_named(mut c, b, b, .Box, .None)
+            if name == "Rel_Back" { join(mut c, y, x, words, false, .Arrow, .None) } else { join(mut c, x, y, words, false, .Arrow, if name.starts_with("Bi") { .Arrow } else { .None }) }
+            continue
+        }
+        if all.is_empty() { return .None }
+        let words = if all.len() > 1 { all[1].clone() } else { all[0].clone() }
+        if name.ends_with("Boundary") || name.contains("Node") {
+            let kind = if all.len() > 2 { all[2].clone() } else { "" }
+            c.groups.push((if kind == "" { words } else { "$words [$kind]" }, group))
+            c.ways.push(.None)
+            homes.push(all[0].clone())
+            inside.push(c.groups.len() - 1)
+            continue
+        }
+        let outside = name.ends_with("_Ext")
+        let base = name.replace("_Ext", "")
+        let store = base.ends_with("Db")
+        let queue = base.ends_with("Queue")
+        let kind = base.replace("Db", "").replace("Queue", "")
+        let (fill, tech): (u32, bool) = match kind { "Person" => (if outside { 0x686868 } else { 0x08427b }, false), "System" => (if outside { 0x999999 } else { 0x1168bd }, false), "Container" => (if outside { 0xb3b3b3 } else { 0x438dd5 }, true), "Component" => (if outside { 0xcccccc } else { 0x85bbf0 }, true), _ => { return .None } }
+        let about = if tech && all.len() > 2 && all[2] != "" { "\n[${all[2]}]" } else { "" }
+        let at: u64 = if tech { 3 } else { 2 }
+        let text = "«${if outside { "external " } else { "" }}${kind.lower()}»\n$BOLD$words$BOLD$about${if all.len() > at { "\n${all[at]}" } else { "" }}"
+        let k = spot_named(mut c, all[0], text, .Box, group)
+        c.spots[k].label = text
+        c.spots[k].group = group
+        c.spots[k].shape = if store { .Store } else if queue { .Tube } else if kind == "Person" { .Round } else { .Box }
+        c.wardrobe.own.push((all[0].clone(), Tint { fill: .Some(hex(fill)), stroke: .Some(mixed(hex(fill), hex(0x000000), 0.85)), ink: .Some(if kind == "Component" || outside && kind != "Person" && kind != "System" { hex(0x1f1f23) } else { hex(0xffffff) }) }))
+    }
+    if inside.len() > 0 { return .None }
+    source.at = lines.len()
+    // Ones that nothing is joined to stand in rows of three, not all in one.
+    let joined = Vec.filled<bool>(c.spots.len(), false)
+    for e in c.edges { joined[e.from] = true; joined[e.to] = true }
+    for k in 0..c.spots.len() {
+        if joined[k] { continue }
+        let below: u64 = 0
+        for j in k + 1..c.spots.len() {
+            if joined[j] || c.spots[j].group != c.spots[k].group { continue }
+            below += 1
+            if below == 3 { join(mut c, k, j, "", false, .None, .None); let last = c.edges.len() - 1; c.edges[last].hidden = true; break }
+        }
+    }
+    dress(mut c, homes)
+    enter_groups(mut c, homes)
+    fits(c)
+}
+
+// ---- flows ----
+
+/// A line of values with commas between. One in quotes can have a comma in it, and "" for a quote.
+priv fn values_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    let quoted = false
+    for c in s.chars() {
+        let n: u32 = c
+        if n == '"' { quoted = !quoted } else if n == ',' && !quoted { out.push(now.trim().clone()); now = "" } else { now.push_scalar(n) }
+    }
+    out.push(now.trim().clone())
+    out
+}
+
+priv fn sankey(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let c = Chart {}
+    let flows: Vec<f64> = []
+    for i in 1..source.lines.len() {
+        source.at = i
+        let v = values_of(source.lines[i])
+        if v.len() != 3 || v[0] == "" || v[1] == "" || v[0] == v[1] { return .None }
+        let .Some(n) = amount(v[2]) else { return .None }
+        if n < 0.0 { return .None }
+        let a = spot_named(mut c, v[0], v[0], .Box, .None)
+        let b = spot_named(mut c, v[1], v[1], .Box, .None)
+        join(mut c, a, b, "", false, .None, .None)
+        flows.push(n)
+    }
+    source.at = source.lines.len()
+    if flows.is_empty() || c.spots.len() > 200 { return .None }
+    rank_spots(mut c)
+    // Going round in a circle can't be drawn as a flow.
+    for e in c.edges { if e.back { return .None } }
+    let n = c.spots.len()
+    let (into, from) = (Vec.filled<f64>(n, 0.0), Vec.filled<f64>(n, 0.0))
+    for k in 0..flows.len() { from[c.edges[k].from] += flows[k]; into[c.edges[k].to] += flows[k] }
+    let most: u64 = 0
+    for s in c.spots { most = std.num.max(most, s.rank) }
+    let rows: Vec<Vec<u64>> = []
+    for r in 0..=most { rows.push([k for k in 0..n if c.spots[k].rank == r]) }
+    // Room for a line of words at each, however thin it is.
+    let gap = 14.0f64
+    let high = 0.0f64
+    for r in rows { high = std.f64.max(high, r.len().to_f64() * 20.0) }
+    high = std.f64.clamp(high + 120.0, 240.0, 4200.0)
+    let scale = 1.0e18f64
+    for r in rows { let sum = 0.0f64; for k in r { sum += std.f64.max(into[k], from[k]) }; if sum > 0.0 { scale = std.f64.min(scale, (high - (r.len() - 1).to_f64() * gap) / sum) } }
+    if scale > 1.0e17 { return .None }
+    let tops = Vec.filled<f64>(n, 0.0)
+    // Each stands near the middle of what flows into it.
+    for r in 0..rows.len() {
+        let want: Vec<(f64, u64)> = []
+        for k in rows[r] {
+            let (sum, all) = (0.0f64, 0.0f64)
+            for j in 0..flows.len() { if c.edges[j].to == k { let a = c.edges[j].from; sum += (tops[a] + from[a] * scale / 2.0) * flows[j]; all += flows[j] } }
+            want.push((if all > 0.0 { sum / all } else { want.len().to_f64() }, k))
+        }
+        want.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+        let sum = 0.0f64
+        for w in want { sum += std.f64.max(into[w.1], from[w.1]) * scale + gap }
+        let y = (high - sum + gap) / 2.0
+        for w in want { tops[w.1] = y; y += std.f64.max(into[w.1], from[w.1]) * scale + gap }
+        rows[r] = [w.1 for w in want]
+    }
+    let wide = std.f64.max(480.0, most.to_f64() * 130.0)
+    let p = page.Page { w: wide + 20.0, h: 0.0 }
+    let top = put_title(source.title, look, mut p, mut book)
+    p.h = top + high + 12.0
+    let x_of = [10.0 + (wide - 8.0) * s.rank.to_f64() / std.num.max(most, 1).to_f64() for s in c.spots]
+    let (out_at, in_at) = (tops.clone(), tops.clone())
+    // From the top down, so the bands at a box don't cross each other.
+    let order: Vec<(f64, u64)> = [(tops[c.edges[k].to] + tops[c.edges[k].from] * 0.001, k) for k in 0..flows.len()]
+    order.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let lefts = Vec.filled<f64>(flows.len(), 0.0)
+    for (_, k) in order { let a = c.edges[k].from; lefts[k] = out_at[a]; out_at[a] += flows[k] * scale }
+    let other: Vec<(f64, u64)> = [(tops[c.edges[k].from], k) for k in 0..flows.len()]
+    other.sort_by({ a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+    for (_, k) in other {
+        let (a, b) = (c.edges[k].from, c.edges[k].to)
+        let h = std.f64.max(flows[k] * scale, 0.6)
+        let (x0, x1, y0, y1) = (x_of[a] + 8.0, x_of[b], top + lefts[k], top + in_at[b])
+        in_at[b] += flows[k] * scale
+        let m = (x0 + x1) / 2.0
+        p.ops.push(.Fill { cmds: [.Move { x: x0, y: y0 }, .Cubic { c1x: m, c1y: y0, c2x: m, c2y: y1, x: x1, y: y1 }, .Line { x: x1, y: y1 + h }, .Cubic { c1x: m, c1y: y1 + h, c2x: m, c2y: y0 + h, x: x0, y: y0 + h }, .Close], rule: .NonZero, paint: .Solid { color: svg.Rgba8 { a: 90, ..hue(a, look, 0.8) } } })
+    }
+    for k in 0..n {
+        let h = std.f64.max(std.f64.max(into[k], from[k]) * scale, 1.0)
+        p.ops.push(fill_rect(x_of[k], top + tops[k], 8.0, h, 0.0, hue(k, look, 0.9)))
+        let l = label_lines("${c.spots[k].label}  ${short(std.f64.max(into[k], from[k]), 2)}", look.text, false, 400.0, mut book)
+        if c.spots[k].rank * 2 < most + 1 { put_left(l, x_of[k] + 12.0, top + tops[k] + h / 2.0, mut p) } else { put_left(l, x_of[k] - 4.0 - l.1, top + tops[k] + h / 2.0, mut p) }
+    }
+    .Some(p)
+}
+
+// ---- radars ----
+
+/// `a["Words"], b{1, 2}`: parts between commas that aren't in brackets, each as a name, its words and its values.
+priv fn radar_parts(s: str) -> Option<Vec<(str, str, str)>> {
+    let out: Vec<(str, str, str)> = []
+    let from: u64 = 0
+    let deep: u64 = 0
+    let quoted = false
+    for i in 0..=s.len() {
+        if i < s.len() {
+            let c = s.byte(i)
+            if c == '"' { quoted = !quoted }
+            if !quoted { if holds("[{", c) { deep += 1 } else if holds("]}", c) && deep > 0 { deep -= 1 } }
+            if c != ',' || deep > 0 || quoted { continue }
+        }
+        let part = s[from..i].trim().clone()
+        from = i + 1
+        let values = ""
+        if cut_at(part, "{") is .Some(x) { values = x.1.replace("}", ""); part = x.0 }
+        let words = ""
+        if cut_at(part, "[") is .Some(x) { words = clean_label(x.1.replace("]", "")); part = x.0 }
+        if part == "" { return .None }
+        out.push((part.clone(), if words == "" { part } else { words }, values))
+    }
+    .Some(out)
+}
+
+priv fn radar(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let title = source.title.clone()
+    let axes: Vec<(str, str)> = []
+    let curves: Vec<(str, Vec<f64>)> = []
+    let (least, most): (f64, Option<f64>) = (0.0, .None)
+    let ticks: u64 = 5
+    let (round, legend) = (true, true)
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if is_styling(s) { continue }
+        if after(s, "axis") is .Some(x) { let .Some(all) = radar_parts(x) else { return .None }; for a in all { axes.push((a.0.clone(), a.1.clone())) }; continue }
+        if after(s, "curve") is .Some(x) {
+            let .Some(all) = radar_parts(x) else { return .None }
+            for q in all {
+                let own = Vec.filled<f64>(axes.len(), 0.0)
+                let at: u64 = 0
+                for v in q.2.split(",") {
+                    if v.trim() == "" { continue }
+                    let k = at
+                    let value = v.trim().clone()
+                    if cut_at(v, ":") is .Some(y) { value = y.1; k = axes.len(); for j in 0..axes.len() { if axes[j].0 == y.0 { k = j } } }
+                    let .Some(n) = amount(value) else { return .None }
+                    if k >= axes.len() { return .None }
+                    own[k] = n
+                    at += 1
+                }
+                if at != axes.len() { return .None }
+                curves.push((q.1.clone(), own))
+            }
+            continue
+        }
+        if after(s, "max") is .Some(x) { let .Some(n) = amount(x) else { return .None }; most = .Some(n); continue }
+        if after(s, "min") is .Some(x) { let .Some(n) = amount(x) else { return .None }; least = n; continue }
+        if after(s, "ticks") is .Some(x) { let .Some(n) = whole(x) else { return .None }; ticks = std.num.clamp(n, 1, 20); continue }
+        if after(s, "graticule") is .Some(x) { round = x != "polygon"; continue }
+        if after(s, "showLegend") is .Some(x) { legend = x != "false"; continue }
+        return .None
+    }
+    source.at = source.lines.len()
+    let n = axes.len()
+    if n < 3 || n > 40 || curves.is_empty() || curves.len() > 30 { return .None }
+    let top_value = most ?? 0.0
+    if most.is_none() { for q in curves { for v in q.1 { top_value = std.f64.max(top_value, v) } } }
+    if top_value <= least { return .None }
+    let r = 130.0f64
+    let p = page.Page { w: 2.0 * r + 190.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    let (cx, cy) = (p.w / 2.0 - (if legend { 25.0 } else { 0.0 }), top + r + 26.0)
+    let turn = 2.0 * std.f64.PI / n.to_f64()
+    let ring = (cx, cy, r, r)
+    for t in 1..=ticks {
+        let far = t.to_f64() / ticks.to_f64()
+        p.ops.push(stroke_of(if round { ellipse_path(cx, cy, r * far, r * far) } else { corners([around(ring, k.to_f64() * turn - std.f64.PI / 2.0, far) for k in 0..n]) }, 0.5, look.line, false))
+    }
+    for k in 0..n {
+        let angle = k.to_f64() * turn - std.f64.PI / 2.0
+        let (x, y) = around(ring, angle, 1.0)
+        p.ops.push(line_op(cx, cy, x, y, 0.75, look.line, false))
+        let l = label_lines(axes[k].1, look.text, false, 80.0, mut book)
+        put_label(l, x + std.f64.cos(angle) * (l.1 / 2.0 + 5.0), y + std.f64.sin(angle) * (l.2 / 2.0 + 5.0), mut p)
+    }
+    for q in 0..curves.len() {
+        let path = corners([around(ring, k.to_f64() * turn - std.f64.PI / 2.0, std.f64.clamp((curves[q].1[k] - least) / (top_value - least), 0.0, 1.0)) for k in 0..n])
+        p.ops.push(.Fill { cmds: path.clone(), rule: .NonZero, paint: .Solid { color: svg.Rgba8 { a: 60, ..hue(q, look, 0.8) } } })
+        p.ops.push(stroke_of(path, 1.5, hue(q, look, 0.9), false))
+        if !legend { continue }
+        let y = top + 10.0 + q.to_f64() * 16.0
+        p.ops.push(fill_rect(p.w - 86.0, y - 4.5, 9.0, 9.0, 2.0, hue(q, look, 0.7)))
+        put_left(label_lines(curves[q].0, look.text, false, 68.0, mut book), p.w - 72.0, y, mut p)
+    }
+    p.h = cy + r + 26.0
+    .Some(p)
+}

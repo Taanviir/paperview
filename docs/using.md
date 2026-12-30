@@ -21,7 +21,7 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open.
 
-Code of about 40 kinds is coloured, while you read and while you edit, web pages, style sheets, settings and makefiles too.
+Paperview colours code in about 40 languages, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
 
 GIFs play. A moving WebP or PNG shows its first picture. Blurs and soft shadows in an SVG are left out.
 
@@ -220,7 +220,7 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 | Enter | New line, as far in as this one. In code, further in after an opening bracket |
 | Alt+Z | Wrap long lines |
 
-To fold a block or what's under a heading, point at the line numbers and click the arrow. Find (Ctrl+F) can match case, whole words or a regular expression. With an expression, `$1` in what replaces it is its first group.
+To fold a block or what's under a heading, point at the line numbers and click the arrow. Find (Ctrl+F) can match case, whole words or a regular expression. After a regular expression, `$1` in the replacement stands for its first group.
 
 In code, a bracket or quote you open is closed for you, and typing the closing one goes past it. With something selected, it goes around that.
 

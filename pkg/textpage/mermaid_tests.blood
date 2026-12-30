@@ -53,7 +53,7 @@ test "a sequence keeps its order, from left to right and down" {
 
 test "what isn't understood stays as code" {
     provide { layout.FontFiles.None } {
-        for code in ["sankey-beta\na,b,1", "pie\n\"a\": lots", "gantt\nA: after b, 2d", "gantt\nexcludes someday\nA: 2026-01-01, 2d", "stateDiagram\nstate A {", "classDiagram\nclass A {", "erDiagram\nA ||--|| ", "journey\nA: 9: Me", "gitGraph\ncheckout nowhere", "quadrantChart\nA: [2, 0]", "xychart-beta\nbar [a]", "mindmap\n  a\n  b", "timeline\n : x", "graph TD\nA -->", "graph TD\nend", "sequenceDiagram\nA B C", ""] { assert drawn(code).is_none() }
+        for code in ["venn-beta\nset A", "pie\n\"a\": lots", "gantt\nA: after b, 2d", "gantt\nexcludes someday\nA: 2026-01-01, 2d", "stateDiagram\nstate A {", "classDiagram\nclass A {", "erDiagram\nA ||--|| ", "journey\nA: 9: Me", "gitGraph\ncheckout nowhere", "quadrantChart\nA: [2, 0]", "xychart-beta\nbar [a]", "mindmap\n  a\n  b", "timeline\n : x", "graph TD\nA -->", "graph TD\nend", "sequenceDiagram\nA B C", ""] { assert drawn(code).is_none() }
         let b = layout.Book.new(font.Library.new())
         let r = provide { Pictures.None } { markdown("```mermaid\npie\n```\n", light(), 615.0, mut b) }
         assert words(r.doc) == "pie" && r.code.len() == 1
@@ -247,7 +247,7 @@ test "the line with the mistake is named, and what can't be drawn yet isn't one"
         assert wrong_line("floowchart TD\nA --> B") == 1
         assert wrong_line("---\ntitle: x\n---\nsequenceDiagram\nA->>B: x\nwhat") == 6
         assert wrong_line("gantt\nA: a, after b, 2d\nB: b, after a, 2d") == 2
-        assert wrong_line("sankey-beta\na,b,1") == 0 && wrong_line("graph TD") == 0 && wrong_line("") == 0
+        assert wrong_line("venn-beta\nset A") == 0 && wrong_line("graph TD") == 0 && wrong_line("") == 0
     }
 }
 
@@ -355,5 +355,62 @@ test "boxes, arrows and groups have the colours they are given" {
             assert inks_of(q).contains(0x010203)
         }
         assert tint_of("fill:nothing,,:;stroke-width:-9px").fill.is_none() && names_first("a , b c:d").0.len() == 2 && names_first("a , b c:d").1 == "c:d"
+    }
+}
+
+test "packets, boards and areas are drawn from what they say" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("packet-beta\ntitle UDP\n0-15: \"Source\"\n+16: \"Dest\"\n32-70: \"Data\"") else { assert false; return }
+        assert spot(p, "Source").0 < spot(p, "Dest").0 && spot(p, "Data").1 > spot(p, "Dest").1 && spot(p, "31").1 > 0.0
+        assert wrong_line("packet-beta\n0-15: \"a\"\n20-31: \"b\"") == 3
+        let .Some(k) = drawn("kanban\n  Todo\n    [Write docs]\n    id2[Fix]@{ ticket: MC-1, priority: 'High' }\n  Done\n    x") else { assert false; return }
+        assert spot(k, "Todo").0 < spot(k, "Done").0 && spot(k, "Write docs").1 < spot(k, "Fix").1 && spot(k, "MC-1  High").1 > spot(k, "Fix").1
+        let .Some(t) = drawn("treemap-beta\n\"All\"\n    \"Big\": 50\n    \"Small\": 10") else { assert false; return }
+        assert spot(t, "All").1 < spot(t, "Big").1 && spot(t, "Small").0 > 0.0
+        assert wrong_line("treemap-beta\n\"a\": 1\n  \"b\": 2") == 3
+    }
+}
+
+test "blocks keep to their columns, and services to the sides they are joined at" {
+    provide { layout.FontFiles.None } {
+        let .Some(b) = drawn("block-beta\ncolumns 2\na b\nspace d:1\nblock:g:2\n  e[\"in it\"] f\nend\ngo<[\"on\"]>(down)\na --> d\nstyle a fill:#010203") else { assert false; return }
+        assert spot(b, "a").0 < spot(b, "b").0 && spot(b, "a").1 == spot(b, "b").1 && spot(b, "d").0 == spot(b, "b").0 && spot(b, "in it").1 > spot(b, "d").1 && spot(b, "on").1 > spot(b, "in it").1
+        assert inks_of(b).contains(0x010203) && wrong_line("block-beta\nblock\na") == 3
+        let .Some(a) = drawn("architecture-beta\ngroup api(cloud)[API]\nservice db(database)[Database] in api\nservice web(server)[Web] in api\nservice d(disk)[Disk]\ndb:L -- R:web\nd:T --> B:web") else { assert false; return }
+        assert spot(a, "Web").0 < spot(a, "Database").0 && spot(a, "Disk").1 > spot(a, "Web").1 && spot(a, "API").1 > 0.0
+        assert wrong_line("architecture-beta\nservice a\na:L -- R:b") == 3
+    }
+}
+
+test "requirements, C4, flows and radars are drawn from what they say" {
+    provide { layout.FontFiles.None } {
+        let .Some(r) = drawn("requirementDiagram\nrequirement one {\nid: 1\ntext: the text\nverifymethod: test\n}\nelement two {\ntype: sim\n}\ntwo - satisfies -> one") else { assert false; return }
+        assert spot(r, "satisfies").1 > 0.0 && spot(r, "Verification: test").1 > 0.0 && spot(r, "two").1 < spot(r, "one").1
+        let .Some(c) = drawn("C4Context\ntitle Bank\nEnterprise_Boundary(b, \"Edge\") {\nPerson(a, \"Ann, a customer\", \"Pays\", $$tags=\"x\")\nSystemDb_Ext(s, \"Store\")\n}\nRel(a, s, \"Uses\", \"HTTP\")\nUpdateRelStyle(a, s)") else { assert false; return }
+        assert spot(c, "Bank").1 < spot(c, "Edge").1 && spot(c, "Ann, a customer").1 < spot(c, "Uses").1 && spot(c, "Uses").1 < spot(c, "Store").1 && !says(c).contains("tags")
+        let .Some(f) = drawn("sankey-beta\n\nA,\"B, two\",10\n\"B, two\",C,5") else { assert false; return }
+        assert spot(f, "A").0 < spot(f, "B, two").0 && spot(f, "B, two").0 < spot(f, "C").0
+        assert wrong_line("sankey-beta\na,b") == 2 && drawn("sankey-beta\na,b,1\nb,a,1").is_none() && drawn("sankey-beta\na,b,0").is_none()
+        let .Some(x) = drawn("radar-beta\naxis a[\"North\"], b, c\ncurve one[\"First\"]{1, 2, 3}, two{ c: 1, a: 2, b: 3 }\nmax 5") else { assert false; return }
+        assert spot(x, "North").1 < spot(x, "b").1 && spot(x, "First").0 > spot(x, "North").0
+        assert wrong_line("radar-beta\naxis a, b, c\ncurve q{1, 2}") == 3
+    }
+}
+
+/// Every kind, cut off anywhere and with signs out of place.
+test "broken diagrams of any kind are taken as they come" {
+    provide { layout.FontFiles.None } {
+        let all = ["flowchart LR\nA[/é\\] --o|x| B@{ shape: cyl, label: \"é\" }\nsubgraph g [é]\ndirection TB\nC:::x\nend\nclassDef x fill:#f96,stroke:rgb(1,", "sequenceDiagram\nbox é\nactor A as é\nend\ncreate participant B\nA<<->>+B: é; B--xA: #35;\ndestroy B\nNote over A,B: x\nrect rgb(1,2,3)\nend", "gantt\nexcludes weekends\né : a, 2024-01-01, until b\nb : b, after a c, 2d", "gitGraph BT:\ncommit id: \"é\" tag: \"v\"\nbranch b order: 2\ncommit\ncheckout main\nmerge b", "block-beta\ncolumns 3\né:2 b<[\"x\"]>(up)\nblock:g:2\nd((e))\nend\nb-- é -->d", "architecture-beta\ngroup g(c)[é]\nservice a(b)[é] in g\nservice b\na:L -[é]-> R:b", "C4Context\nBoundary(b, \"é\") {\nPerson(a, \"é\", \"x\")\n}\nRel(a, b, \"é\")", "requirementDiagram\nrequirement é {\nid: é\n}\né - copies -> b", "sankey-beta\né,b,1\n\"b\"\"\",c,2", "radar-beta\naxis é[\"é\"], b, c\ncurve é{1,2,3}", "treemap-beta\n\"é\"\n \"b\": 1", "kanban\n é\n  b[é]@{ ticket: é }", "packet-beta\n0-5: \"é\"\n+3: \"b\"", "xychart-beta horizontal\nx-axis é [a, \"é\"]\nbar [1, 2]", "erDiagram\né one or more to 1 b : é\nb {\nint é\n}", "mindmap\n é\n  ))é((\n  )é("]
+        for code in all {
+            let cut: u64 = 0
+            while cut <= code.len() {
+                let _ = drawn(code[..code.floor_char_boundary(cut)].clone())
+                let odd = code[..code.floor_char_boundary(cut)].clone()
+                odd.push("]}:(\"")
+                odd.push(code[code.floor_char_boundary(cut)..])
+                let _ = drawn(odd)
+                cut += 5
+            }
+        }
     }
 }
