@@ -87,3 +87,16 @@ test "damaged Excel 2003 XML keeps what came before the damage" {
     assert text_at(b.load(0)?, 2, 2) == "5"
     for n in 0..60 { let x: Option<Book> = try open(std.slice.to_vec(whole.view_of()[..whole.len() * n / 60]), "xls"); if x is .Some(y) { for i in 0..y.names().len() { let _ = y.load(i)? } } }
 }
+
+test "a web page saved as CSV opens as its table, and a CSV that only starts like one doesn't" {
+    let page = "<!DOCTYPE html>\n<html><body><table><tr><td>a,b</td><td>2</td></tr></table></body></html>"
+    for ext in ["csv", ".TSV"] {
+        let b = open(std.bytes.of_str(page), ext)?
+        assert b.is_plain() && text_at(b.load(0)?, 0, 0) == "a,b" && text_at(b.load(0)?, 0, 1) == "2"
+    }
+    let wide: Vec<u8> = [0xff, 0xfe]
+    for c in std.bytes.of_str(page) { wide.push(c); wide.push(0) }
+    assert text_at(table_of(wide, "csv")?, 0, 0) == "a,b"
+    assert text_at(table_of(std.bytes.of_str("<b>,x\n<table>,y"), "csv")?, 0, 1) == "x"
+    assert text_at(table_of(std.bytes.of_str("<html>,x\n1,y"), "csv")?, 1, 1) == "y"
+}

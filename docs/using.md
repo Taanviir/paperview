@@ -19,7 +19,7 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 | Music | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No |
 | Code, logs, settings | anything that holds text | No, but you can edit them |
 
-Old .doc and .ppt files don't open.
+Old .doc and .ppt files don't open. A web page saved under a .csv or .xls name, as some banks export them, opens as its table.
 
 Equations in Word documents and slides show as they do on paper. Ctrl+F finds the letters and numbers in them.
 
