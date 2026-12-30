@@ -25,6 +25,8 @@ pub struct Mail {
     pub html: str = ""
     pub text: str = ""
     pub parts: Vec<Part> = []
+    /// The kinds of text the message has been read from so far.
+    pub told: str = ""
 }
 
 priv const MOST_PARTS: u64 = 2000
@@ -267,9 +269,11 @@ priv fn read_part(b: [u8], deep: u64, mut m: Mail) -> Said {
     let place = head(all, "content-disposition")
     let name = param(place, "filename")
     if name == "" { name = param(how, "name") }
-    let attached = first_of(place) == "attachment" || name != ""
+    // Some programs give the message itself a name. A second text with one is a file.
+    let attached = first_of(place) == "attachment" || name != "" && m.told.contains(kind)
     if !attached && (kind == "text/html" || kind == "text/plain") {
         let text = text_of(plain, page_of(param(how, "charset")))
+        if text.trim() != "" { m.told.push(kind) }
         if kind == "text/html" { return Said { html: text } }
         return Said { text: if param(how, "format").lower() == "flowed" { unfolded(text) } else { text } }
     }

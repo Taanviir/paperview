@@ -20,6 +20,7 @@ pub struct Desk {
     priv deck: Option<slides.Deck> = .None
     /// Where the open Word document's paragraphs start, to hang signatures from.
     priv starts: Vec<word.Start> = []
+    priv pictures: word.Pictures = word.Pictures {}
     /// What the open PDF was unlocked with, needed again to save it.
     priv password: str = ""
     /// The fonts typed text is set in, tried in order for each letter.
@@ -50,6 +51,7 @@ pub fn Desk.clear(mut d: Desk) {
     d.table = .None
     d.deck = .None
     d.starts.clear()
+    d.pictures = word.Pictures {}
     d.password = ""
     d.is_away = false
     d.worded.clear()
@@ -212,9 +214,10 @@ pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { st
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
     let w = provide { DiskFonts } { word.open(move bytes, mut book)? }
-    for p in w.pages.pages { d.lay(mut s, p.w, p.h); d.made[d.made.len() - 1] = true }
-    s.doc = w.pages.clone()
-    d.starts = w.starts.clone()
+    for p in w.pages.pages { d.lay(mut s, p.w, p.h) }
+    s.doc = move w.pages
+    d.starts = move w.starts
+    d.pictures = move w.pictures
     if w.left_out { s.short = "Part of this document is a web page inside it, which isn't shown." }
     s.what = .Word
     s.signable = true
@@ -486,6 +489,8 @@ pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, st
         if !d.whole { d.drop_past(mut s, MAX_PICTURES) }
         d.fetch(mut s)
         d.made[i] = true
+        // All at once they'd take more memory than there is, so each gets its share.
+        d.pictures.read(s.doc.pages[i], if d.whole { MAX_PICTURES / std.num.max(d.pictures.count(), 1) } else { std.u64.MAX }, mut s.doc.images)
         if std.mem.take(mut d.pdf) is .Some(f) {
             for n in f.want_fonts(i, mut s.doc) {
                 if d.load_named(s.doc, n) is .Some(got) {
@@ -493,8 +498,11 @@ pub fn Desk.ready(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, st
                     d.put(n.to_u64(), move got)
                 }
             }
-            let got: Option<page.Page> = try f.page(i, mut s.doc)
-            if got is .Some(p) { s.doc.pages[i] = p.clone() }
+            let got: Option<page.Page> = if s.form is .Some(form) && form.draws_on(i) {
+                d.typed_fonts()
+                match d.typed { .Some(faces) => try pdfsave.shown(mut f, i, pdfsave.Edits {}, form, [], faces, mut s.doc), .None => try f.page(i, mut s.doc) }
+            } else { try f.page(i, mut s.doc) }
+            if move got is .Some(p) { s.doc.pages[i] = move p }
             s.notes.retain({ n => n.0 != i })
             for n in f.notes_on(i) { s.notes.push((i, Mark { x: n.0.x0, y: n.0.y0, w: n.0.x1 - n.0.x0, h: n.0.y1 - n.0.y0 }, n.1.clone())) }
             d.pdf = .Some(move f)
@@ -633,7 +641,13 @@ pub fn Desk.take_words(mut d: Desk, i: u64) { if i < d.worded.len() { d.worded[i
 pub fn Desk.drop_past(mut d: Desk, mut s: State, most: u64) {
     let held: u64 = 0
     for p in s.doc.images { held += p.rgba.len() }
-    if held < most || (d.pdf is .None && d.deck is .None) { return }
+    if held < most { return }
+    if d.pictures.count() > 0 {
+        d.pictures.forget(mut s.doc.images)
+        for k in 0..d.made.len() { d.made[k] = false }
+        return
+    }
+    if d.pdf is .None && d.deck is .None { return }
     if std.mem.take(mut d.pdf) is .Some(f) {
         f.forget()
         d.pdf = .Some(move f)

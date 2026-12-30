@@ -1,0 +1,81 @@
+/// The collections of characters that Chinese, Japanese and Korean fonts are numbered by, and the encodings that
+/// lead to them.
+namespace pdfpage
+
+/// A collection: the character of each number in it, 0 for none, and its encodings.
+struct Collection { order: str, chars: Vec<u32>, maps: Vec<Cmap> }
+
+priv fn number(d: [u8], mut at: u64) -> u32 {
+    let n: u32 = 0
+    let by: u32 = 0
+    while at < d.len && by < 32 {
+        let b = d[at].to_u32()
+        at += 1
+        n |= (b & 127) << by
+        if b < 128 { break }
+        by += 7
+    }
+    n
+}
+
+priv fn spans_in(d: [u8], mut at: u64) -> Vec<CidSpan> {
+    let out: Vec<CidSpan> = []
+    let lo: u32 = 0
+    let to: i64 = 0
+    for _ in 0..number(d, mut at) {
+        lo += number(d, mut at)
+        let more = number(d, mut at)
+        let by = number(d, mut at).to_i64()
+        to += if by % 2 == 0 { by / 2 } else { -(by / 2) - 1 }
+        out.push(CidSpan { lo, hi: lo + more, cid: to.to_u32() })
+        lo += more + 1
+        to += more.to_i64() + 1
+    }
+    out
+}
+
+priv fn read_collection(order: str) -> Option<Collection> {
+    let held = match order { "GB1" => GB1, "CNS1" => CNS1, "Japan1" => JAPAN1, "Korea1" => KOREA1, _ => return .None }
+    let packed: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(held).view_of(), .Standard)
+    let raw: Option<Vec<u8>> = try std.compress.deflate.inflate_raw(packed ?? [], 1_000_000)
+    let d = raw ?? []
+    let at: u64 = 0
+    let out = Collection { order: order.clone(), chars: [], maps: [] }
+    for s in spans_in(d, mut at) {
+        while out.chars.len() < s.lo.to_u64() { out.chars.push(0) }
+        for k in 0..=s.hi - s.lo { out.chars.push(s.cid + k) }
+    }
+    for _ in 0..number(d, mut at) {
+        let n = number(d, mut at).to_u64()
+        let name = std.text.from_utf8_lossy(d.view_of()[at..at + n])
+        at += n
+        let base = number(d, mut at)
+        let m = Cmap { identity: false, vertical: name.ends_with("V"), name }
+        if m.name.contains("UCS2") { m.meaning = .Ucs2 }
+        if m.name.contains("UTF16") { m.meaning = .Utf16 }
+        for _ in 0..number(d, mut at) { m.spans.push(CodeSpan { bytes: number(d, mut at).to_u8(), lo: number(d, mut at), hi: number(d, mut at) }) }
+        // Only what differs from an earlier one is kept.
+        if base > 0 { m.under = out.maps[base - 1].layers() }
+        m.cids = spans_in(d, mut at)
+        out.maps.push(move m)
+    }
+    .Some(out)
+}
+
+/// The place of a collection in `File.collections`, read the first time.
+fn File.collection(mut f: File, order: str) -> Option<u64> {
+    for i in 0..f.collections.len() { if f.collections[i].order == order { return .Some(i) } }
+    let .Some(c) = read_collection(order) else { return .None }
+    f.collections.push(move c)
+    .Some(f.collections.len() - 1)
+}
+
+/// The encoding a file calls by name. `order` is the collection it's likely of.
+fn File.named_cmap(mut f: File, name: str, order: str) -> Cmap {
+    if name.starts_with("Identity") { return Cmap { vertical: name.ends_with("-V") } }
+    for o in [order.clone(), "GB1", "CNS1", "Japan1", "Korea1"] {
+        let .Some(i) = f.collection(o) else { continue }
+        for m in f.collections[i].maps { if m.name == name { return m.clone() } }
+    }
+    Cmap { vertical: name.ends_with("V"), identity: false, meaning: if name.contains("UCS2") { .Ucs2 } else if name.contains("UTF16") { .Utf16 } else { .Unknown } }
+}

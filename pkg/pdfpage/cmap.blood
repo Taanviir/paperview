@@ -18,9 +18,9 @@ struct Cmap {
     identity: bool = true
     meaning: CodeMeaning = .Cid
     vertical: bool = false
-    /// Two bytes from this lead byte on, for the East Asian encodings.
-    lead: u8 = 0
-    kana: bool = false
+    name: str = ""
+    /// The ranges of what this one is based on, nearest first.
+    under: Vec<Vec<CidSpan>> = []
 }
 
 priv const MAX_CMAP: u64 = 400_000
@@ -29,10 +29,6 @@ priv const MAX_CMAP: u64 = 400_000
 fn Cmap.code(m: Cmap, s: [u8], at: u64) -> (u32, u64) {
     let b0 = s[at].to_u32()
     let left = s.len() - at
-    if m.lead > 0 {
-        if b0 < m.lead || (m.kana && b0 >= 0xa0 && b0 < 0xe0) || left < 2 { return (b0, 1) }
-        return (b0 * 256 + s[at + 1].to_u32(), 2)
-    }
     if m.spans.len() == 0 {
         if left < 2 { return (b0, 1) }
         let code = b0 * 256 + s[at + 1].to_u32()
@@ -65,19 +61,24 @@ priv fn inside(code: u32, r: CodeSpan) -> bool {
 
 fn Cmap.cid(m: Cmap, code: u32) -> u32 {
     if m.identity { return code }
-    let i = m.cids.view_of().partition_point { r => r.lo <= code }
+    let own = cid_in(m.cids, code)
+    if own != 0 { return own }
+    for u in m.under { let c = cid_in(u, code); if c != 0 { return c } }
+    0
+}
+
+priv fn cid_in(spans: [CidSpan], code: u32) -> u32 {
+    let i = spans.partition_point { r => r.lo <= code }
     if i == 0 { return 0 }
-    let r = m.cids[i - 1]
+    let r = spans[i - 1]
     if code <= r.hi { r.cid + (code - r.lo) } else { 0 }
 }
 
-priv fn named_cmap(name: str) -> Cmap {
-    let vertical = name.ends_with("-V") || name == "V"
-    if name.starts_with("Identity") { return Cmap { vertical } }
-    if name.contains("UCS2") { return Cmap { vertical, meaning: .Ucs2 } }
-    if name.contains("UTF16") { return Cmap { vertical, meaning: .Utf16 } }
-    if name == "H" || name == "V" { return Cmap { vertical, meaning: .Unknown, identity: false } }
-    Cmap { vertical, meaning: .Unknown, identity: false, lead: 0x81, kana: name.contains("RKSJ") }
+/// What one based on this goes by, nearest first.
+fn Cmap.layers(m: Cmap) -> Vec<Vec<CidSpan>> {
+    let out: Vec<Vec<CidSpan>> = [m.cids.clone()]
+    for u in m.under { out.push(u.clone()) }
+    out
 }
 
 /// Reads a CMap program. `texts` gets the characters of a ToUnicode one, `m` the rest.
@@ -149,8 +150,7 @@ priv fn read_cmap(d: [u8], mut m: Cmap, mut texts: Map<u32, str>) {
                     }
                     "usecmap" => {
                         if ops.len() > 0 {
-                            let base = named_cmap(std.text.from_utf8_lossy(a.text(ops[ops.len() - 1])))
-                            if base.meaning != .Unknown { m.meaning = base.meaning }
+                            m.name = std.text.from_utf8_lossy(a.text(ops[ops.len() - 1]))
                         }
                     }
                     _ => {}

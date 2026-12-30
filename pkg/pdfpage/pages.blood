@@ -279,7 +279,18 @@ fn File.annotations(mut f: File, mut doc: page.Doc, mut d: Draw, p: PageAt, scop
         }
         let look = f.appearance(note)
         for (at, state) in d.less.states { if at == i { look = f.appearance_in(note, std.bytes.of_str(state)) } }
-        let .Some(form) = look else { continue }
+        let .Some(form) = look else {
+            let name = std.text.from_utf8_lossy(f.a.text(kind))
+            let plain = f.plain_mark(note, name, rect)
+            if plain == "" { continue }
+            d.save()
+            if name == "Highlight" { d.gs.blend = .Multiply }
+            d.gs.fill_alpha = std.f64.clamp(f.key(note, b"CA").f64_or(1.0), 0.0, 1.0)
+            d.gs.stroke_alpha = d.gs.fill_alpha
+            f.run(mut doc, mut d, std.bytes.of_str(plain), scope)
+            f.restore(mut doc, mut d)
+            continue
+        }
         let b = f.nums(f.key(form, b"BBox"), 4)
         if b.len() < 4 { continue }
         let m = matrix_of(f.nums(f.key(form, b"Matrix"), 6))

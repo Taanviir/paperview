@@ -1,0 +1,123 @@
+/// Highlights, lines and shapes that a file has without a drawing of them.
+namespace pdfpage
+
+priv fn put(mut out: str, v: [f64], op: str) {
+    for x in v { out.push("${(std.f64.clamp(x, -1.0e7, 1.0e7) * 1000.0).round() / 1000.0} ") }
+    out.push(op)
+    out.push("\n")
+}
+
+/// A colour of a note, as an operator. None when it says there is none.
+priv fn File.ink_of(mut f: File, note: Obj, key: [u8], ops: [str; 3], move other: Option<str>) -> Option<str> {
+    let list = f.key(note, key)
+    if list is .Null { return other }
+    let c = f.nums(list, 4)
+    let out = ""
+    if c.len() == 1 { put(mut out, c, ops[0]) } else if c.len() == 3 { put(mut out, c, ops[1]) } else if c.len() == 4 { put(mut out, c, ops[2]) } else { return .None }
+    .Some(out)
+}
+
+priv fn line_through(p: [f64], mut out: str) {
+    for i in 0..p.len() / 2 { put(mut out, p[i * 2..i * 2 + 2], if i == 0 { "m" } else { "l" }) }
+}
+
+/// What draws a note that has no drawing of its own, in the space of the page, or "".
+fn File.plain_mark(mut f: File, note: Obj, kind: str, rect: Area) -> str {
+    let fill = ["g", "rg", "k"]
+    let line = ["G", "RG", "K"]
+    let out = ""
+    if kind == "Highlight" || kind == "Underline" || kind == "StrikeOut" || kind == "Squiggly" {
+        let q = f.nums(f.key(note, b"QuadPoints"), 80_000)
+        if q.len() < 8 { q = [rect.x0, rect.y1, rect.x1, rect.y1, rect.x0, rect.y0, rect.x1, rect.y0] }
+        let ink = if kind == "Highlight" { f.ink_of(note, b"C", fill, .Some("1 1 0 rg\n")) } else { f.ink_of(note, b"C", line, .Some("0 G\n")) }
+        out.push(ink ?? return "")
+        for i in 0..q.len() / 8 {
+            // Top left, top right, bottom left, bottom right.
+            let p: [f64] = q.view_of()[i * 8..i * 8 + 8]
+            // From the bottom of the line to its top.
+            let (ux, uy) = (p[0] - p[4], p[1] - p[5])
+            let tall = (ux * ux + uy * uy).sqrt()
+            if !(tall > 0.0) { continue }
+            let from = (p[4], p[5])
+            let to = (p[6], p[7])
+            match kind {
+                "Highlight" => { line_through([p[0], p[1], p[2], p[3], p[6], p[7], p[4], p[5]], mut out); out.push("h f\n") }
+                "Squiggly" => {
+                    let long = ((to.0 - from.0) * (to.0 - from.0) + (to.1 - from.1) * (to.1 - from.1)).sqrt()
+                    let n = std.num.clamp((long / 2.0).to_u64(), 1, 5000)
+                    let wave: Vec<f64> = []
+                    for k in 0..=n {
+                        let (t, up) = (k.to_f64() / n.to_f64(), if k % 2 == 0 { 0.03 } else { 0.03 + 1.6 / tall })
+                        wave.push(from.0 + (to.0 - from.0) * t + ux * up)
+                        wave.push(from.1 + (to.1 - from.1) * t + uy * up)
+                    }
+                    out.push("0.8 w\n")
+                    line_through(wave, mut out)
+                    out.push("S\n")
+                }
+                _ => {
+                    let up = if kind == "Underline" { 0.07 } else { 0.42 }
+                    put(mut out, [std.f64.max(tall * 0.06, 0.5)], "w")
+                    line_through([from.0 + ux * up, from.1 + uy * up, to.0 + ux * up, to.1 + uy * up], mut out)
+                    out.push("S\n")
+                }
+            }
+        }
+        return out
+    }
+    let closed = kind == "Square" || kind == "Circle" || kind == "Polygon"
+    if !closed && kind != "Line" && kind != "PolyLine" && kind != "Ink" { return "" }
+    let style = f.key(note, b"BS")
+    let border = f.nums(f.key(note, b"Border"), 3)
+    let thick = std.f64.clamp(f.key(style, b"W").f64_or(if border.len() == 3 { border[2] } else { 1.0 }), 0.0, 100.0)
+    let edge = if thick > 0.0 { f.ink_of(note, b"C", line, .Some("0 G\n")) } else { Option<str>.None }
+    let inside = if closed || kind == "PolyLine" { f.ink_of(note, b"IC", fill, .None) } else { Option<str>.None }
+    if edge.is_none() && inside.is_none() { return "" }
+    out.push(edge ?? "")
+    out.push(inside ?? "")
+    put(mut out, [thick], "w 1 J 1 j")
+    let dash = f.nums(f.key(style, b"D"), 8)
+    if f.a.is_name(f.key(style, b"S"), b"D") {
+        if dash.is_empty() { dash.push(3.0) }
+        out.push("[")
+        put(mut out, dash, "] 0 d")
+    }
+    let paint = if edge.is_none() { "f\n" } else if inside.is_none() { "S\n" } else { "B\n" }
+    match kind {
+        "Square" | "Circle" => {
+            let gap = f.nums(f.key(note, b"RD"), 4)
+            let by = thick / 2.0
+            let (x, y) = (rect.x0 + by + if gap.len() == 4 { gap[0] } else { 0.0 }, rect.y0 + by + if gap.len() == 4 { gap[1] } else { 0.0 })
+            let w = rect.x1 - by - x - if gap.len() == 4 { gap[2] } else { 0.0 }
+            let h = rect.y1 - by - y - if gap.len() == 4 { gap[3] } else { 0.0 }
+            if !(w > 0.0 && h > 0.0) { return "" }
+            if kind == "Square" { put(mut out, [x, y, w, h], "re") } else {
+                let (rx, ry) = (w / 2.0, h / 2.0)
+                let (cx, cy, k) = (x + rx, y + ry, 0.5523f64)
+                put(mut out, [cx + rx, cy], "m")
+                put(mut out, [cx + rx, cy + ry * k, cx + rx * k, cy + ry, cx, cy + ry], "c")
+                put(mut out, [cx - rx * k, cy + ry, cx - rx, cy + ry * k, cx - rx, cy], "c")
+                put(mut out, [cx - rx, cy - ry * k, cx - rx * k, cy - ry, cx, cy - ry], "c")
+                put(mut out, [cx + rx * k, cy - ry, cx + rx, cy - ry * k, cx + rx, cy], "c")
+                out.push("h ")
+            }
+            out.push(paint)
+        }
+        "Ink" => {
+            let strokes = f.key(note, b"InkList")
+            for i in 0..std.num.min(f.a.count(strokes), 10_000) {
+                let p = f.nums(f.at(strokes, i), 100_000)
+                // A dot is a line that goes nowhere.
+                if p.len() == 2 { p = [p[0], p[1], p[0], p[1]] }
+                line_through(p, mut out)
+                out.push("S\n")
+            }
+        }
+        _ => {
+            line_through(f.nums(f.key(note, std.bytes.of_str(if kind == "Line" { "L" } else { "Vertices" })), 100_000), mut out)
+            if closed { out.push("h ") }
+            out.push(paint)
+        }
+    }
+    out
+}

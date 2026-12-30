@@ -502,31 +502,18 @@ priv fn picture_of(src: Source, part: str, crop: [f64; 4], alpha: f64, mut shelf
     match load_image(src.files, part, mut shelf) { .Some(image) => .Picture { image, crop: c, alpha }, .None => .Missing }
 }
 
-/// Reads a picture once, however often it is shown.
+/// Gives a picture a place once, however often it is shown. Its pixels wait for `Pictures.read`.
 priv fn load_image(f: Files, part: str, mut shelf: Shelf) -> Option<u32> {
     if part.len() == 0 { return .None }
     if shelf.by_part.lookup_str(part) is .Some(known) { return known }
-    let got = add_image(f.part(part), mut shelf)
+    let head = try image.inspect(f.part(part), image.Caps { max_pixels: 268_000_000 })
+    let got: Option<u32> = if head is .Ok(h) && h.w > 0 && h.h > 0 { .Some(shelf.images.len().to_u32()) } else { .None }
+    if got.is_some() {
+        shelf.images.push(page.Picture { w: 0, h: 0, rgba: [] })
+        shelf.parts.push(part.clone())
+    }
     shelf.by_part.insert(part.clone(), got)
     got
-}
-
-priv fn add_image(bytes: [u8], mut shelf: Shelf) -> Option<u32> {
-    let caps = image.Caps { max_pixels: 64_000_000 }
-    if shelf.pixels > MAX_PIXELS { return .None }
-    // Photos far finer than any screen shows them are read at half or a quarter of their size.
-    let scale: u32 = 8
-    if std.bytes.starts_with(bytes, b"\xFF\xD8") {
-        let .Ok(head) = try image.inspect(bytes, image.Caps { max_pixels: 268_000_000 }) else { return .None }
-        let size = head.w.to_u64() * head.h.to_u64()
-        scale = if size > 24_000_000 { 2 } else if size > 6_000_000 { 4 } else { 8 }
-    }
-    let got = if scale < 8 { try image.jpeg_decode_with(bytes, image.Caps { max_pixels: 268_000_000 }, image.JpegOptions { scale }) } else { try image.decode(bytes, caps) }
-    let .Ok(i) = move got else { return .None }
-    if i.w == 0 || i.h == 0 { return .None }
-    shelf.pixels += i.w.to_u64() * i.h.to_u64()
-    shelf.images.push(page.Picture { w: i.w, h: i.h, rgba: move i.pixels })
-    .Some((shelf.images.len() - 1).to_u32())
 }
 
 // ---------- SmartArt ----------

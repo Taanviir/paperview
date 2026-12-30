@@ -56,6 +56,14 @@ pub struct Form {
     pub fields: Vec<Field>
     /// Whether the file may be filled in.
     pub allowed: bool
+    /// What the fields hold that the file leaves the reader to draw.
+    pub bare: Vec<Fill> = []
+}
+
+/// Whether page `i` has fields the reader has to draw.
+pub fn Form.draws_on(f: Form, i: u64) -> bool {
+    for b in f.bare { for x in f.fields[b.field].boxes { if x.page == i { return true } } }
+    false
 }
 
 priv const MAX_FIELDS: u64 = 50_000
@@ -102,6 +110,9 @@ priv fn named(mut f: pdfpage.File, note: u32) -> (str, u32) {
 pub fn form(mut f: pdfpage.File) -> Form {
     let out = Form { fields: [], allowed: allowed(f).fill }
     let by_name: Map<str, u64> = Map.new()
+    let bare: Map<u64, bool> = Map.new()
+    let top = form_of(mut f)
+    let all = f.key(top, b"NeedAppearances").is_true()
     for i in 0..f.pages.len() {
         let notes = f.key(f.pages[i].dict, b"Annots")
         let base = f.pages[i].base()
@@ -115,21 +126,32 @@ pub fn form(mut f: pdfpage.File) -> Form {
             let box = FieldBox { page: i, area: Area { x: r.x0, y: r.y0, w: r.x1 - r.x0, h: r.y1 - r.y0 }, on: on_name(mut f, note), note: num, turn: turn_of(mut f, note) }
             let (name, owner) = named(mut f, num)
             let key = if name.len() > 0 { name.clone() } else { "\u{0}$num" }
+            let look = f.key(f.key(note, b"AP"), b"N")
+            // Some files have a drawing that's only the empty box.
+            let undrawn = look is .Null || all && look is .Stream(_) && !has_words(f.stream_data(look, 1_000_000))
             if by_name.lookup(key) is .Some(at) {
                 if !out.fields[at].nums.contains(owner) { out.fields[at].nums.push(owner) }
                 if box.on == "" && (out.fields[at].kind == .Tick || out.fields[at].kind == .Radio) { box.on = "Yes" }
                 out.fields[at].boxes.push(move box)
+                if undrawn { bare.insert(at, true) }
                 continue
             }
             let .Some(made) = field_of(mut f, note, name, owner) else { continue }
             if box.on == "" && (made.kind == .Tick || made.kind == .Radio) { box.on = "Yes" }
             made.boxes.push(move box)
             by_name.insert(key, out.fields.len())
+            if undrawn { bare.insert(out.fields.len(), true) }
             out.fields.push(move made)
         }
     }
+    for i in 0..out.fields.len() {
+        let x = out.fields[i]
+        if bare.contains(i) && !x.value.is_empty() && x.kind != .Button && x.kind != .Signature { out.bare.push(Fill { field: i, value: x.value.clone() }) }
+    }
     out
 }
+
+priv fn has_words(d: [u8]) -> bool { std.bytes.find(d, 0, d.len, "Tj") < d.len || std.bytes.find(d, 0, d.len, "TJ") < d.len }
 
 priv fn turn_of(mut f: pdfpage.File, note: pdfpage.Obj) -> i64 {
     let r = f.key(f.key(note, b"MK"), b"R").f64_or(0.0)
@@ -140,7 +162,10 @@ priv fn turn_of(mut f: pdfpage.File, note: pdfpage.Obj) -> i64 {
 /// The name of what shows when a tick box is on.
 priv fn on_name(mut f: pdfpage.File, note: pdfpage.Obj) -> str {
     let looks = f.key(f.key(note, b"AP"), b"N")
-    let .Dict { at, n } = looks else { return "" }
+    let .Dict { at, n } = looks else {
+        let now = std.text.from_utf8_lossy(f.a.text(f.key(note, b"AS")))
+        return if now == "Off" { "" } else { now }
+    }
     for i in at..at + n {
         let e = f.a.entries[i.to_u64()]
         let name = std.text.from_utf8_lossy(f.a.text(.Name { at: e.key_at, n: e.key_n }))

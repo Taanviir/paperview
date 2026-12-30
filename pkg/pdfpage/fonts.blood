@@ -29,7 +29,8 @@ struct Font {
     encoded: bool = false
     cmap: Cmap = Cmap {}
     cid_gid: Option<Vec<u8>> = .None
-    latin_cids: bool = false
+    /// The place of the collection its characters are numbered by in `File.collections`.
+    order: Option<u64> = .None
     ascent: f64 = 0.8
     descent: f64 = -0.2
     matrix: page.Matrix = page.Matrix {}
@@ -84,7 +85,7 @@ pub fn File.font(mut f: File, o: Obj) -> Option<u32> {
 fn File.name_font(mut f: File, d: Obj, mut t: Font) {
     let of = if t.kind is .Composite { f.at(f.key(d, b"DescendantFonts"), 0) } else { d }
     let desc = f.key(of, b"FontDescriptor")
-    let (family, bold, italic) = split_name(std.text.from_utf8_lossy(f.a.text(f.key(d, b"BaseFont"))))
+    let (family, bold, italic) = split_name(f.font_name(d))
     let flags = f.key(desc, b"Flags").uint(0, 0xffff_ffff)
     t.family = family
     t.bold = bold || flags & 0x4_0000 != 0 || f.key(desc, b"FontWeight").f64_or(400.0) >= 600.0
@@ -151,13 +152,13 @@ fn File.read_metrics(mut f: File, desc: Obj, mut t: Font) {
 
 fn File.read_encoding(mut f: File, d: Obj, desc: Obj, mut t: Font) {
     let flags = f.key(desc, b"Flags").uint(0, 0xffff_ffff)
-    t.symbolic = flags & 4 != 0
     let e = f.key(d, b"Encoding")
     let base = if e is .Name { .. } { e } else { f.key(e, b"BaseEncoding") }
     let base_name = std.text.from_utf8_lossy(f.a.text(base))
     let own = std.text.from_utf8_lossy(f.a.text(f.key(d, b"BaseFont")))
     let zapf = own.contains("Dingbats")
     let symbol = own == "Symbol" || own.starts_with("Symbol,") || own.ends_with("+Symbol")
+    t.symbolic = symbol || flags & 4 != 0
     let names: Vec<str> = match base_name {
         "WinAnsiEncoding" => encoding_names(WIN_ANSI)
         "MacRomanEncoding" => encoding_names(MAC_ROMAN)
@@ -201,18 +202,27 @@ fn File.composite(mut f: File, d: Obj) -> Font {
     let child = f.at(f.key(d, b"DescendantFonts"), 0)
     let desc = f.key(child, b"FontDescriptor")
     let t = Font { kind: .Composite, other: f.key(child, b"DW").f64_or(1000.0) / 1000.0 }
+    let order = std.text.from_utf8_lossy(f.a.text(f.key(f.key(child, b"CIDSystemInfo"), b"Ordering")))
+    t.order = f.collection(order)
     let e = f.key(d, b"Encoding")
     if e is .Stream(_) {
         let m = Cmap { identity: true }
         let base = f.key(e, b"UseCMap")
         let none: Map<u32, str> = Map.new()
-        if base is .Name { .. } { m = named_cmap(std.text.from_utf8_lossy(f.a.text(base))) }
         if base is .Stream(_) { read_cmap(f.stream_data(base, 16_000_000), mut m, mut none) }
         read_cmap(f.stream_data(e, 16_000_000), mut m, mut none)
+        if base is .Name { .. } { m.name = std.text.from_utf8_lossy(f.a.text(base)) }
+        if m.name != "" {
+            let from = f.named_cmap(m.name, order)
+            if m.spans.is_empty() { m.spans = from.spans.clone() }
+            m.under = from.layers()
+            m.meaning = from.meaning
+            m.identity = m.identity && from.identity
+        }
         if f.key(e, b"WMode").int_or(0) == 1 { m.vertical = true }
         t.cmap = move m
     } else {
-        t.cmap = named_cmap(std.text.from_utf8_lossy(f.a.text(e)))
+        t.cmap = f.named_cmap(std.text.from_utf8_lossy(f.a.text(e)), order)
     }
     let w = f.key(child, b"W")
     let i: u64 = 0
@@ -234,8 +244,6 @@ fn File.composite(mut f: File, d: Obj) -> Font {
     if t.cmap.vertical { f.read_drops(child, mut t) }
     let gids = f.key(child, b"CIDToGIDMap")
     if gids is .Stream(_) { t.cid_gid = .Some(f.stream_data(gids, 200_000)) }
-    let order = std.text.from_utf8_lossy(f.a.text(f.key(f.key(child, b"CIDSystemInfo"), b"Ordering")))
-    t.latin_cids = order == "GB1" || order == "CNS1" || order == "Japan1" || order == "Korea1"
     f.read_metrics(desc, mut t)
     t.file = f.font_file(child, desc, f.a.is_name(f.key(child, b"Subtype"), b"CIDFontType2"))
     t
@@ -285,9 +293,12 @@ fn File.font_file(mut f: File, d: Obj, desc: Obj, truetype: bool) -> u32 {
             return i
         }
     }
-    let name = std.text.from_utf8_lossy(f.a.text(f.key(d, b"BaseFont")))
+    let name = f.font_name(d)
     let flags = f.key(desc, b"Flags").uint(0, 0xffff_ffff)
     let (family, bold, italic) = split_name(name)
+    // What comes after a dash can be a part of the name, as in MS-Mincho. The last one has the letters whatever the name.
+    let stands: str = match std.text.from_utf8_lossy(f.a.text(f.key(f.key(d, b"CIDSystemInfo"), b"Ordering"))) { "GB1" => "SimSun", "CNS1" => "MingLiU", "Japan1" => "MS Mincho", "Korea1" => "Batang", _ => "" }
+    if stands != "" { family = "$family;${name.replace(";", "-")};$stands" }
     let bold = bold || flags & 0x4_0000 != 0 || f.key(desc, b"FontWeight").f64_or(400.0) >= 600.0
     let italic = italic || flags & 0x40 != 0
     for i in 0..f.files.len() {
@@ -296,6 +307,17 @@ fn File.font_file(mut f: File, d: Obj, desc: Obj, truetype: bool) -> u32 {
     }
     f.files.push(FontFile { source: .Null, family, bold, italic, truetype, embedded: false, face: .None, out: .None })
     (f.files.len() - 1).to_u32()
+}
+
+/// The name of a font. Chinese, Japanese and Korean programs often write it in the encoding of their own system.
+priv fn File.font_name(mut f: File, d: Obj) -> str {
+    let name: Vec<u8> = std.slice.to_vec(f.a.text(f.key(d, b"BaseFont")))
+    let plain: Option<str> = try std.text.from_utf8_slice(name)
+    if plain is .Some(s) { return s }
+    let of = f.key(d, b"DescendantFonts")
+    let child = if of is .Null { d } else { f.at(of, 0) }
+    let order = std.text.from_utf8_lossy(f.a.text(f.key(f.key(child, b"CIDSystemInfo"), b"Ordering")))
+    letters.read(name, match order { "CNS1" => 950, "Japan1" => 932, "Korea1" => 949, _ => 936 }) ?? std.text.from_utf8_lossy(name)
 }
 
 /// `ABCDEF+TimesNewRomanPS-BoldItalicMT` is Times New Roman, bold and italic.
@@ -371,7 +393,7 @@ fn File.map_glyphs(mut f: File, i: u32) {
 /// asks the font itself which character leads to each glyph.
 fn File.guess_texts(mut f: File, i: u32) {
     let t: view Font = f.fonts[i]
-    if t.kind != .Composite || t.texts.len() > 0 || t.cmap.meaning != .Cid || t.latin_cids { return }
+    if t.kind != .Composite || t.texts.len() > 0 || t.cmap.meaning != .Cid || t.order.is_some() { return }
     if !t.cmap.identity { return }
     let file: view FontFile = f.files[t.file]
     if !file.embedded { return }
@@ -427,7 +449,7 @@ fn File.shown(f: File, i: u32, s: [u8], at: u64) -> Shown {
     let cp: u32 = match t.cmap.meaning {
         .Ucs2 => code
         .Utf16 => if code > 0xffff { 0x1_0000 + (((code >> 16) & 0x3ff) << 10) + (code & 0x3ff) } else { code }
-        .Cid => if t.latin_cids && cid >= 1 && cid <= 95 { cid + 31 } else { 0 }
+        .Cid => match t.order { .Some(o) => if cid.to_u64() < f.collections[o].chars.len() { f.collections[o].chars[cid] } else { 0 }, .None => 0 }
         .Unknown => if code < 128 { code } else { 0 }
     }
     let text = t.texts.lookup(code) ?? ""
@@ -443,7 +465,7 @@ fn File.shown(f: File, i: u32, s: [u8], at: u64) -> Shown {
                         let p = cid.to_u64() * 2
                         if p + 1 < map.len() { gid = map[p].to_u32() * 256 + map[p + 1].to_u32() }
                     }
-                    .None => { if t.cmap.meaning is .Cid { gid = face.glyph_cid(cid) } }
+                    .None => { if !(t.cmap.meaning is .Unknown) { gid = face.glyph_cid(cid) } }
                 }
             }
             if gid == 0 && (!file.embedded || !(t.cmap.meaning is .Cid)) {
@@ -510,7 +532,7 @@ pub struct Coded { pub bytes: Vec<u8>, pub gid: u32, pub w: f64 }
 /// How a font of the file shows a character. None when it can't, as many hold only the letters they use.
 pub fn File.coded(mut f: File, id: u32, c: u32) -> Option<Coded> {
     if id >= f.fonts.len() || f.fonts[id].kind is .Type3 || f.fonts[id].cmap.vertical { return .None }
-    if f.fonts[id].codes.is_none() { f.fonts[id].codes = .Some(codes_of(f.fonts[id])) }
+    if f.fonts[id].codes.is_none() { f.fonts[id].codes = .Some(f.codes_of(id)) }
     let code: Option<u32> = match f.fonts[id].codes { .Some(all) => all.lookup(c), .None => .None }
     let .Some(code) = code else { return .None }
     let most: u64 = if f.fonts[id].kind is .Simple { 1 } else { 4 }
@@ -548,7 +570,8 @@ fn File.shows(f: File, id: u32, gid: u32, c: u32) -> bool {
 }
 
 /// The character each code of a font shows, the other way round. The lowest code wins.
-priv fn codes_of(t: Font) -> Map<u32, u32> {
+priv fn File.codes_of(f: File, id: u32) -> Map<u32, u32> {
+    let t: view Font = f.fonts[id]
     let out: Map<u32, u32> = Map.new()
     let keep: Vec<(u32, u32)> = []
     for code in t.texts.keys_view() {
@@ -559,8 +582,8 @@ priv fn codes_of(t: Font) -> Map<u32, u32> {
     } else {
         for c in 0x20u32..0x1_0000 {
             if t.cmap.meaning != .Cid && t.cmap.meaning != .Unknown && (c < 0xd800 || c >= 0xe000) { keep.push((c, c)) }
-            if t.latin_cids && t.cmap.identity && c < 127 { keep.push((c, c - 31)) }
         }
+        if t.order is .Some(o) && t.cmap.identity { for cid in 0..f.collections[o].chars.len() { let c = f.collections[o].chars[cid]; if c != 0 { keep.push((c, cid.to_u32())) } } }
     }
     for (c, code) in keep { if (out.lookup(c) ?? 0xffff_ffff) > code { out.insert(c, code) } }
     out

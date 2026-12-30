@@ -161,3 +161,11 @@ test "words in letters from before Unicode are read, on every system" {
 test "a sender whose name is the address in quotes keeps the address" {
     assert eml("From: \"ada@example.com\" <ada@example.com>\n\nx")?.from == "\"ada@example.com\" <ada@example.com>"
 }
+
+test "a message with a name of its own is read, and a second text with one is a file" {
+    let part = "Content-Type: text/plain; name=\"body.txt\"\r\n\r\nThe message itself\r\n"
+    assert read_eml(std.bytes.of_str("Subject: a\r\n$part").view_of())?.text.trim() == "The message itself"
+    let two = "Subject: a\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\n$part--x\r\nContent-Type: text/plain; name=\"notes.txt\"\r\nContent-Disposition: inline\r\n\r\nNotes\r\n--x--\r\n"
+    let m = read_eml(std.bytes.of_str(two).view_of())?
+    assert m.text.trim() == "The message itself" && m.parts.len() == 1 && m.parts[0].name == "notes.txt"
+}

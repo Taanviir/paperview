@@ -1,0 +1,53 @@
+/// The document's pictures, read when a page that shows them does. Decoded they can take a hundred times
+/// their size in the file.
+namespace word
+
+pub struct Pictures { files: Option<Files> = .None, parts: Vec<str> = [] }
+
+/// How many of the document's pictures are read this way.
+pub fn Pictures.count(p: Pictures) -> u64 {
+    let n: u64 = 0
+    for x in p.parts { if x != "" { n += 1 } }
+    n
+}
+
+/// Reads the pictures `sheet` shows into their places in `images`, none with more than `most` pixels.
+pub fn Pictures.read(p: Pictures, sheet: page.Page, most: u64, mut images: Vec<page.Picture>) {
+    let .Some(files) = p.files else { return }
+    for op in sheet.ops {
+        let at: Option<u32> = match op {
+            .Image { image, .. } => .Some(image)
+            .Fill { paint, .. } | .Stroke { paint, .. } => if paint is .Tile { image, .. } { .Some(image) } else { .None }
+            _ => .None
+        }
+        let .Some(i) = at else { continue }
+        if i >= p.parts.len() || i >= images.len() || p.parts[i] == "" || images[i].w > 0 { continue }
+        if decoded(files.part(p.parts[i]), most) is .Some(x) { images[i] = move x }
+    }
+}
+
+/// Lets go of what `read` has read.
+pub fn Pictures.forget(p: Pictures, mut images: Vec<page.Picture>) {
+    for i in 0..std.num.min(p.parts.len(), images.len()) { if p.parts[i] != "" { images[i] = page.Picture { w: 0, h: 0, rgba: [] } } }
+}
+
+priv fn decoded(bytes: [u8], most: u64) -> Option<page.Picture> {
+    let caps = image.Caps { max_pixels: 268_000_000 }
+    // Photos far finer than any screen shows them are read at half or a quarter of their size.
+    let scale: u32 = 8
+    if std.bytes.starts_with(bytes, b"\xFF\xD8") {
+        let .Ok(head) = try image.inspect(bytes, caps) else { return .None }
+        let size = head.w.to_u64() * head.h.to_u64()
+        scale = if size > 24_000_000 { 2 } else if size > 6_000_000 { 4 } else { 8 }
+    }
+    let got = if scale < 8 { try image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale }) } else { try image.decode(bytes, caps) }
+    let .Ok(i) = move got else { return .None }
+    if i.w == 0 || i.h == 0 { return .None }
+    let size = i.w.to_u64() * i.h.to_u64()
+    if size > most {
+        let k = (most.to_f64() / size.to_f64()).sqrt()
+        let small = try image.resample(i, std.num.max((i.w.to_f64() * k).to_u32(), 1), std.num.max((i.h.to_f64() * k).to_u32(), 1), .Box)
+        if move small is .Ok(s) { i = move s }
+    }
+    .Some(page.Picture { w: i.w, h: i.h, rgba: move i.pixels })
+}
