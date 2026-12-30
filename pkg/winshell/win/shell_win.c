@@ -985,6 +985,29 @@ static HRESULT STDMETHODCALLTYPE target_drop(IDropTarget *me, IDataObject *data,
     return S_OK;
 }
 
+// A touchpad tells of a movement in many small turns of a wheel, and sends them faster than a window is drawn. Those
+// that wait become one. Its turns are meant for programs that go three lines of text for a whole one, which is half as
+// far as ours do for a mouse. A pinch, which comes with Ctrl, is told as it is.
+static WPARAM wheel_of(HWND w, UINT msg, WPARAM wp) {
+    static int left[2];
+    int turn = GET_WHEEL_DELTA_WPARAM(wp);
+    INPUT_MESSAGE_SOURCE from = { 0 };
+    bool pad = turn % WHEEL_DELTA != 0 || (GetCurrentInputMessageSource(&from) && from.deviceType == IMDT_TOUCHPAD);
+    if (!pad) return wp;
+    MSG next;
+    while (PeekMessageW(&next, w, msg, msg, PM_NOREMOVE) && GET_KEYSTATE_WPARAM(next.wParam) == GET_KEYSTATE_WPARAM(wp) && abs(turn) < 8 * WHEEL_DELTA) {
+        if (!PeekMessageW(&next, w, msg, msg, PM_REMOVE)) break;
+        turn += GET_WHEEL_DELTA_WPARAM(next.wParam);
+    }
+    if (!(GET_KEYSTATE_WPARAM(wp) & MK_CONTROL)) {
+        int *rest = &left[msg == WM_MOUSEHWHEEL];
+        turn += *rest;
+        *rest = turn % 2;
+        turn /= 2;
+    }
+    return MAKEWPARAM(GET_KEYSTATE_WPARAM(wp), (WORD)(short)turn);
+}
+
 static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
     (void)ref;
     LRESULT framed;
@@ -998,6 +1021,7 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         add_press(w, PRESS_DROP, at.x, at.y);
         return 0;
     }
+    if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) wp = wheel_of(w, msg, wp);
     if (msg == WM_RBUTTONDOWN) return 0;
     if (msg == WM_RBUTTONUP) {
         add_press(w, PRESS_RIGHT, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));

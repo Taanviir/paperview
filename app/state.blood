@@ -143,6 +143,7 @@ pub enum Msg {
     Sign
     PadPoint { x: f32, y: f32, down: bool }
     PadUp
+    PadOver { index: Option<u64> }
     PadClear
     PadDone
     AddText { date: bool }
@@ -324,7 +325,8 @@ pub enum Msg {
     CardRun { by: i64 }
     CardRunRow { down: bool }
     CardAll
-    ZoomAt { x: f32, y: f32, up: bool }
+    /// Zooms by a turn of the wheel, or a part of one as a pinch sends, around a point of the view.
+    ZoomAt { x: f32, y: f32, dy: f32 }
     FitToggle
     ScrollX { dx: f32 }
     Info
@@ -722,6 +724,10 @@ pub struct State {
     pub tool: Tool = .None
     pub zoom: f32 = 1.0
     pub fit: bool = true
+    /// It was just zoomed by the wheel or a pinch, and may be again in a moment. Until then pages only grow and
+    /// shrink, and they're drawn sharp after it.
+    pub zoomed: bool = false
+    pub zooming: bool = false
     pub sidebar: bool = true
     /// The open file came from outside the listed folder, and has the window to itself. `alone_from` is where to go
     /// back to, as `stop_of` has it.
@@ -1542,8 +1548,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .PadUp => { if take_pad(mut s) is .Some(p) { p.down = false; s.tool = .Sign(move p) } }
+        .PadOver { index } => { if take_pad(mut s) is .Some(p) { p.over = index; s.tool = .Sign(move p) } }
         .PadClear => { if take_pad(mut s) is .Some(p) { p.strokes.clear(); p.loaded = .None; p.stale = true; s.tool = .Sign(move p) } }
-        .PadDone => { if s.tool is .Sign(p) { if p.strokes.len() > 0 || p.loaded.is_some() { s.todo.push(.KeepSignature) } } }
+        .PadDone => { if s.tool is .Sign(p) { if p.strokes.len() > 0 || p.loaded.is_some() { s.todo.push(.KeepSignature) } else { s.toast = "Draw a signature first, or pick one you saved." } } }
         .AddText { date } => {
             if !s.signable { return }
             let text = if date { s.today.clone() } else { "Text" }
@@ -1681,8 +1688,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 show_menu(mut s, move m, x, y)
             } }
         }
-        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
-        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w - 6.0 - menu_wide(m); let y = bar_h(s) + tools_h(s) - 6.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
+        .MenuMore => { if s.over is .Menu(_) { s.over = .None } else { let m = more_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 5.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
+        .MenuBeside => { if s.over is .Menu(_) { s.over = .None } else { let m = beside_menu(s); let x = s.win_w; let y = bar_h(s) + tools_h(s) - 5.0; show_menu(mut s, move m, x, y); from_button(mut s, true) } }
         .QuickBeside => {
             if s.path == "" || s.folder.is_some() { on(mut s, .Enter, mut cmds); return }
             if std.mem.take(mut s.quick) is .Some(q) { if q.without == "" && !q.pdfs { q.beside = true }; s.quick = .Some(move q) }
@@ -1826,7 +1833,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CardRun { by } => card_run(mut s, { s, mut f => move_card(s, mut f, by) })
         .CardRunRow { down } => card_run(mut s, { s, mut f => move_card_row(s, mut f, down) })
         .CardAll => { if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); for c in f.cards { f.picked.push(c.path.clone()) }; s.folder = .Some(move f) } }
-        .ZoomAt { x, y, up } => { let z = step_zoom(shown_zoom(s), up); if s.table.is_some() || s.edit.is_some() || s.web.is_some() { zoom_to(mut s, z, false) } else { zoom_at(mut s, z, x, y) } }
+        .ZoomAt { x, y, dy } => { let z = std.f32.clamp(shown_zoom(s) * std.f32.exp(-std.f32.clamp(dy * WHEEL, -12.0, 12.0) / 100.0), 0.1, 8.0); s.zoomed = true; if s.table.is_some() || s.edit.is_some() || s.web.is_some() { zoom_to(mut s, z, false) } else { zoom_at(mut s, z, x, y) } }
         .FitToggle => zoom_to(mut s, 1.0, !s.fit)
         .ScrollX { dx } => { s.scroll_x += dx; settle(mut s) }
         .Info => { if presenting(s) { return }; s.info = !s.info; if s.info { s.agents.open = false }; settle(mut s) }

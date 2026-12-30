@@ -56,10 +56,10 @@ fn tip_of(key: str, name: str) -> str {
     match key {
         "read" => return "Read aloud (Ctrl+Shift+U)"
         "beside" => return "Another file beside this one, or compare"
-        "find" => return "Find (Ctrl+F)"
+        "find" => return "Find in this file (Ctrl+F)"
         "turn" => return "Turn right (Ctrl+R)"
         "edit" => return "Edit (Ctrl+E)"
-        "mark" => return "Sign, add text or a date"
+        "mark" => return "Sign, add text, a date or a note"
         "new" => return "New folder (Ctrl+Shift+N)"
         "here" => return "Open in the sidebar (Ctrl+Shift+O)"
         "web" => return "The page or its code (Ctrl+Shift+V)"
@@ -95,7 +95,7 @@ fn tip_of(key: str, name: str) -> str {
     match key { "pleft" => return "Turn left (Ctrl+Shift+R)", "pright" => return "Turn right (Ctrl+R)", "pbin" => return "Delete pages (Delete)", "pundo" => return "Undo (Ctrl+Z)", "predo" => return "Redo (Ctrl+Y)", _ => {} }
     match name {
         "dots" => "More"
-        "sidebar" => "Sidebar (Ctrl+B)"
+        "sidebar" => "Show or hide the sidebar (Ctrl+B)"
         "back" => "Back (Alt+←)"
         "forward" => "Forward (Alt+→)"
         "sign" => "Mark up"
@@ -137,23 +137,24 @@ fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Inse
 /// Under its button, or over one that's low in the window, and never past the window's sides.
 /// What's too long for one line goes on in the next.
 pub fn tip_box(s: State, t: Tip) -> (f32, f32, f32, f32) {
-    let all = letters_in(t.text).to_f32() * 6.4
-    let lines = if all <= TIP_WIDE { 1.0 } else { (all / TIP_WIDE).ceil() }
-    let w = std.f32.min(all, TIP_WIDE) + 18.0
-    let h = 8.0 + 17.0 * lines
-    let x = std.f32.max(std.f32.min(t.x + t.w / 2.0 - w / 2.0, s.win_w - w - 6.0), 6.0)
+    let all = said_wide(t.text, 12.0).ceil() + 1.0
+    let lines = if all <= TIP_WIDE { 1.0 } else { (all * 1.06 / TIP_WIDE).ceil() }
+    let w = std.f32.min(all, TIP_WIDE) + 2.0 * TIP_PAD
+    let h = 9.0 + 16.0 * lines
+    let x = std.f32.max(std.f32.min(t.x + t.w / 2.0 - w / 2.0, s.win_w - w - 8.0), 8.0)
     // Over a button in the toolbar, clear of it.
-    (x, if t.y + t.h + h + 15.0 > s.win_h { t.y - h - 13.0 } else { t.y + t.h + 5.0 }, w, h)
+    (snap(s, x), snap(s, if t.y + t.h + h + 15.0 > s.win_h { t.y - h - 8.0 } else { t.y + t.h + 6.0 }), snap(s, w), snap(s, h))
 }
 
-priv const TIP_WIDE: f32 = 540.0
+priv const TIP_WIDE: f32 = 400.0
+priv const TIP_PAD: f32 = 8.0
 
 priv fn tip_view(s: State, t: Tip, mut v: ui.View<Msg>, l: Look) {
     let (x, y, w, h) = tip_box(s, t)
     v.row("tip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.text), radius: 5.0 }) }) { mut v =>
-            let ink = text_of_size(mut v, 11.5, l.panel)
-            if h < 30.0 { v.text("n", t.text, ink) } else { v.text_box("n", t.text, .Fixed { pt: w - 18.0 }, .Hug, ink) }
+        v.row("t", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.pop), radius: 4.0, border: .Some(l.line), border_w: 1.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.14 }) }) { mut v =>
+            let ink = text_of_size(mut v, 12.0, l.text)
+            if h < 30.0 { v.text("n", t.text, ink) } else { v.text_box("n", t.text, .Fixed { pt: w - 2.0 * TIP_PAD }, .Hug, ink) }
         }
     }
 }
@@ -431,8 +432,9 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                 if s.passive && !(e.kind is .Wheel { .. }) { return .Pass }
                 match e.kind {
                     .Wheel { dx, dy, .. } => {
-                        if presenting(s) { .Send(.PresentStep { forward: dy > 0.0 }) }
-                        else if e.mods.cmd { .Send(.ZoomAt { x: e.x, y: e.y, up: dy < 0.0 }) }
+                        // A touchpad would go through all of the slides at once.
+                        if presenting(s) { .Take }
+                        else if e.mods.cmd { .Send(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
                         else if e.mods.shift { .Send(.ScrollX { dx: dy * WHEEL }) }
                         else if dx != 0.0 && dy == 0.0 { .Send(.ScrollX { dx: dx * WHEEL }) }
                         else { .Send(.Scroll { dy: dy * WHEEL }) }
@@ -557,7 +559,7 @@ priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     v.on_input { move e =>
         match e.kind {
             .Wheel { dx, dy, .. } => {
-                if e.mods.cmd { .Send(if dy < 0.0 { Msg.ZoomIn } else { Msg.ZoomOut }) }
+                if e.mods.cmd { .Send(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
                 else if e.mods.shift { .Send(.Slide { dx: dy * WHEEL, dy: 0.0 }) }
                 else { .Send(.Slide { dx: dx * WHEEL, dy: dy * WHEEL }) }
             }
@@ -875,7 +877,7 @@ pub fn edit_input(e: ui.InputEvent, dragging: bool) -> Option<Msg> {
     let act: EditAct = match e.kind {
         .Text { text } => return if ctrl { .None } else { .Some(.EditType { text: text.clone() }) }
         .Wheel { dy, .. } => {
-            if ctrl { return .Some(if dy < 0.0 { Msg.ZoomIn } else { Msg.ZoomOut }) }
+            if ctrl { return .Some(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
             if sel { return .Some(.Edit { act: .Side { dx: dy * WHEEL } }) }
             .Scroll { dy: dy * WHEEL }
         }
@@ -1121,18 +1123,18 @@ fn switch_box(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move 
 }
 
 fn check_box(mut v: ui.View<Msg>, key: str, text: str, on: bool, l: Look, move msg: Msg) {
-    act(mut v, key, .None, text, .Check { on: on }, false, ui.Box { w: .Hug, gap: 7.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 6.0), hover_bg: .Some(l.hover) }, move msg) { mut v =>
-        v.row("box", ui.Box { w: .Fixed { pt: 17.0 }, h: .Fixed { pt: 17.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 4.0, bg: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { l.panel }), border: .Some(if on { ui.Color.from_rgb(0x2b5fd9, 1.0) } else { l.muted }), border_w: 1.0 }) }) { mut v =>
-            if on { v.text("tick", "✓", text_of_size(mut v, 11.5, ui.Color.from_rgb(0xffffff, 1.0))) }
+    act(mut v, key, .None, text, .Check { on: on }, false, ui.Box { w: .Hug, gap: 8.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 5.0) }, move msg) { mut v =>
+        v.row("box", ui.Box { w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 2.5, bg: .Some(if on { l.accent } else { l.pop }), border: .Some(if on { l.accent } else { l.scroll }), border_w: 1.0 }) }) { mut v =>
+            if on { v.text("tick", "✓", v.style(ui.Style { font: ui.Font.sized(9.5, STRONG), color: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })) }
         }
-        v.text_box("t", text, .Fixed { pt: wide_as(text) }, .Hug, text_of_size(mut v, 13.0, l.text))
+        v.text_box("t", text, .Fixed { pt: said_wide(text, 13.0).ceil() + 2.0 }, .Hug, text_of_size(mut v, 13.0, l.muted))
     }
 }
 
 /// The one button a bar is about.
 fn primary(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
-    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(14.0, 6.0), bg: .Some(ui.Color.from_rgb(0x2b5fd9, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x3a6fe8, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0x224eb5, 1.0)) }, move msg) { mut v =>
-        v.text("w", text, strong_of(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), bg: .Some(ui.Color.from_rgb(0x2b5fd9, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x224fbb, 1.0)), pressed_bg: .Some(ui.Color.from_rgb(0x224eb5, 1.0)) }, move msg) { mut v =>
+        v.text("w", text, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
     }
 }
 
@@ -1143,29 +1145,24 @@ fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
     }
 }
 
-/// Where a signature is drawn or picked, over the toolbar it came from.
+/// Where a signature is drawn, loaded or picked. Its sizes are the original's.
 priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
-    v.col("padview", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: side_room(s), top: 0.0, right: 0.0, bottom: DOCK_ROOM + 10.0 } }) { mut v =>
-        v.col("card", ui.Box { w: .Fixed { pt: PAD_W + 36.0 }, h: .Hug, align: .Center, gap: 12.0, style: v.style(grown(popped(l, ui.Insets.xy(18.0, 16.0)), l.moves.dialog, 0.97)) }) { mut v =>
-            if s.kept.len() > 0 {
-                v.text("old", "Pick or draw a signature", strong_of(mut v, 15.0, l.text))
-                for r in 0..(s.kept.len() + 3) / 4 {
-                    v.row_at("saved", r, ui.Box { w: .Hug, gap: 10.0 }) { mut v =>
-                        for i in r * 4..std.num.min(r * 4 + 4, s.kept.len()) {
-                            v.col_at("one", i, ui.Box { w: .Fixed { pt: 122.0 }, align: .Center, gap: 2.0 }) { mut v =>
-                                act(mut v, "pic", .None, "Signature ${i + 1}", .Plain, false, ui.Box { h: .Fixed { pt: 58.0 }, align: .Center, justify: .Center }, ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0, border: .Some(ui.Color.clear()), hover_border: .Some(l.accent), border_w: 2.0 }, .KeptUse { index: i }) { mut v =>
-                                    let z = std.f32.min(104.0 / s.kept[i].picture.w.to_f32(), 46.0 / s.kept[i].picture.h.to_f32())
-                                    if !s.kept[i].image.is_none() { v.image("p", ui.Size { w: s.kept[i].picture.w.to_f32() * z, h: s.kept[i].picture.h.to_f32() * z }, s.kept[i].image) }
-                                }
-                                act(mut v, "no", .None, "Forget signature ${i + 1}", .Plain, false, ui.Box { w: .Hug }, ui.Style { radius: 5.0, pad: ui.Insets.xy(8.0, 3.0), hover_bg: .Some(l.hover) }, .KeptForget { index: i }) { mut v => v.text("t", "Forget", text_of_size(mut v, 11.5, l.muted)) }
-                            }
-                        }
-                    }
-                }
-            } else { v.text("say", "Draw your signature", strong_of(mut v, 15.0, l.text)) }
-            v.stack("pad", ui.Box { w: .Fixed { pt: PAD_W }, h: .Fixed { pt: PAD_H }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 10.0, border: .Some(l.line), border_w: 1.0, clip_children: true }) }) { mut v =>
-                if !s.pad_image.is_none() && !(p.stale && p.strokes.is_empty()) { v.image("ink", ui.Size { w: PAD_W, h: PAD_H }, s.pad_image) }
+    let rows = (s.kept.len() + 3) / 4
+    let blank = p.strokes.is_empty() && p.loaded.is_none()
+    dialog(s, "padview", PAD_W + 40.0, 52.5 + (if rows > 0 { rows.to_f32() * 68.0 + 4.0 } else { 0.0 }) + PAD_H + 57.0, ui.Insets { left: 20.0, right: 20.0, top: 14.0, bottom: 18.0 }, .Escape, mut v, l) { mut v =>
+        v.row("head", ui.Box { h: .Fixed { pt: if rows > 0 { 30.5 } else { 38.5 } }, align: .Start }) { mut v =>
+            v.row("in", ui.Box { h: .Fixed { pt: 28.5 }, align: .Center }) { mut v =>
+                v.text("t", "Signature", v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
+                v.space()
+                shut_button(mut v, l, .Escape)
             }
+        }
+        for r in 0..rows { v.row_at("saved", r, ui.Box { h: .Fixed { pt: 68.0 } }) { mut v => for i in r * 4..std.num.min(r * 4 + 4, s.kept.len()) { saved_ink(s, i, p.over == .Some(i), mut v, l) } } }
+        if rows > 0 { v.row("gap", ui.Box { h: .Fixed { pt: 12.0 } }) { mut _v => } }
+        v.stack("pad", ui.Box { w: .Fixed { pt: PAD_W }, h: .Fixed { pt: PAD_H }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0, border: if s.dark { .None } else { .Some(l.line) }, border_w: if s.dark { 0.0 } else { 1.0 }, clip_children: true }) }) { mut v =>
+            if !s.pad_image.is_none() && !blank && !(p.stale && p.strokes.is_empty()) { v.image("ink", ui.Size { w: PAD_W, h: PAD_H }, s.pad_image) }
+            v.row("line", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 24.0, top: PAD_H * 0.74 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: PAD_W - 48.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xd5d5db, 1.0)) }) }) }
+            if blank && !p.down { v.row("hint", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "Draw your signature", text_of_size(mut v, 13.0, ui.Color.from_rgb(0x6b6b73, 1.0))) } }
             v.on_input { move e =>
                 match e.kind {
                     .Down { button: .Left, .. } => .Send(.PadPoint { x: e.x, y: e.y, down: true })
@@ -1174,16 +1171,35 @@ priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
                     _ => .Pass
                 }
             }
-            v.row("buttons", ui.Box { w: .Fixed { pt: PAD_W }, gap: 8.0, align: .Center }) { mut v =>
-                word(mut v, "clear", "Clear", l, .PadClear)
-                word(mut v, "load", "Load a picture", l, .PadLoad)
-                check_box(mut v, "keep", "Keep for next time", p.keep, l, .PadKeep)
-                v.space()
-                word(mut v, "cancel", "Cancel", l, .Escape)
-                primary(mut v, "done", "Add signature", l, .PadDone)
+            if !blank && !p.down {
+                v.row("top", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(6.0, 6.0) }) { mut v =>
+                    act(mut v, "clear", .None, "Clear", .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(11.0, 5.0), hover_bg: .Some(ui.Color.from_rgb(0xececf0, 1.0)) }, .PadClear) { mut v => v.text("w", "Clear", text_of_size(mut v, 13.0, ui.Color.from_rgb(0x6b6b73, 1.0))) }
+                }
             }
         }
-        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+        v.row("buttons", ui.Box { h: .Fixed { pt: 39.0 }, gap: 6.0, align: .End }) { mut v =>
+            word(mut v, "load", "Use a picture…", l, .PadLoad)
+            v.space()
+            check_box(mut v, "keep", "Save for next time", p.keep, l, .PadKeep)
+            primary(mut v, "done", "Add signature", l, .PadDone)
+        }
+    }
+}
+
+/// A signature that was kept. A click puts it on the page, and the cross at its corner forgets it.
+priv fn saved_ink(s: State, i: u64, over: bool, mut v: ui.View<Msg>, l: Look) {
+    v.stack_at("one", i, ui.Box { w: .Fixed { pt: 158.0 }, h: .Fixed { pt: 68.0 } }) { mut v =>
+        v.col("card", ui.Box { h: .Fixed { pt: 68.0 }, pad: ui.Insets { top: 8.0, right: 8.0 } }) { mut v =>
+            act(mut v, "pic", .None, "Signature ${i + 1}", .Plain, false, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center }, ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 6.0, border: .Some(l.line), hover_border: .Some(l.accent), border_w: 1.0 }, .KeptUse { index: i }) { mut v =>
+                let z = std.f32.min(std.f32.min(136.0 / s.kept[i].picture.w.to_f32(), 46.0 / s.kept[i].picture.h.to_f32()), 1.0)
+                if !s.kept[i].image.is_none() { v.image("p", ui.Size { w: s.kept[i].picture.w.to_f32() * z, h: s.kept[i].picture.h.to_f32() * z }, s.kept[i].image) }
+            }
+        }
+        // Always there, as a card that changes under the mouse loses its click.
+        v.row("corner", ui.Box { h: .Hug, justify: .End, style: v.style(ui.Style { opacity: if over { 1.0 } else { 0.0 } }) }) { mut v =>
+            act(mut v, "no", .None, "Forget this signature", .Plain, false, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, ui.Style { radius: 10.0, bg: .Some(l.pop), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover) }, .KeptForget { index: i }) { mut v => icon(mut v, "x", 12.0, l.art, .Tools, tool_at("close")) }
+        }
+        v.on_input { move e => match e.kind { .Move => if over { .Pass } else { .Send(.PadOver { index: .Some(i) }) }, .Leave => .Send(.PadOver { index: .None }), _ => .Pass } }
     }
 }
 
@@ -1313,7 +1329,7 @@ priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
                     let e = m.entries[i]
                     if e.msg.is_none() { menu_line(m, i, mut v, l); continue }
                     let on = m.on == i
-                    act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .MenuPick { index: i }) { mut v =>
+                    act(mut v, "", .Some(i), e.label, .One { on: on }, false, ui.Box { h: .Fixed { pt: m.row }, gap: 10.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(11.0, 0.0), bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }) }, .MenuPick { index: i }) { mut v =>
                         if e.icon != "" { icon(mut v, "i", 16.0, l.art, .Tools, tool_at(e.icon)) }
                         v.text("n", e.label, text_of_size(mut v, 13.0, l.text))
                         v.space()
@@ -1327,7 +1343,7 @@ priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
 }
 
 priv fn menu_line(m: Menu, i: u64, mut v: ui.View<Msg>, l: Look) {
-    v.row_ix(i, ui.Box { h: .Fixed { pt: m.gap }, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: m.hair }, style: v.style(ui.Style { bg: .Some(l.rule) }) }) }
+    v.row_ix(i, ui.Box { h: .Fixed { pt: m.gap }, align: .Center, pad: ui.Insets.xy(0.0, 0.0) }) { mut v => v.rect("l", ui.Box { h: .Fixed { pt: m.hair }, style: v.style(ui.Style { bg: .Some(l.rule) }) }) }
 }
 
 priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {

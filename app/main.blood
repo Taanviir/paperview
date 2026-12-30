@@ -260,7 +260,7 @@ priv fn edited_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Des
             s.pdf.blocks.retain({ p => p.0 != i })
             r.invalidate(.Main)
         }
-        if mine == "" || i < a || i >= b { continue }
+        if mine == "" || i < a || i >= b || s.zooming && !s.leaves[i].image.is_none() { continue }
         let sharp = sharp_for(s, i)
         let lit = lit_on(s, i)
         if s.leaves[i].sharp == sharp && s.leaves[i].lit == lit { continue }
@@ -290,7 +290,7 @@ priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     let (first, end) = in_view(s, 0.0)
     let next: Option<u64> = .None
     for i in near..near_end {
-        if s.leaves[i].sharp == sharp_for(s, i) && s.leaves[i].lit == lit_on(s, i) { continue }
+        if s.leaves[i].sharp == sharp_for(s, i) && s.leaves[i].lit == lit_on(s, i) || s.zooming && !s.leaves[i].image.is_none() { continue }
         if next.is_none() || (i >= first && i < end) { next = .Some(i) }
         if i >= first && i < end { break }
     }
@@ -1833,6 +1833,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.history = past == .Some(true) && !looking
     let looked_at: i64 = 0
     let faded_at: u64 = 0
+    let zoomed_at: u64 = 0
     // When to give back memory: a little after a file or folder is left, or a search ends.
     let tidy_at: u64 = 0
     let last_in = ""
@@ -1900,9 +1901,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     defer r.close()
     for (face, spec) in lettering() { r.font(face, spec) }
     if slanted() is .Some(file) { r.font(SLANTED, file) }
+    r.font(HEAVY, page_bold() ?? "Segoe UI Bold")
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         let caret: Option<(ui.Id, u64)> = .None
@@ -2079,7 +2081,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         for x in move std.mem.take(mut crew.said) { reader.hear(x) }
         // Zoomed in past what a shrunk picture has to show, it's got whole.
-        if (s.what == .Picture) && !s.whole && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s) && shown_zoom(s) * s.scale * s.leaves[0].w > s.leaves[0].px_w.to_f32() * 1.04 {
+        if (s.what == .Picture) && !s.whole && !s.zooming && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s) && shown_zoom(s) * s.scale * s.leaves[0].w > s.leaves[0].px_w.to_f32() * 1.04 {
             s.whole = true
             let _ = files.try_send(.Whole { path: s.path.clone(), turn: s.turn, share: share_wanted(s.path, s.leaves[0], shown_zoom(s) * s.scale * s.leaves[0].w) })
         }
@@ -2119,6 +2121,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if std.mem.take(mut crew.compared) is .Some(x) { take_compared(mut s, mut desk, move x); r.invalidate(.Main) }
         if desk.search(mut s) { r.wake_now() }
+        if std.mem.take(mut s.zoomed) { zoomed_at = now_at }
+        s.zooming = now_at - zoomed_at < 180000000
         if std.mem.take(mut crew.agents) is .Some(places) {
             s.agents.busy = false
             s.agents.places = agents_in(places)
