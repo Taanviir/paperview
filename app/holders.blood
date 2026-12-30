@@ -5,7 +5,8 @@ namespace paperview
 /// A row of an open zip: a folder's name or other words, or a file by its place in `files`.
 pub enum PackRow { Folder { name: str }, File { i: u64 } }
 
-pub struct Pack { pub files: Vec<inside.Packed> = [], pub rows: Vec<PackRow> = [], pub on: u64 = 0, pub scroll: f32 = 0.0 }
+/// `on` is the row the keyboard is on, once it's used.
+pub struct Pack { pub files: Vec<inside.Packed> = [], pub rows: Vec<PackRow> = [], pub on: Option<u64> = .None, pub scroll: f32 = 0.0 }
 
 /// An open email: the page made of it, and its files, each with the name it's kept by.
 pub struct Letter { pub page: str, pub sent: Option<i64> = .None, pub no_zone: bool = false, pub parts: Vec<inside.Part> = [], pub names: Vec<str> = [], pub dir: str = "" }
@@ -62,7 +63,6 @@ pub fn read_pack(path: str) -> Pack needs { std.sys.Fs } fails { inside.Error, s
         p.rows.push(.File { i: i })
     }
     if l.cut { p.rows.push(.Folder { name: "Showing the first ${grouped(p.files.len().to_f64(), 0, 0)} files." }) }
-    while p.on < p.rows.len() && (p.rows[p.on] is .Folder { .. }) { p.on += 1 }
     p
 }
 
@@ -116,8 +116,9 @@ priv const LEFT_OUT: str = "<style>img[src^='http' i],img[src^='//'],input,butto
 priv fn letter_font(weight: str, held: str) -> str { "@font-face{font-family:Figtree;font-weight:$weight;src:url(data:font/ttf;base64,$held)}" }
 
 /// How wide an email's page is, as its style has it.
-pub const LETTER_W: f32 = 720.0
-priv const LETTER_STYLE: str = "html{background:#e8e8ea}body{margin:24px auto 40px;max-width:720px;min-height:300px;background:#fff;color:#1f1f23;font:14px/1.5 Figtree,'Segoe UI',sans-serif;box-shadow:0 1px 4px rgb(0 0 0/.18)}header{padding:34px 48px 0}h1{font-size:21px;line-height:1.3;margin:0 0 10px;overflow-wrap:anywhere}header h1,header p{unicode-bidi:plaintext}header p{margin:1px 0;color:#6b6b73;font-size:12.5px;overflow-wrap:anywhere}header p.from{color:#1f1f23;font-weight:600}ul{list-style:none;margin:16px 0 0;padding:0}li a,li span{display:flex;align-items:center;gap:9px;padding:7px 8px;margin:0 -8px;border-radius:6px;color:#1f1f23;text-decoration:none;font-size:13px}li a:hover{background:#f0f0f3}li svg{width:18px;height:18px;flex:none}li small{color:#6b6b73;margin-left:auto;font-size:12px}header:after{content:'';display:block;margin-top:18px;border-bottom:1px solid #e4e4e8}.frame{contain:layout paint;overflow:auto;padding:18px 48px 40px}@media (max-width:760px){body{margin:0}header{padding:24px 24px 0}.frame{padding:16px 24px 30px}}@media print{html{background:none}body{box-shadow:none;margin:0;max-width:none}.frame{overflow:visible}}"
+pub const LETTER_W: f32 = 820.0
+/// The original's own look. In the dark a page of the email's own keeps its white paper.
+priv const LETTER_STYLE: str = ":root{--desk:#e8e8ea;--paper:#fff;--text:#1f1f23;--muted:#6b6b73;--line:#d4d4d8;--soft:#f0f0f3}.dark{--desk:#1c1c20;--paper:#232328;--text:#e4e4e9;--muted:#9b9ba5;--line:#3a3a42;--soft:#303037;color-scheme:dark}html{background:var(--desk)}body{box-sizing:border-box;width:820px;min-height:200px;margin:24px auto 40px;padding:40px 56px;background:var(--paper);color:var(--text);font:13px/1.5 Figtree,'Segoe UI',sans-serif;box-shadow:0 1px 4px rgb(0 0 0/.18)}header{margin-bottom:18px;overflow-wrap:anywhere}h1{margin:0 0 10px;font-size:22px;line-height:1.3}header h1,header p{unicode-bidi:plaintext}header p{margin:0;color:var(--muted)}header p.from{color:var(--text);font-weight:600}ul{list-style:none;margin:0 -10px 18px;padding:0}li a,li span{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:7px;color:inherit;text-decoration:none;font-size:14px}li a:hover{background:var(--soft)}li svg{width:20px;height:20px;flex:none}li b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}li small{flex:none;color:var(--muted);font-size:12px}.frame{contain:layout paint;overflow-x:auto;border-top:1px solid var(--line)}.dark .frame{border-radius:8px}.body{padding-top:18px;font-size:14px}.dark .own{padding:18px;background:#fff;color:#1f1f23;color-scheme:light}@media print{html{background:none}body{box-shadow:none;margin:0;width:auto;padding:0}.frame{overflow:visible}}"
 
 /// What kind of picture a part is, or "". Not every program says it's one.
 priv fn picture_kind(p: inside.Part) -> str {
@@ -149,10 +150,10 @@ pub fn letter_of(m: inside.Mail) -> Letter {
     if m.cc != "" { head.push("<p>Cc ${no_html(m.cc)}</p>") }
     if m.date.is_some() { head.push(WHEN) }
     let list = ""
-    for i in 0..m.parts.len() { if m.parts[i].in_pieces { list.push("<li><span>${file_svg(file_art(names[i]))}${no_html(names[i])}<small>Can't be opened here</small></span></li>") } else if !shown[i] { list.push("<li><a href=\"file-$i/${in_url(names[i])}\">${file_svg(file_art(names[i]))}${no_html(names[i])}<small>${size_text(m.parts[i].data.len())}</small></a></li>") } }
+    for i in 0..m.parts.len() { if m.parts[i].in_pieces { list.push("<li><span>${file_svg(file_art(names[i]))}<b>${no_html(names[i])}</b><small>Can't be opened here</small></span></li>") } else if !shown[i] { list.push("<li><a href=\"file-$i/${in_url(names[i])}\">${file_svg(file_art(names[i]))}<b>${no_html(names[i])}</b><small>${size_text(m.parts[i].data.len())}</small></a></li>") } }
     if list != "" { head.push("<ul>$list</ul>") }
     let policy = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"
-    let page = "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\"><title>${no_html(m.subject)}</title><style>${letter_font("400", FIGTREE)}${letter_font("600 900", FIGTREE_STRONG)}$LETTER_STYLE</style></head><body><header>$head</header><div class=\"frame\"><div><template shadowrootmode=\"open\">$LEFT_OUT$body</template></div></div></body></html>"
+    let page = "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"$policy\"><title>${no_html(m.subject)}</title><style>${letter_font("400", FIGTREE)}${letter_font("600 900", FIGTREE_STRONG)}$LETTER_STYLE</style></head><body><header>$head</header><div class=\"frame\"><div class=\"body${if m.html == "" { "" } else { " own" }}\"><template shadowrootmode=\"open\">$LEFT_OUT$body</template></div></div></body></html>"
     Letter { page: page, sent: m.date, no_zone: m.no_zone, parts: [p.clone() for p in m.parts], names: names }
 }
 
@@ -205,8 +206,13 @@ pub fn lay_letter(mut s: State) -> Option<str> needs { std.sys.Clock, std.sys.Fs
     let to = copy_place(mut s, "message.html")
     l.dir = dir_name(to)
     let when = match l.sent { .Some(d) => sent_text(std.time.Timestamp { ns: std.num.clamp(d, -8000000000, 8000000000) * 1000000000 }, l.no_zone), .None => "" }
-    let ok: Option<()> = try write_copy_at(to, std.bytes.of_str(l.page.replace(WHEN, if when == "" { "" } else { "<p>$when</p>" })).view_of(), "")
-    for i in 0..l.parts.len() { if l.page.contains("file-$i/") && picture_kind(l.parts[i]) != "" && l.parts[i].id != "" { let _: Option<()> = try write_copy_at(part_path(l, i), l.parts[i].data.view_of(), INTERNET) } }
+    let ok: Option<()> = try write_copy_at(to, std.bytes.of_str(l.page.replace("<html>", if s.dark { "<html class=\"dark\">" } else { "<html>" }).replace(WHEN, if when == "" { "" } else { "<p>$when</p>" })).view_of(), "")
+    // The browser only follows a link to a file that's there, so what isn't shown is there without what's in it.
+    for i in 0..l.parts.len() {
+        if !l.page.contains("file-$i/") { continue }
+        let shown = picture_kind(l.parts[i]) != "" && l.parts[i].id != ""
+        let _: Option<()> = try write_copy_at(part_path(l, i), l.parts[i].data.view_of()[..if shown { l.parts[i].data.len() } else { 0 }], INTERNET)
+    }
     s.letter = .Some(move l)
     if ok.is_some() { .Some(to) } else { .None }
 }
@@ -238,10 +244,23 @@ pub fn unpack_trouble(e: inside.Error, name: str) -> str {
     }
 }
 
-pub const PACK_ROW: f32 = 34.0
+/// The page a zip's files are on, as the original has it: how wide, the room around it and in it, and its rows.
+const PACK_W: f32 = 820.0
+priv const PACK_AROUND: f32 = 24.0
+priv const PACK_INSIDE: f32 = 40.0
+const PACK_ROW: f32 = 36.0
+priv const PACK_HEAD: f32 = 37.0
 
-pub fn pack_h(s: State, p: Pack) -> f32 { 2.0 * SHELF + p.rows.len().to_f32() * PACK_ROW + DOCK_UP_ROOM }
-priv const DOCK_UP_ROOM: f32 = 10.0
+priv fn row_high(p: Pack, k: u64) -> f32 { if p.rows[k] is .Folder { .. } { PACK_HEAD } else { PACK_ROW } }
+
+/// Where row `k` starts, from the top of the page.
+fn row_top(p: Pack, k: u64) -> f32 {
+    let y = PACK_INSIDE
+    for i in 0..k { y += row_high(p, i) }
+    y
+}
+
+pub fn pack_h(s: State, p: Pack) -> f32 { 2.0 * PACK_AROUND + PACK_INSIDE + row_top(p, p.rows.len()) }
 
 pub fn pack_scroll(mut s: State, dy: f32) {
     let .Some(p) = std.mem.take(mut s.pack) else { return }
@@ -249,44 +268,68 @@ pub fn pack_scroll(mut s: State, dy: f32) {
     s.pack = .Some(move p)
 }
 
-/// Goes to the next file in the list, past the folders' names.
-pub fn pack_step(mut s: State, down: bool) {
+/// Goes `by` files on in the list, or back, past the folders' names.
+pub fn pack_step(mut s: State, by: i64) {
     let .Some(p) = std.mem.take(mut s.pack) else { return }
-    let k = p.on
-    loop {
-        if down { if k + 1 >= p.rows.len() { break }; k += 1 } else { if k == 0 { break }; k -= 1 }
-        if p.rows[k] is .File { .. } { p.on = k; break }
+    let files: Vec<u64> = [k for k in 0..p.rows.len() if p.rows[k] is .File { .. }]
+    if files.len() > 0 {
+        let at: i64 = -1
+        if p.on is .Some(on) { for i in 0..files.len() { if files[i] == on { at = i.to_i64() } } }
+        let k = files[std.num.clamp(if at < 0 && by < 0 { 0 } else { at + by }, 0, files.len().to_i64() - 1).to_u64()]
+        p.on = .Some(k)
+        let y = PACK_AROUND + row_top(p, k)
+        if y - PACK_HEAD < p.scroll { p.scroll = std.f32.max(y - PACK_HEAD - 12.0, 0.0) }
+        if y + PACK_ROW + 12.0 > p.scroll + viewer_h(s) { p.scroll = y + PACK_ROW + 12.0 - viewer_h(s) }
+        if k == files[0] { p.scroll = 0.0 }
     }
-    let y = SHELF + p.on.to_f32() * PACK_ROW
-    if y < p.scroll + SHELF { p.scroll = std.f32.max(y - SHELF - PACK_ROW, 0.0) }
-    if y + PACK_ROW + 12.0 > p.scroll + viewer_h(s) { p.scroll = y + PACK_ROW + 12.0 - viewer_h(s) }
     s.pack = .Some(move p)
+    pack_scroll(mut s, 0.0)
+}
+
+/// A name that fits, with its middle left out if need be.
+priv fn within(name: str, size: f32, w: f32) -> str {
+    let n = letters_in(name)
+    let out = name.clone()
+    while n > 8 && said_wide(out, size) > w { n -= 1; out = cut(name, n) }
+    from_left(out)
 }
 
 pub fn pack_view(s: State, p: Pack, mut v: ui.View<Msg>, l: Look) {
-    let w = std.f32.min(660.0, viewer_w(s) - 40.0)
-    let left = snap(s, (viewer_w(s) - w) / 2.0)
-    v.stack("pack", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
+    v.stack("pack", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if p.rows.is_empty() {
-            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("say", "This zip is empty.", text_of_size(mut v, 14.0, l.muted)) }
+            v.col("none", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                icon(mut v, "i", LARGE, l.art, .Large, file_art(s.path))
+                v.text("say", "This zip file is empty", text_of_size(mut v, 14.0, l.muted))
+            }
             return
         }
-        let first = std.num.min((std.f32.max(p.scroll - SHELF, 0.0) / PACK_ROW).to_u64(), p.rows.len() - 1)
-        let end = std.num.min(first + (viewer_h(s) / PACK_ROW).to_u64() + 3, p.rows.len())
-        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, SHELF + first.to_f32() * PACK_ROW - p.scroll), sticky: .None, count: p.rows.len() }
+        let w = snap(s, std.f32.min(PACK_W, viewer_w(s) - 2.0 * PACK_AROUND))
+        let left = snap(s, (viewer_w(s) - w) / 2.0)
+        let pad: f32 = if w < PACK_W { 24.0 } else { 56.0 }
+        let long = w - 2.0 * pad + 20.0
+        // Of the page only what's in view, as it can be very long.
+        let top = std.f32.max(PACK_AROUND - p.scroll, -20.0)
+        let bottom = std.f32.min(pack_h(s, p) - PACK_AROUND - p.scroll, viewer_h(s) + 20.0)
+        v.row("page", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left, top: snap(s, top) } }) { mut v => v.rect("paper", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: std.f32.max(bottom - top, 0.0) }, style: v.style(ui.Style { bg: .Some(if s.dark { ui.Color.from_rgb(0x232328, 1.0) } else { ui.Color.from_rgb(0xffffff, 1.0) }), shadow_blur: 5.0, shadow_dy: 1.0, shadow_alpha: 0.18 }) }) }
+        let first: u64 = 0
+        let y = PACK_AROUND + PACK_INSIDE - p.scroll
+        while first + 1 < p.rows.len() && y + row_high(p, first) <= 0.0 { y += row_high(p, first); first += 1 }
+        let end = std.num.min(first + (viewer_h(s) / PACK_ROW).to_u64() + 2, p.rows.len())
+        let at = ui.ListAt { first: first, end: end, anchor: first, top: snap(s, y), sticky: .None, count: p.rows.len() }
         v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
             for k in first..end {
-                v.row_ix(k, ui.Box { h: .Fixed { pt: PACK_ROW }, pad: ui.Insets { left: left } }) { mut v =>
+                v.row_ix(k, ui.Box { h: .Fixed { pt: row_high(p, k) }, pad: ui.Insets { left: snap(s, left + pad - 10.0) } }) { mut v =>
                     match p.rows[k] {
-                        .Folder { name } => v.col("f", ui.Box { w: .Fixed { pt: w }, h: .Fill, justify: .End, pad: ui.Insets.xy(10.0, 5.0) }) { mut v => v.text("n", shorten(name, 80), text_of_size(mut v, 12.5, l.muted)) }
+                        .Folder { name } => v.col("f", ui.Box { w: .Fixed { pt: long }, h: .Fill, justify: .End, pad: ui.Insets.xy(10.0, 4.0) }) { mut v => v.text("n", within(name, 13.0, long - 20.0), strong_of(mut v, 13.0, l.muted)) }
                         .File { i } => {
                             let f = p.files[i]
-                            let on = k == p.on
-                            act(mut v, "b", .None, base_name(f.name), .One { on: on }, false, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PACK_ROW - 2.0 }, gap: 9.0, align: .Center }, ui.Style { radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.hover) } else { .None }, hover_bg: .Some(l.hover), opacity: if f.locked { 0.55 } else { 1.0 }, clip_children: true }, .PackOpen { row: k }) { mut v =>
-                                file_icon(mut v, "i", file_art(f.name), l)
-                                v.text("n", shorten(base_name(f.name), 62), text_of_size(mut v, 13.0, l.text))
+                            let on = p.on == .Some(k)
+                            let size = if f.locked { "Locked with a password" } else { size_text(f.size) }
+                            act(mut v, "b", .None, base_name(f.name), .One { on: on }, false, ui.Box { w: .Fixed { pt: long }, h: .Fixed { pt: PACK_ROW }, gap: 10.0, align: .Center }, ui.Style { radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), bg: if on { .Some(l.soft) } else { .None }, hover_bg: .Some(l.soft), clip_children: true }, .PackOpen { row: k }) { mut v =>
+                                v.row("k", ui.Box { w: .Fixed { pt: 20.0 }, h: .Hug, justify: .Center }) { mut v => file_icon(mut v, "i", file_art(f.name), l) }
+                                v.text("n", within(base_name(f.name), 14.0, long - 60.0 - said_wide(size, 12.0)), text_of_size(mut v, 14.0, l.text))
                                 v.space()
-                                v.text("s", if f.locked { "Locked" } else { size_text(f.size) }, text_of_size(mut v, 12.0, l.muted))
+                                v.text("s", size, text_of_size(mut v, 12.0, l.muted))
                             }
                         }
                     }
