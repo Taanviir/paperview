@@ -8,7 +8,7 @@ A small Windows and Linux app for reading Word documents, PDFs, slides, spreadsh
 
 This branch is Paperview rewritten in [Blood](https://blood-lang.org), and it isn't released. The [latest release](https://github.com/Taanviir/paperview/releases/latest) is still the older app, built on Electron. Until this one replaces it, it calls itself Paperview Blood and keeps its own folder and settings, so both can be installed.
 
-It's one 13 MB program without a browser inside. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
+It's one 16 MB program without a browser inside. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
 
 ## What it does
 
@@ -24,6 +24,7 @@ It's one 13 MB program without a browser inside. Web pages and emails are the ex
 - Moves, turns, deletes and adds the pages of a PDF, and puts PDFs together. The original stays as it is.
 - Exports documents, slides, sheets, pictures and web pages as PDF.
 - Moves, renames, hides and deletes files, and pins the folders you use most.
+- Lets Claude Code, Codex and Pi show you files and comment on them, on Windows, if you switch that on.
 
 | Markdown with a diagram | Your signature |
 | --- | --- |
