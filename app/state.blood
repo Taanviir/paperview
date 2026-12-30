@@ -673,6 +673,8 @@ pub struct State {
     pub differ_on: Option<Range> = .None
     /// What's written over it while it's compared.
     pub head: str = ""
+    /// The second file has the keyboard: it was clicked last.
+    pub keys_beside: bool = false
     /// It's what the text beside it makes, in half the window.
     pub small: bool = false
     /// `beside` holds a file of its own, not one that's compared with.
@@ -1517,6 +1519,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .TablePoint { x, y, clicks, more } => {
+            if clicks > 0 { s.keys_beside = false }
             s.side_focus = false
             let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
             point_agents(mut s, x, y)
@@ -1639,7 +1642,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.quick = .None
             s.over = .Leave(.Quit)
         }
-        .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks); if clicks > 0 { refocus(s, mut cmds) } }
+        .Point { x, y, clicks } => { if clicks > 0 { s.side_focus = false; s.keys_beside = false }; if presenting(s) { if clicks > 0 { on(mut s, .PresentStep { forward: true }, mut cmds) }; return }; point(mut s, x, y, clicks); if clicks > 0 { refocus(s, mut cmds) } }
         .PressAt { x, y, ctrl, shift, clicks } => press(mut s, x, y, ctrl, shift, clicks)
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
@@ -2046,7 +2049,7 @@ pub fn leaving(s: State) -> Option<Next> { match s.over { .Leave(n) => .Some(n.c
 
 /// What the keyboard is on: the list's row or the card. And whether it's a folder.
 /// The keyboard goes to a box, and no longer to the list.
-fn into_box(mut s: State) { s.side_focus = false; s.boxed = true }
+fn into_box(mut s: State) { s.side_focus = false; s.keys_beside = false; s.boxed = true }
 
 pub fn thing_on(s: State) -> Option<(str, bool)> {
     if s.side_focus { return match side_row(s) { .Some(i) => .Some((s.tree.rows[i].path.clone(), s.tree.rows[i].is_dir)), .None => .None } }

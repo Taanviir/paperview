@@ -706,9 +706,31 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
         x.signable = false
         s.beside.push(move x)
     }
+    s.beside[0].seen = stamp_of(path)
     s.pair = true
     fit_aside(mut s)
     settle(mut s)
+}
+
+/// Reads the second file again when another program changed it, where it was.
+priv fn renew_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk) needs { winshell.Programs, std.sys.Env, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Pictures } {
+    let (path, seen) = (s.beside[0].path.clone(), s.beside[0].seen.clone())
+    let now = stamp_of(path)
+    if now == "" || seen == "" || now == seen || s.beside[0].playing.is_some() { return }
+    if s.beside[0].web is .Some(w) && s.beside[0].letter.is_none() { let _: Option<()> = try webview.Host.reload(w.handle); s.beside[0].seen = now; return }
+    let (scroll, across, fit, zoom, keys) = (s.beside[0].scroll, s.beside[0].scroll_x, s.beside[0].fit, s.beside[0].zoom, s.keys_beside)
+    let cells: Option<(f64, f64)> = match s.beside[0].table { .Some(t) => .Some((t.x, t.y)), .None => .None }
+    start_aside(mut s, mut r, mut desk, mut second, path)
+    let .Some(o) = s.beside.try_pop() else { return }
+    o.scroll = scroll
+    o.scroll_x = across
+    o.fit = fit
+    o.zoom = zoom
+    if cells is .Some(c) { if std.mem.take(mut o.table) is .Some(t) { t.x = c.0; t.y = c.1; o.table = .Some(move t) }; slide(mut o, 0.0, 0.0) }
+    settle(mut o)
+    s.beside.push(move o)
+    s.keys_beside = keys
+    r.invalidate(.Main)
 }
 
 /// What the second file waits for: the clipboard, another sheet, or a file one of its links leads to.
@@ -1919,6 +1941,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     for (face, spec) in lettering() { r.font(face, spec) }
     if slanted() is .Some(file) { r.font(SLANTED, file) }
     r.font(HEAVY, page_bold() ?? "Segoe UI Bold")
+    let beside_at = std.perf.now_ns()
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
         r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
@@ -2160,6 +2183,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
         if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files) } else { draw_pages(mut s, mut r, mut desk) }
+        if s.pair && now_at - beside_at > 1500000000 { beside_at = now_at; renew_aside(mut s, mut r, mut desk, mut second) }
         fit_aside(mut s)
         do_aside(mut s, mut second)
         if s.pair {
