@@ -267,12 +267,15 @@ priv fn stroke(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], style: svg.Stro
     let through = page.identity()
     let tol = TOL
     let unit = s
+    let alpha: u32 = 255
     let own = style
     if !k.exact && wide <= 1.5 && snap_lines(mut k.poly) { own.width = 1.0 } else {
         through = m
         tol = TOL / s
         unit = 1.0
         own.width = wide / s
+        // Many slanted lines close together, as on a map, would run into one dark patch at a full pixel each.
+        if style.width > 0.0 { alpha = (std.f64.clamp(style.width * s / wide, 0.3, 1.0) * 255.0).round().to_u32() }
         poly_clear(mut k.poly)
         flatten(cmds, page.identity(), tol, mut k.poly)
     }
@@ -283,7 +286,7 @@ priv fn stroke(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], style: svg.Stro
     if !dashed { std.mem.swap(mut k.poly, mut k.other) }
     poly_clear(mut k.poly)
     outline_into(mut k.pen, k.other, own, tol, through, mut k.poly)
-    paint_shape(mut pt, mut k, false, ink, 255)
+    paint_shape(mut pt, mut k, false, ink, alpha)
 }
 
 priv fn clip(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], rule: svg.FillRule) {

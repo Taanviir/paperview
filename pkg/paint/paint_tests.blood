@@ -81,6 +81,24 @@ test "the thinnest lines and boxes still show" {
     assert red(b, 10, 14) + red(b, 10, 15) < 300
 }
 
+/// How much ink a line `width` wide that goes `down` leaves in the middle column.
+priv fn stroke_ink(width: f64, down: f64) -> u64 fails { Error } {
+    let style = svg.StrokeStyle { width, cap: .Butt, join: .Miter, miter_limit: 10.0 }
+    let b = drawn([.Stroke { cmds: [.Move { x: 2.0, y: 4.5 }, .Line { x: 18.0, y: 4.5 + down }], style, dash: [], dash_at: 0.0, paint: ink(0, 0, 0, 255) }], 20.0, 20.0)?
+    let n: u64 = 0
+    for y in 0..20u64 { n += 255 - red(b, 10, y).to_u64() }
+    n
+}
+
+test "a slanted line thinner than a pixel is lighter, and an upright one stays clear" {
+    let whole = stroke_ink(1.0, 8.0)?
+    let half = stroke_ink(0.5, 8.0)?
+    let hair = stroke_ink(0.01, 8.0)?
+    assert half * 10 > whole * 4 && half * 10 < whole * 6
+    assert hair * 10 > whole * 2 && hair * 10 < whole * 4
+    assert stroke_ink(0.5, 0.0)? == 255
+}
+
 test "a line on the edge of a box that clips it shows at any size" {
     for i in 0..20u64 {
         let by = 1.0 + i.to_f64() * 0.05

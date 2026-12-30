@@ -132,10 +132,8 @@ priv fn jpeg(d: [u8], need: (u32, u32)) -> Option<Samples> {
     if head.format != .Jpeg { return .None }
     let px = head.w.to_u64() * head.h.to_u64()
     let options = image.JpegOptions { scale: if px > MAX_WHOLE * 16 { 1 } else if px > MAX_WHOLE * 4 { 2 } else if px > MAX_WHOLE { 4 } else { 8 } }
-    let out: Vec<u8> = []
-    if head.channels == 4 { return jpeg_ink(d, caps, options) }
-    let size = try image.decode_jpeg_into(d, caps, options, mut out)
-    let .Ok((w, h)) = size else { return .None }
+    if head.channels == 4 { return jpeg_ink(d, caps, options, px) }
+    let (out, w, h) = jpeg_pixels(d, caps, options, px)?
     let n: u64 = if head.channels == 1 { 1 } else { 3 }
     if out.len() < w.to_u64() * h.to_u64() * 4 { return .None }
     let most = (MAX_PIXELS.to_f64() / (w.to_f64() * h.to_f64())).sqrt()
@@ -159,7 +157,7 @@ priv fn jpeg(d: [u8], need: (u32, u32)) -> Option<Samples> {
 
 /// The decoder only gives CMYK already multiplied by K. Flattening K, then the other three, by
 /// zeroing their quantisers gives each part back on its own.
-priv fn jpeg_ink(d: [u8], caps: image.Caps, options: image.JpegOptions) -> Option<Samples> {
+priv fn jpeg_ink(d: [u8], caps: image.Caps, options: image.JpegOptions, px: u64) -> Option<Samples> {
     let frame: u64 = 0
     let scan: u64 = 0
     let inverted = false
@@ -181,8 +179,8 @@ priv fn jpeg_ink(d: [u8], caps: image.Caps, options: image.JpegOptions) -> Optio
     }
     if frame == 0 || scan == 0 || frame + 22 > scan { return .None }
     let tables: [u8; 4] = [d[frame + 12] & 3, d[frame + 15] & 3, d[frame + 18] & 3, d[frame + 21] & 3]
-    let (color, w, h) = flattened(d, frame, scan, tables, false, caps, options)?
-    let (black, _, _) = flattened(d, frame, scan, tables, true, caps, options)?
+    let (color, w, h) = flattened(d, frame, scan, tables, false, caps, options, px)?
+    let (black, _, _) = flattened(d, frame, scan, tables, true, caps, options, px)?
     let count = w.to_u64() * h.to_u64()
     if color.len() < count * 4 || black.len() < count * 4 { return .None }
     let gray: u32 = if inverted { 127 } else { 128 }
@@ -194,7 +192,7 @@ priv fn jpeg_ink(d: [u8], caps: image.Caps, options: image.JpegOptions) -> Optio
     .Some(Samples { w: w.to_u64(), h: h.to_u64(), n: 4, bits: 8, top: 255, stride: w.to_u64() * 4, data: out })
 }
 
-priv fn flattened(d: [u8], frame: u64, scan: u64, tables: [u8; 4], ink: bool, caps: image.Caps, options: image.JpegOptions) -> Option<(Vec<u8>, u32, u32)> {
+priv fn flattened(d: [u8], frame: u64, scan: u64, tables: [u8; 4], ink: bool, caps: image.Caps, options: image.JpegOptions, px: u64) -> Option<(Vec<u8>, u32, u32)> {
     let free: u8 = 0
     for t: u8 in [0u8, 1, 2, 3] {
         let used = if ink { t == tables[3] } else { t == tables[0] || t == tables[1] || t == tables[2] }
@@ -210,10 +208,7 @@ priv fn flattened(d: [u8], frame: u64, scan: u64, tables: [u8; 4], ink: bool, ca
     copy.push(free)
     for _ in 0..64 { copy.push(0) }
     copy.push_bytes(d[scan..])
-    let out: Vec<u8> = []
-    let size = try image.decode_jpeg_into(copy, caps, options, mut out)
-    let .Ok((w, h)) = size else { return .None }
-    .Some((out, w, h))
+    jpeg_pixels(copy, caps, options, px)
 }
 
 priv fn shrink_by(w: u64, h: u64) -> u64 {

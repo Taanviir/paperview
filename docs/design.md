@@ -9,6 +9,7 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 - **It's a viewer.** It opens a file at once and gets out of the way. Editing is there where it saves a trip to another app: signing, a PDF's text and pages, forms, text and code.
 - **Agents show and point things out.** They open a file, mark a place and leave a comment. There are no replies, threads or chat, and no list of what an agent did. Talking happens in the agent. A tool never waits for the user.
 - **New features come from real use.** Small and fast stay more important than complete.
+- **It's an alpha.** The website, the README, Settings and the notes of every release say so, until the maintainer decides it isn't one.
 
 ## Privacy
 

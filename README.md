@@ -5,6 +5,8 @@
 
 Word files, PDFs and spreadsheets each want their own program, and often a subscription. This one opens them all, on Windows and Linux. It's free, and there's no account.
 
+**Paperview is still an alpha.** Expect bugs, and keep a copy of any file you edit with it. If something goes wrong, [report it](https://github.com/Taanviir/paperview/issues/new/choose).
+
 [Try it on the website](https://taanviir.github.io/paperview/), or install it.
 
 ## Install
