@@ -212,7 +212,7 @@ priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("si
 
 priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
     let current = r.path == s.path && s.folder.is_none()
-    let on = s.side_focus && (if s.side_on == "" { current } else { s.side_on == r.path })
+    let on = list_marked(s) && (if s.side_on == "" { current } else { s.side_on == r.path })
     let mark = changed_file(s, r.path)
     let tint = match mark { .Some(f) => if f.letter == "!" || f.kind == .Deleted { l.gone } else if f.kind == .New { l.fresh } else { l.edited }, .None => if r.is_dir && s.git.folders.contains(r.path) { l.edited } else { l.text } }
     let count = if r.is_dir { match repo_at(s, r.path) { .Some(g) => g.files.len(), .None => 0 } } else { 0 }
@@ -741,8 +741,15 @@ priv fn web_page(s: State, w: Web, mut v: ui.View<Msg>, l: Look) {
         }
         return
     }
-    // On Linux the page lies over this, which shows until the page does. On Windows it lies under the window.
-    v.rect("hole", ui.Box { h: .Fill, style: v.style(if s.linux { ui.Style { bg: .Some(if s.letter.is_some() { l.bg } else { ui.Color.from_rgb(0xffffff, 1.0) }) } } else { ui.Style { vibrancy: true } }) })
+    web_hole(s, mut v, l)
+}
+
+/// The page shows through here. While it's hidden, what's behind the window would. On Linux the page lies over this,
+/// which shows until the page does.
+priv fn web_hole(s: State, mut v: ui.View<Msg>, l: Look) {
+    let bare = web_place(s).visible && !s.linux
+    let paper = web_place(s).visible && s.letter.is_none()
+    v.rect("hole", ui.Box { h: .Fill, style: v.style(if bare { ui.Style { vibrancy: true } } else { ui.Style { bg: .Some(if paper { ui.Color.from_rgb(0xffffff, 1.0) } else { l.bg }) } }) })
 }
 
 priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
@@ -775,7 +782,7 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
 
 priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     let c = f.cards[i]
-    let on = i == f.on && !s.side_focus
+    let on = i == f.on && !list_marked(s)
     let picked = f.picked.contains(c.path)
     let target = c.is_dir && drop_on(s) == c.path
     let now = on || picked || c.path == s.path
@@ -1438,7 +1445,7 @@ fn side_keys(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Something of Paperview's is open that's typed in, or used with the keys.
-pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || s.boxed || s.find.is_some() || s.side_focus || s.sheet != .None || web_asks(s).is_some() }
+pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || in_box(s) || s.find.is_some() || on_list(s) || s.sheet != .None || web_asks(s).is_some() }
 
 /// A menu, over a clear sheet that closes it.
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
@@ -1585,12 +1592,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         dock_view(s, mut v, l)
         // A browser sets what's in a dialog in plain black or white.
         let over = Look { text: ui.Color.from_rgb(if s.dark { 0xffffff } else { 0x000000 }, 1.0), ..l }
-        if s.tool is .Sign(p) { signature_pad(s, p, mut v, over) }
         if s.sheet is .Settings { .. } { settings_view(s, mut v, over) } else if s.sheet is .Keys { .. } { keys_view(s, mut v, over) }
         if web_asks(s) is .Some(d) { web_ask(s, d, mut v, over) }
         if s.find is .Some(f) { find_view(s, f, mut v, l) }
         if side_shown(s) && is_narrow(s) && !presenting(s) && !in_cinema(s) { side_drawer(s, mut v, l) }
-        if s.tip is .Some(t) { if t.shown && !is_modal(s) { tip_view(s, t, mut v, l) } }
+        if s.over is .Sign(p) { signature_pad(s, p, mut v, over) }
+        if s.tip is .Some(t) { if t.shown && (!is_modal(s) || s.over is .Sign(_)) { tip_view(s, t, mut v, l) } }
         if s.frame.over && !is_modal(s) { drop_view(s, mut v, l) }
         if toast_of(s) != "" {
             let t = toast_box(s)
@@ -1622,7 +1629,7 @@ priv fn drop_view(s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// What fills the window beside the list and under the bars.
 fn content(s: State, mut v: ui.View<Msg>, l: Look) {
-    if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); v.rect("hole", ui.Box { h: .Fill, style: v.style(ui.Style { vibrancy: true }) }) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
+    if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); web_hole(s, mut v, l) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
 }
 
 /// The keys while a menu or a dialog is open: its own, and none of what's behind it.
@@ -1654,7 +1661,6 @@ fn sheet_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     v.key(.Escape, ui.Mods {}, .Escape)
     tab_keys(mut v)
-    if s.tool is .Sign(_) { v.key(.Enter, ui.Mods {}, .PadDone); return }
     v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
     v.key(.F { n: 1 }, ui.Mods {}, .AtOnce { what: .Keys })
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
@@ -1666,7 +1672,7 @@ priv fn pdf_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     v.key(.Char { ch: 'b' }, ctrl, .Pdf { act: .Bold })
     v.key(.Char { ch: 'i' }, ctrl, .Pdf { act: .Italic })
-    if is_typing(s) || s.boxed { return }
+    if is_typing(s) || in_box(s) { return }
     v.key(.Char { ch: 'h' }, ctrl, .Pdf { act: .Replace })
     v.key(.Char { ch: 'y' }, ctrl, .Pdf { act: .Redo })
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Pdf { act: .Redo })
@@ -1718,12 +1724,12 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.F { n: n }, ui.Mods {}, plain.clone())
         v.key(.F { n: n }, ui.Mods { shift: true }, shifted.clone())
     }
-    if (s.folder.is_some() || s.side_focus) && !over(s) && !s.boxed {
+    if (s.folder.is_some() || on_list(s)) && !over(s) && !in_box(s) {
         v.key(.Char { ch: 'x' }, ctrl, .CutOn)
         v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
         if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .AtOnce { what: .Rename }) }
     }
-    if s.side_focus && s.quick.is_none() && !s.boxed {
+    if on_list(s) && s.quick.is_none() && !in_box(s) {
         side_keys(s, mut v)
     } else if s.folder.is_some() && s.quick.is_none() {
         v.key(.Space, ctrl, .CardSelect)
@@ -1741,7 +1747,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'v' }, both, .Web { ask: .Code })
     v.key(.Char { ch: 's' }, ctrl, .Save)
     v.key(.Char { ch: 'u' }, both, .ReadAloud)
-    if !s.boxed && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
+    if !in_box(s) && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
     v.key(.Escape, ui.Mods {}, .Escape)
     if !writes { v.key(.Enter, ui.Mods {}, .Enter) }
     if s.quick.is_some() { v.key(.Enter, ctrl, .QuickBeside) }
@@ -1759,7 +1765,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Left, ctrl, .AloudStep { forward: false })
         v.key(.Right, ctrl, .AloudStep { forward: true })
     }
-    if s.playing.is_some() && !over(s) && s.folder.is_none() && !s.side_focus && !s.boxed {
+    if s.playing.is_some() && !over(s) && s.folder.is_none() && !on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'f' }, ui.Mods {}, .Cinema)
         v.key(.Char { ch: 'm' }, ui.Mods {}, .Player { ask: .Mute })
         v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
@@ -1769,9 +1775,9 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.End, ui.Mods {}, .Edge { end: true })
         for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
         for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
-    } else if s.side_focus && !s.boxed {
+    } else if on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
-    } else if s.boxed {
+    } else if in_box(s) {
         // A box of one line has no use for these.
         if s.find.is_some() && s.edit.is_none() && s.web.is_none() && s.quick.is_none() {
             v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
