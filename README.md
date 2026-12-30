@@ -3,9 +3,9 @@
   <img src="docs/images/banner-paper.png" alt="Paperview opens files">
 </picture></a>
 
-Word files, PDFs and spreadsheets each want their own program, and often a subscription. This one opens them all, on Windows and Linux. It's free, and there's no account.
+One free app for Word documents, PDFs, Excel spreadsheets, PowerPoint slides, photos and videos, on Windows and Linux. You don't need Microsoft Office or an account.
 
-**Paperview is still an alpha.** Expect bugs, and keep a copy of any file you edit with it. If something goes wrong, [report it](https://github.com/Taanviir/paperview/issues/new/choose).
+**This is an alpha version.** Expect bugs, and keep a copy of any file you edit with it. If something goes wrong, [report it](https://github.com/Taanviir/paperview/issues/new/choose).
 
 [Try it on the website](https://taanviir.github.io/paperview/), or install it.
 
@@ -33,7 +33,7 @@ That gets the newest version from GitHub, checks that it arrived whole, and inst
 - Edits PDFs: change the text on the page, white things out, draw, highlight, and add links and form fields. It fills in forms too.
 - Edits text, code and Markdown, with the result beside the text.
 - Shows any two files side by side. It compares two versions of one, and shows what changed since the last Git commit. It can also keep earlier versions of your documents.
-- Reads documents aloud in English, on your PC.
+- Reads documents aloud in English, on your computer.
 - Moves, turns, deletes and adds the pages of a PDF, and puts PDFs together. The original stays as it is.
 - Exports documents, slides, sheets, pictures and web pages as PDF.
 - Moves, renames, hides and deletes files, and pins the folders you use most.
@@ -45,7 +45,7 @@ That gets the newest version from GitHub, checks that it arrived whole, and inst
 
 ## What it doesn't do
 
-It doesn't edit Word or Excel files, and it doesn't open the old .doc and .ppt ones. Your files stay on your PC: [when it goes online](https://taanviir.github.io/paperview/privacy.html).
+It doesn't edit Word or Excel files, and it doesn't open the old .doc and .ppt ones. Your files stay on your computer: [when it goes online](https://taanviir.github.io/paperview/privacy.html).
 
 ## How it's made
 

@@ -27,6 +27,7 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 - Nothing moves when something else appears. Nothing gets bolder when it's picked.
 - One filled button in a view. Cancel comes before the button that does it, and Enter never deletes.
 - A new part looks like what's beside it. Change one thing at a time, and look at it in light and dark, with long names, with nothing in it, and in a narrow window.
+- On the website: Paperview is an app, a file is named by its kind (Word document, Excel spreadsheet), and someone who has never heard of it has to understand each line. Try it with held keys, a short window and a phone before showing it.
 - It has to feel right, not only work: try small turns of the wheel, pinching, dragging and hovering.
 
 ## The website, and how Paperview shows itself

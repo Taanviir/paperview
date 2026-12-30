@@ -48,21 +48,24 @@ const live = [...document.querySelectorAll('.raw p')].filter((_, i) => [0, 5, 6]
 if (!still) setInterval(() => { if (document.hidden) return; for (const n of live) { if (n.parentElement.parentElement.style.visibility !== 'visible') continue; for (let k = 0; k < 14; k++) { const i = Math.floor(Math.random() * (n.length / 3)) * 3 + 1; n.replaceData(i, 2, Math.floor(Math.random() * 256).toString(16).padStart(2, '0')); } } }, 90);
 
 // ---------- the window ----------
-const HINTS = ['Scroll, or pick a file', 'A PDF. Drag this window aside to see its code', 'A Word document. Sign on the line', 'A spreadsheet. Drag over the numbers', 'Slides. Click for the next one', 'A picture', 'A video. Press Play', 'A text file. Tick what you have packed', 'Paperview for Windows and Linux'];
+const KINDS = [, ['PDF'], ['Word', 'document'], ['Excel', 'spreadsheet'], ['PowerPoint', 'slides'], ['Photo'], ['Video'], ['Notes']];
+const title = (i) => `<b>${KINDS[i].join(' ')}</b><span>${FILES[i][0]}</span>`;
+const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is the code inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
 const glass = $('glass'), seen = $('seen');
 let now = { w: 80, h: 80, x: 0, y: 0 }, held = null, at0 = -1;
 let jump = null;
-// To the file beside it by scrolling. Further away it goes there at once, without the ones between flashing by.
+const near = (i) => Math.min(FILES.length - 1, Math.max(0, i));
+const aim = () => (jump ? jump.to : near(Math.round(scrollY / innerHeight)));
+// Moves by itself instead of the browser's smooth scrolling, which starts over with every repeat of a held key.
 function go(i) {
-  if (still || Math.abs(i - at0) < 2) return scrollTo({ top: i * innerHeight, behavior: still ? 'auto' : 'smooth' });
-  jump = { from: at0, to: i, since: performance.now() };
+  if (i === aim()) return;
+  if (!still) jump = { from: at0, to: i, since: performance.now() };
   scrollTo({ top: i * innerHeight, behavior: 'instant' });
 }
-const tabs = FILES.map(([name, end], i) => {
-  if (i === 0 || i === FILES.length - 1) return null;
+const tabs = FILES.map(([name], i) => {
+  if (!KINDS[i]) return null;
   const b = document.createElement('button');
-  b.type = 'button'; b.title = name;
-  b.innerHTML = `<i>${name.slice(0, -end.length)}</i>${end}`;
+  b.type = 'button'; b.title = name; b.textContent = KINDS[i][0];
   b.onclick = () => go(i);
   $('files').append(b);
   return b;
@@ -71,7 +74,19 @@ $('begin').onclick = () => (phone ? document.querySelectorAll('.card')[1].scroll
 $('bar').onpointerdown = (e) => { held = { x: e.clientX - now.x, y: e.clientY - now.y }; $('bar').setPointerCapture(e.pointerId); };
 $('bar').onpointermove = (e) => { if (held) { now.x = e.clientX - held.x; now.y = e.clientY - held.y; } };
 $('bar').onpointerup = $('bar').onpointercancel = () => (held = null);
-addEventListener('keydown', (e) => { if (phone || document.querySelector('dialog[open]')) return; const d = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1 }[e.key]; if (d) { e.preventDefault(); go(Math.min(FILES.length - 1, Math.max(0, at0 + d))); } });
+const KEYS = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1, Home: -99, End: 99 };
+addEventListener('keydown', (e) => {
+  if (phone || document.querySelector('dialog[open]')) return;
+  let by = KEYS[e.key];
+  if (e.key === ' ' && !e.target.closest('button, a, input, [role=button]')) by = e.shiftKey ? -1 : 1;
+  if (e.metaKey && /^Arrow(Up|Down)$/.test(e.key)) by *= 99;
+  // The rest, such as Alt and an arrow to go back, is the browser's.
+  else if (e.altKey || e.metaKey || (e.ctrlKey && !/^(Home|End)$/.test(e.key))) return;
+  if (!by) return;
+  e.preventDefault();
+  // A held key goes on once the file it went to is there.
+  if (!(e.repeat && jump)) go(near(aim() + by));
+});
 glass.addEventListener('focusin', (e) => { if (phone) return; glass.scrollTop = 0; const s = e.target.closest('section'); if (s && e.target.matches(':focus-visible')) go([...seen.children].indexOf(s)); });
 const pages = [...seen.children];
 const FOOT = 62, HEAD = 58;
@@ -105,7 +120,7 @@ function frame(t) {
   const i = part < .5 ? from : to;
   if (i === at0) return;
   at0 = i;
-  $('bar').textContent = tabs[i] ? FILES[i][0] : 'Paperview';
+  $('bar').innerHTML = KINDS[i] ? title(i) : '<b>Paperview</b>';
   $('hint').textContent = HINTS[i];
   tabs.forEach((b, n) => b && (n === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
 }
@@ -113,11 +128,11 @@ if (phone) stack(); else requestAnimationFrame(frame);
 
 // On a phone: a stretch of each file's code, and its window over it.
 function stack() {
-  HINTS.splice(0, HINTS.length, '', 'A PDF', 'A Word document. Sign with your finger', 'A spreadsheet. Tap numbers to add them up', 'Slides. Tap for the next one', 'A picture', 'A video', 'A text file. Tick what you have packed', '');
+  HINTS.splice(0, HINTS.length, '', "Behind this page is the code inside the file. Paperview turns it into this.", 'Try it: sign with your finger', 'Try it: tap numbers to add them up', 'Try it: tap for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', '');
   pages.forEach((page, i) => {
     const card = document.createElement('section'), win = document.createElement('div');
     card.className = 'card'; win.className = 'win';
-    if (tabs[i]) win.append(Object.assign(document.createElement('h2'), { className: 'name', textContent: FILES[i][0] }));
+    if (tabs[i]) win.append(Object.assign(document.createElement('h2'), { className: 'name', innerHTML: title(i) }));
     page.className += ' page'; win.append(page);
     if (HINTS[i]) win.append(Object.assign(document.createElement('p'), { className: 'tell', textContent: HINTS[i] }));
     card.append(raws[i], win); document.querySelector('main').before(card);
@@ -141,12 +156,12 @@ ink.onpointerup = ink.onpointercancel = () => (pen = null);
 const ROWS = [['What', 'Who paid', 'Amount', 'Each'], ['Train, there and back', 'Mia', 108, 36], ['Cabin, two nights', 'Sam', 240, 80], ['Boat for the day', 'Leo', 90, 30], ['Food', 'Mia', 75, 25], ['Ice cream', 'Everyone', 27, 9]];
 $('grid').innerHTML = `<table><tr><th></th>${[...'ABCD'].map((c) => `<th>${c}</th>`).join('')}</tr>${ROWS.map((r, y) => `<tr><th>${y + 1}</th>${r.map((v) => `<td${typeof v === 'number' ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</table>`;
 const cells = [...document.querySelectorAll('.n')]; let from = -1;
-const pick = (a, b) => { const [ax, ay, bx, by] = [a % 2, a >> 1, b % 2, b >> 1]; let s = 0; cells.forEach((c, i) => { const on = i % 2 >= Math.min(ax, bx) && i % 2 <= Math.max(ax, bx) && i >> 1 >= Math.min(ay, by) && i >> 1 <= Math.max(ay, by); c.classList.toggle('on', on); if (on) s += +c.textContent; }); $('hint').textContent = 'Sum ' + s; };
+const pick = (a, b) => { const [ax, ay, bx, by] = [a % 2, a >> 1, b % 2, b >> 1]; let s = 0; cells.forEach((c, i) => { const on = i % 2 >= Math.min(ax, bx) && i % 2 <= Math.max(ax, bx) && i >> 1 >= Math.min(ay, by) && i >> 1 <= Math.max(ay, by); c.classList.toggle('on', on); if (on) s += +c.textContent; }); $('hint').textContent = 'Total: ' + s; };
 if (phone) $('grid').onclick = (e) => {
   if (!cells.includes(e.target)) return;
   e.target.classList.toggle('on');
   const on = cells.filter((c) => c.classList.contains('on'));
-  $('grid').closest('.win').querySelector('.tell').textContent = on.length ? 'Sum ' + on.reduce((n, c) => n + +c.textContent, 0) : HINTS[3];
+  $('grid').closest('.win').querySelector('.tell').textContent = on.length ? 'Total: ' + on.reduce((n, c) => n + +c.textContent, 0) : HINTS[3];
 };
 else $('grid').onpointerdown = (e) => { from = cells.indexOf(e.target); if (from >= 0) { e.preventDefault(); pick(from, from); } };
 $('grid').onpointerover = (e) => { const i = cells.indexOf(e.target); if (from >= 0 && i >= 0) pick(from, i); };
@@ -168,8 +183,8 @@ var size = () => { fit(); paint($('photo'), 6); paint($('film'), time * 2); };
 const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
 const show = (e, id) => { e?.preventDefault(); $(id).showModal(); };
 for (const a of document.querySelectorAll('[data-linux]')) a.onclick = (e) => show(e, 'linux');
-for (const a of document.querySelectorAll('[data-get]')) { if (linux) { a.textContent = 'Get it for Linux'; a.href = '#linux'; } a.onclick = (e) => show(e, linux ? 'linux' : 'windows'); }
-if (linux) for (const a of document.querySelectorAll('[data-linux]')) { a.textContent = 'For Windows'; a.href = '#windows'; a.onclick = (e) => show(e, 'windows'); }
+for (const a of document.querySelectorAll('[data-get]')) { if (linux) { a.textContent = 'Download for Linux'; a.href = '#linux'; } a.onclick = (e) => show(e, linux ? 'linux' : 'windows'); }
+if (linux) for (const a of document.querySelectorAll('[data-linux]')) { a.textContent = 'Download for Windows'; a.href = '#windows'; a.onclick = (e) => show(e, 'windows'); }
 // It doesn't run on a phone, so the page goes to a computer instead.
 if (phone && !/Windows|X11|CrOS/.test(navigator.userAgent)) for (const a of document.querySelectorAll('[data-get]')) {
   a.textContent = 'Send to my computer'; a.href = location.pathname; a.setAttribute('role', 'button');
