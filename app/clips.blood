@@ -1,0 +1,24 @@
+/// Videos and sounds in slides: one that's clicked is taken out and played as a file out of a zip is.
+namespace paperview
+
+/// The video or sound that a link in the slides at `deck` leads to, as the file holds it.
+pub fn clip_in(deck: str, url: str) -> Option<inside.Packed> needs { std.sys.Fs } {
+    let part = url[std.num.min(slides.CLIP.len(), url.len())..].lower()
+    let got: Option<inside.Listing> = try inside.list_zip(deck)
+    let .Some(l) = move got else { return .None }
+    for f in l.files { if f.name.lower() == part { return .Some(f.clone()) } }
+    .None
+}
+
+/// What the crew has to do to play it, or nothing, with the reason in the window's message.
+pub fn take_clip(mut s: State, url: str, beside: bool) -> Option<Job> needs { std.sys.Fs } {
+    if s.looking || s.unpacking != "" || beside && !s.pair { return .None }
+    let from = if beside { s.beside[0].path.clone() } else { s.path.clone() }
+    let .Some(f) = clip_in(from, url) else { s.toast = "This isn't in the file any more, so it can't be played."; return .None }
+    if kind_of(f.name) != .Media { s.toast = "Paperview can't play ${ext_of(f.name).upper()} files."; return .None }
+    let to = copy_place(mut s, safe_name(f.name))
+    s.unpack_beside = beside
+    s.unpacking = to.clone()
+    s.toast = ""
+    .Some(.Unpack { zip: from, file: f, to: to })
+}

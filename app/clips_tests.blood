@@ -1,0 +1,24 @@
+namespace paperview
+
+test "a click on a video in slides takes it out to be played, and leads back" {
+    provide { std.sys.MemFs, winshell.Programs.None } {
+        let z = zip.Archive.new()
+        z.put("ppt/media/film.mp4", b"film"[..], .Stored)?
+        z.put("ppt/media/film.wmv", b"old"[..], .Stored)?
+        std.sys.Fs.make_dir_all("/m")?
+        std.sys.Fs.write_atomic("/m/a.pptx", z.to_bytes().view_of())?
+        let s = State { path: "/m/a.pptx", copies: "/tmp/copies" }
+        follow_link(mut s, "#media=ppt/media/film.mp4")
+        assert s.todo == [Todo.Clip { url: "#media=ppt/media/film.mp4", beside: false }]
+        let got = take_clip(mut s, "#media=ppt/media/film.mp4", false)
+        assert s.unpacking == "/tmp/copies/1/film.mp4" && s.toast == ""
+        if got is .Some(.Unpack { zip: from, file, to }) {
+            assert from == "/m/a.pptx" && to == s.unpacking && inside.take_out(from, file)? == [102u8, 105, 108, 109]
+        } else { assert false }
+        s.unpacking = ""
+        // Neither what can't be played nor what isn't there is taken out.
+        for name in ["ppt/media/film.wmv", "ppt/slides/slide1.xml", "../../x.mp4", ""] { assert take_clip(mut s, "#media=$name", false).is_none() && s.toast != "" && s.unpacking == "" }
+        s.looking = true
+        assert take_clip(mut s, "#media=ppt/media/film.mp4", false).is_none()
+    }
+}
