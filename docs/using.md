@@ -27,7 +27,7 @@ Slides use the fonts that came inside the file.
 
 Videos and sounds in slides have a play sign. Click one and it opens in the player. **Back to** at the left leads to the slides again.
 
-Paperview colours code in about 40 languages, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
+Paperview colours code in about 45 languages, LaTeX, Pug, Clojure and Erlang among them, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
 
 Moving GIF, WebP and PNG pictures play. In an SVG, effects other than blurs and shadows are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
 
