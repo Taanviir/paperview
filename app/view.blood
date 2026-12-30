@@ -395,23 +395,14 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
     v.col("viewer", ui.Box { style: st, h: .Fill }) { mut v =>
         if s.leaves.is_empty() {
             if s.password is .Some(typed) {
-                quiet(s, file_art(s.path), if s.note == "" { "This PDF needs a password" } else { s.note.clone() }, mut v, l) { mut v =>
-                    v.stack("secret", ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 29.0 } }) { mut v =>
-                        // The letters are there, unseen, under a dot for each.
-                        let hidden = typed != ""
-                        type_box(s, .Password, "password", "Password", typed, .Fixed { pt: 220.0 }, 29.0, if hidden { v.style(ui.Style { bg: .Some(l.pop), radius: 6.0, border: .Some(l.line), pressed_border: .Some(l.accent), border_w: 1.0, color: .Some(ui.Color.clear()), caret_ink: .Some(ui.Color.clear()), pad: ui.Insets.xy(9.0, 6.0) }) } else { field_style(mut v, l, "") }, mut v)
-                        if hidden { v.row("dots", ui.Box { h: .Fill, align: .Center, gap: 1.0, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                            v.text("d", "•".repeat(std.num.min(letters_in(typed), 26)), text_of_size(mut v, 13.0, l.text))
-                            if s.boxed { v.rect("caret", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { bg: .Some(l.text) }) }) }
-                            v.decorative()
-                        } }
-                    }
+                quiet_page(s, "locked", file_art(s.path), if s.note == "" { "This PDF needs a password" } else { "That isn't the password" }, if s.looking { "Open it in Paperview to type it." } else { "" }, mut v, l) { mut v =>
+                    type_box(s, .Password, "password", "Password", dotted(typed), .Fixed { pt: 220.0 }, 29.0, v.style(ui.Style { bg: .Some(l.pop), radius: 6.0, border: .Some(l.line), pressed_border: .Some(l.accent), border_w: 1.0, color: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0) }), mut v)
                     primary(mut v, "unlock", "Open", l, .Enter)
                 }
                 return
             }
             if s.path != "" {
-                quiet(s, file_art(s.path), s.note, mut v, l) { mut v =>
+                quiet_page(s, "empty", file_art(s.path), cannot_open(s.path), s.note, mut v, l) { mut v =>
                     word(mut v, "usual", "Open in its usual app", l, .OpenUsual { path: s.path.clone() })
                     word(mut v, "show", in_folder(s), l, .Reveal)
                 }
@@ -467,12 +458,15 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                         // A touchpad would go through all of the slides at once.
                         if presenting(s) { .Take }
                         else if e.mods.cmd { .Send(.ZoomAt { x: e.x, y: e.y, dy: dy }) }
-                        else if e.mods.shift { .Send(.ScrollX { dx: dy * WHEEL }) }
-                        else if dx != 0.0 && dy == 0.0 { .Send(.ScrollX { dx: dx * WHEEL }) }
+                        else if e.mods.shift { .Send(.ScrollX { dx: (if dy == 0.0 { dx } else { dy }) * WHEEL }) }
+                        else if dx != 0.0 { .Send(.Pan { dx: dx * WHEEL, dy: dy * WHEEL }) }
+                        else if (dy / 24.0).round() == dy / 24.0 { .Send(.Glide { dy: dy * WHEEL }) }
                         else { .Send(.Scroll { dy: dy * WHEEL }) }
                     }
+                    .Down { button: .Left, clicks } if e.mods.shift && clicks == 1 && !s.pdf.on => .Send(.PointOn { x: e.x, y: e.y })
                     .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
-                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { .Pass }
+                    .Leave => if s.pointer == .Arrow { .Pass } else { .Send(.Pointer { over: .Arrow }) }
+                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { let over = pointer_at(s, e.x, e.y); if over == s.pointer { .Pass } else { .Send(.Pointer { over: over }) } }
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
                     .Text { .. } | .Key { .. } if is_typing(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
                     _ => .Pass
@@ -492,17 +486,27 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-/// Nothing to show: a sign, what's the matter, and what can be done about it. The first sentence says
-/// it, and the rest is quieter.
-priv fn quiet(s: State, art: u64, say: str, mut v: ui.View<Msg>, l: Look, buttons: |mut ui.View<Msg>|) {
-    let (first, rest) = match (try say.find(". ")).ok() { .Some(k) => (say[0..k].clone(), say[k + 2..say.len()].clone()), .None => (if say.ends_with(".") { say[0..say.len() - 1].clone() } else { say.clone() }, "") }
+/// What stands in for a file when there's nothing of it to show: its sign, what's the matter, and what can be done.
+priv fn quiet_page(s: State, key: str, art: u64, title: str, why: str, mut v: ui.View<Msg>, l: Look, row: |mut ui.View<Msg>|) {
     let w = std.f32.min(460.0, viewer_w(s) - 48.0)
-    v.col("quiet", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
-        v.row("sign", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 10.0 }, style: v.style(ui.Style { opacity: 0.8 }) }) { mut v => icon(mut v, "i", 44.0, l.art, .Large, art) }
-        let bold = v.style(ui.Style { font: ui.Font.sized(15.0, STRONG), color: .Some(l.text), text_align: .Some(.Center) })
-        v.text_box("say", from_left(first), .Fixed { pt: w }, .Hug, bold)
-        if rest != "" { v.text_box("why", rest, .Fixed { pt: std.f32.min(w, 360.0) }, .Hug, v.style(ui.Style { font: font(13.0), color: .Some(l.muted), text_align: .Some(.Center) })) }
-        v.row("do", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 10.0 } }) { mut v => buttons(mut v) }
+    v.col(key, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        v.row("art", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 10.0 }, style: v.style(ui.Style { opacity: 0.8 }) }) { mut v => icon(mut v, "i", 44.0, l.art, .Large, art) }
+        v.text_box("say", title, .Fixed { pt: w }, .Hug, v.style(ui.Style { font: ui.Font.sized(15.0, STRONG), color: .Some(l.text), text_align: .Some(.Center) }))
+        if why != "" { v.text_box("why", why, .Fixed { pt: std.f32.min(w, 360.0) }, .Hug, v.style(ui.Style { font: font(13.0), color: .Some(l.muted), text_align: .Some(.Center) })) }
+        if !s.looking { v.row("row", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets { top: 10.0 } }) { mut v => row(mut v) } }
+    }
+}
+
+priv fn cannot_open(path: str) -> str {
+    match kind_of(path) {
+        .Word => "This document can't be opened"
+        .Pdf => "This PDF can't be opened"
+        .Slides => "This presentation can't be opened"
+        .Sheet => "This spreadsheet can't be opened"
+        .Image => "This picture can't be opened"
+        .Mail => "This email can't be opened"
+        .Media => "This can't be played"
+        _ => if ext_of(path) == "zip" { "This zip file can't be opened" } else { "This file can't be shown" }
     }
 }
 
@@ -675,7 +679,7 @@ priv fn folder_view(s: State, f: Folder, mut v: ui.View<Msg>, l: Look) {
     let (first, end) = card_rows(s, f)
     v.stack("folder", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if f.cards.is_empty() {
-            quiet(s, folder_art(false), "This folder is empty.", mut v, l) { _ => {} }
+            quiet_page(s, "nothing", folder_art(false), "This folder is empty", "", mut v, l) { _ => {} }
             return
         }
         let left = cards_left(s)
@@ -1034,7 +1038,7 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
         for k in 0..f.hits.len() {
             if f.hits[k].from.page > i { break }
             if f.hits[k].to.page < i { continue }
-            let ink = if k == f.now { ui.Color.from_rgb(0xff7a00, 0.6) } else { ui.Color.from_rgb(0xffcc00, 0.5) }
+            let ink = if k == f.now { ui.Color.from_rgb(0xff8c00, 0.75) } else { ui.Color.from_rgb(0xffd600, 0.45) }
             for m in marks(p, i, f.hits[k]) { mark(mut v, "f", n, m, unit, ink); n += 1 }
             if n > 500 { break }
         }
@@ -1052,8 +1056,8 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
     if s.aloud is .Some(a) {
         if a.at < a.pieces.len() && (a.phase == .Reading || a.phase == .Paused) {
             let n: u64 = 0
-            for m in heard_marks(a, p, i, a.pieces[a.at].from, a.pieces[a.at].to) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.12)); n += 1 }
-            if a.word is .Some(w) { for m in heard_marks(a, p, i, w.0, w.1) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.3)); n += 1 } }
+            for m in heard_marks(a, p, i, a.pieces[a.at].from, a.pieces[a.at].to) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.14)); n += 1 }
+            if a.word is .Some(w) { for m in heard_marks(a, p, i, w.0, w.1) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.38)); n += 1 } }
         }
     }
     for k in 0..s.stamps.len() {
@@ -1063,7 +1067,7 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
     if s.pdf.on { block_frame(s, i, unit, mut v) }
     if s.selected is .Some(r) {
         let n: u64 = 0
-        for m in marks(p, i, r) { mark(mut v, "s", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.28)); n += 1 }
+        for m in marks(p, i, r) { mark(mut v, "s", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.3)); n += 1 }
     }
 }
 
@@ -1684,6 +1688,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
     }
     if presenting(s) {
+        v.key(.Home, ui.Mods {}, .Edge { end: false })
+        v.key(.End, ui.Mods {}, .Edge { end: true })
         for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
         for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
     } else if s.side_focus && !s.boxed {
@@ -1693,8 +1699,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         if s.find.is_some() && s.edit.is_none() && s.web.is_none() && s.quick.is_none() {
             v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
             v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
-            v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
-            v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
+            v.key(.Down, ui.Mods {}, .Glide { dy: 60.0 })
+            v.key(.Up, ui.Mods {}, .Glide { dy: -60.0 })
         }
     } else if writes {
     } else if !over(s) && s.folder.is_none() && s.edit.is_none() && s.quick.is_none() && s.password.is_none() {
@@ -1708,12 +1714,15 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
             v.key(.Home, ui.Mods {}, .Edge { end: false })
             v.key(.End, ui.Mods {}, .Edge { end: true })
+            v.key(.Home, ctrl, .Edge { end: false })
+            v.key(.End, ctrl, .Edge { end: true })
         }
         let reading = match s.table { .Some(t) => t.row.is_some(), .None => false }
         // They move what's selected on a PDF instead.
         if s.pdf.on && s.picked.is_some() || s.table.is_some() && !reading { return }
-        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Scroll { dy: 60.0 } })
-        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Scroll { dy: -60.0 } })
+        v.key(.Space, ui.Mods { shift: true }, .PageTurn { down: false })
+        v.key(.Down, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: true } } else if reading { .Cells { ask: .RowStep { down: true } } } else { .Glide { dy: 60.0 } })
+        v.key(.Up, ui.Mods {}, if s.pack.is_some() { Msg.PackStep { down: false } } else if reading { .Cells { ask: .RowStep { down: false } } } else { .Glide { dy: -60.0 } })
         if s.table.is_none() { v.key(.Right, ui.Mods {}, .Arrow { right: true }); v.key(.Left, ui.Mods {}, .Arrow { right: false }) }
     }
 }
@@ -1731,7 +1740,7 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
                 v.row("under", ui.Box { h: .Fill }) { mut v =>
                     v.col("main", ui.Box { h: .Fill }) { mut v =>
                         if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }
-                        if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x101012, 1.0), ..l }); return }
+                        if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x111111, 1.0), ..l }); return }
                         if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
                         if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
                         content(s, mut v, l)
