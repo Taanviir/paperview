@@ -163,8 +163,8 @@ test "a web link asks first, and a page link goes there" {
         w.input_with(mut s, .Down { x: x, y: p.y + y * 4.0 / 3.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
         w.input_with(mut s, .Up { x: x, y: p.y + y * 4.0 / 3.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
         if y < 200.0 {
-            assert s.link == .Some("https://example.com/a") && s.todo.is_empty()
-            s.link = .None
+            assert s.over is .Link(url) && url == "https://example.com/a" && s.todo.is_empty()
+            s.over = .None
         }
     }
     assert s.scroll == top_of(s, 2) - MARGIN
@@ -174,7 +174,7 @@ test "links to programs and shares do nothing" {
     let s = three_pages()
     for url in ["file:///C:/Windows/System32/calc.exe", "javascript:alert(1)", "\\\\server\\share\\x", "ms-settings:"] {
         follow_link(mut s, url)
-        assert s.link.is_none() && s.todo.is_empty()
+        assert s.over is .None && s.todo.is_empty()
     }
 }
 
@@ -195,11 +195,12 @@ test "a page is put beside the sidebar and below the bars, and stays there under
         s.web = .Some(Web { handle: h, now: webview.Host.state(h)? })
         let p = web_place(s)
         assert p.x == 314 && p.y == 104 && p.x.to_i64() + p.w.to_i64() == 1250 && p.y.to_i64() + p.h.to_i64() == 1000 && p.visible
-        s.link = .Some("https://example.com")
         s.find = .Some(Find {})
-        assert web_place(s) == p && dock_box(s).2 > 0.0 && find_box(s).2 > 0.0
-        s.link = .None
+        assert web_place(s) == p && find_box(s).2 > 0.0
         s.find = .None
+        ask_link(mut s, "https://example.com")
+        assert !web_place(s).visible
+        s.over = .None
         s.quick = .Some(start_quick("/d", Rules {}))
         assert web_place(s) == p
         s.quick = .None
@@ -207,10 +208,14 @@ test "a page is put beside the sidebar and below the bars, and stays there under
         webview.MemoryPages.click(h, "https://example.com/x", true)?
         webview.MemoryPages.press(h, webview.Key { code: 66, name: "b", ctrl: true })?
         press_all(mut s)
-        // The key hid the sidebar, so the page moves over. Then nothing's left to do.
+        // The key hid the sidebar, so the page moves over. The question about its link hides it.
+        assert follow_web(mut s, [])
+        assert s.over is .Link(url) && url == "https://example.com/x"
+        assert follow_web(mut s, []) && !webview.MemoryPages.is_visible(h)?
+        s.over = .None
+        // Then nothing's left to do.
         assert follow_web(mut s, [])
         assert !follow_web(mut s, [])
-        assert s.link == .Some("https://example.com/x")
         assert !s.sidebar
         assert webview.MemoryPages.is_visible(h)?
     }

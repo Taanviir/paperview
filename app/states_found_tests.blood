@@ -72,22 +72,25 @@ test "a box over the list gives the keyboard back, and one that was clicked does
     assert s.keyboard == .Page
 }
 
-test "found: a page number left half typed takes the Enter meant for the search" {
+test "Enter in the search opens what's picked, also with a page number half typed" {
     let s = a_pdf(3)
     send(mut s, .GoPageAsk)
     send(mut s, .GoPageText { text: "3" })
     send(mut s, .QuickOpen)
     if std.mem.take(mut s.quick) is .Some(q) { q.query = "c"; q.files = ["/d/c.pdf"]; q.pick(); s.quick = .Some(move q) }
     send(mut s, .Enter)
-    assert s.quick.is_some() && s.todo.is_empty() && s.scroll > 0.0
+    assert s.quick.is_none() && s.todo == [Todo.OpenPath { path: "/d/c.pdf" }] && s.scroll == 0.0
 }
 
-test "found: Esc in the find box takes back a cut first, and the box stays" {
+test "Esc in the find box closes that first, and then takes back a cut" {
     let s = a_pdf(3)
     send(mut s, .Cut { paths: ["/d/a.pdf"] })
     send(mut s, .FindOpen)
     send(mut s, .Escape)
-    assert s.find.is_some() && s.cut.is_empty()
+    assert s.find.is_none() && s.cut.len() == 1
+    from_box(mut s)
+    send(mut s, .Escape)
+    assert s.cut.is_empty()
 }
 
 test "found: the row the keys have left still opens" {
@@ -121,6 +124,46 @@ test "found: putting away the bar for marking up goes on taking letters" {
     send(mut s, .AddText { date: false })
     send(mut s, .MarkUp)
     assert !marking(s) && s.picked.is_none() && is_typing(s)
+}
+
+test "a question over the text that's edited has the keys" {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/a.txt", changed: true, edit: .Some(Edit { e: open_editor("one", Format {}) }) }
+    s.frame.active = true
+    let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Focus { id: content_id().child("two").child("text").child("edit") }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Key { key: .Enter }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert match s.edit { .Some(d) => d.e.lines.len() == 2, .None => false }
+    send(mut s, .Close)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for key in [ui.KeyIn.Backspace, .Down, .Enter] { w.input_with(mut s, .Key { key: key }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) }
+    w.input_with(mut s, .Commit { text: "x" }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert match s.edit { .Some(d) => d.e.text() == "\none", .None => false } && s.todo == [Todo.Save]
+}
+
+test "nothing reaches the file behind the search or a link's question" {
+    for link in [true, false] {
+        let s = a_pdf(3)
+        if link { ask_link(mut s, "https://a.com/b") } else { send(mut s, .QuickOpen) }
+        for (ch, m) in [(119u32, ui.Mods { cmd: true }), (114u32, ui.Mods { cmd: true }), (101u32, ui.Mods { cmd: true }), (103u32, ui.Mods { cmd: true })] { press_key(mut s, .Char { ch: ch }, m) }
+        press_key(mut s, .PageDown, ui.Mods {})
+        assert s.todo.is_empty() && s.scroll == 0.0
+        press_key(mut s, .Escape, ui.Mods {})
+        assert front(s) == .Page
+    }
+}
+
+test "the voice is asked for in a dialog, for as long as that takes" {
+    let s = a_pdf(1)
+    s.aloud = .Some(Aloud { page: 0, phase: .Asking })
+    show_voice(mut s)
+    assert s.over is .Voice && dock_parts(s).is_empty()
+    send(mut s, .Enter)
+    show_voice(mut s)
+    assert s.over is .Voice && match s.aloud { .Some(a) => a.phase is .Getting { .. }, .None => false }
+    send(mut s, .Escape)
+    assert s.over is .None && s.aloud.is_none()
 }
 
 // ---- a folder in front of the file ----
@@ -209,7 +252,9 @@ test "a question about a link shows over the cards too" {
     s.folder = .Some(cards(3))
     s.update = .Out { version: "9.9.9" }
     send(mut s, .UpdateGo)
-    assert s.link.is_some() && dock_parts(s).len() == 3
+    assert s.over is .Link(url) && url == RELEASES
+    send(mut s, .Enter)
+    assert s.todo == [Todo.OpenLink { url: RELEASES }] && s.over is .None
 }
 
 // ---- two in one place ----

@@ -513,7 +513,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
                     // A question over the page has the keys.
                     .Key { key: .Enter, .. } if is_modal(s) => .Send(.Enter)
-                    .Text { .. } | .Key { .. } if is_typing(s) && !is_modal(s) && !over(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
+                    .Text { .. } | .Key { .. } if is_typing(s) && front(s) == .Page => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
                     _ => .Pass
                 }
             }
@@ -1065,7 +1065,7 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// The keys go to the text, so it has a caret.
-fn caret_shown(s: State) -> bool { s.edit.is_some() && s.keyboard == .Page && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.frame.active }
+fn caret_shown(s: State) -> bool { shows(s) == .Editor && s.keyboard == .Page && front(s) == .Page && s.frame.active }
 
 /// The caret in the window's pixels, and how high it is. No height when there's none.
 fn caret_place(s: State) -> (i32, i32, i32) {
@@ -1101,7 +1101,12 @@ priv fn editor(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     v.on_input { move e =>
         // What can be folded shows while the mouse is over the numbers.
         if e.kind is .Move && !s.held_text { if s.edit is .Some(d) { let over = e.x.to_f64() < d.gutter() * shown_zoom(s).to_f64() * 4.0 / 3.0; if over != d.over { return .Send(.Edit { act: .Margin { on: over } }) } } }
-        match edit_input(e, s.held_text) { .Some(m) => .Send(m), .None => .Pass }
+        match e.kind {
+            // What's in front of the text has the keys.
+            .Key { key: .Enter, .. } if front(s) != .Page => .Send(.Enter)
+            .Key { .. } | .Text { .. } if front(s) != .Page => .Pass
+            _ => match edit_input(e, s.held_text) { .Some(m) => .Send(m), .None => .Pass }
+        }
     }
 }
 
@@ -1387,6 +1392,31 @@ priv fn sure_view(s: State, q: Question, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// A question over the window, and the buttons that answer it.
+/// An address can be long and have no place to end a line, so it gets some.
+priv fn link_view(s: State, url: str, mut v: ui.View<Msg>, l: Look) {
+    let shown = if letters_in(url) > 300 { "${url[0..byte_of(url, 300)]}…" } else { url.clone() }
+    for sign in ["/", "?", "&", "=", "-", "."] { shown = shown.replace(sign, "$sign\u{200b}") }
+    question(s, "link", if url.lower().starts_with("mailto:") { "Write an email?" } else { "Open this link in your browser?" }, shown, mut v, l) { mut v =>
+        v.space()
+        word(mut v, "stay", "Cancel", l, .Escape)
+        primary(mut v, "go", "Open", l, .LinkOpen)
+    }
+}
+
+/// Asked before the voice is fetched, and how far that is.
+priv fn voice_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let part: Option<f64> = match s.aloud { .Some(a) => match a.phase { .Getting { part } => .Some(part), _ => .None }, .None => .None }
+    question(s, "voice", "Read aloud needs a voice", "One download of ${voice_size() / 1000000} MB. After that it works offline.", mut v, l) { mut v =>
+        if part is .Some(p) {
+            v.col("bar", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 28.0 }, justify: .Center }) { mut v => v.stack("all", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.text, 0.14)), radius: 2.0, clip_children: true }) }) { mut v => v.rect("part", ui.Box { w: .Fixed { pt: 200.0 * p.to_f32() }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.accent) }) }) } }
+            v.row("n", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v => v.text("t", "${(p * 100.0).to_u64()}%", text_of_size(mut v, 13.0, l.muted)) }
+        }
+        v.space()
+        word(mut v, "stay", "Cancel", l, .AloudStop)
+        if part.is_none() { primary(mut v, "go", "Download", l, .AloudGet) }
+    }
+}
+
 priv fn question(s: State, key: str, ask: str, why: str, mut v: ui.View<Msg>, l: Look, buttons: |mut ui.View<Msg>|) {
     dialog(s, key, 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
         v.text_box("say", ask, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
@@ -1608,9 +1638,6 @@ fn seek_bar(p: Playing, w: f32, mut v: ui.View<Msg>, l: Look) {
     slider("seek", w, if length > 0.0 { (p.now.position / length).to_f32() } else { 0.0 }, mut v, l, { to => .Player { ask: .To { seconds: to.to_f64() * length } } })
 }
 
-/// Something that takes the keys is on top.
-priv fn over(s: State) -> bool { s.quick.is_some() }
-
 fn side_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Down, ui.Mods {}, .SideMove { by: 1 })
     v.key(.Up, ui.Mods {}, .SideMove { by: -1 })
@@ -1636,7 +1663,7 @@ priv fn typed_keys(mut v: ui.View<Msg>, send: |str| -> Msg) {
 }
 
 /// Something of Paperview's is open that's typed in, or used with the keys.
-pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || in_box(s) || s.find.is_some() || on_list(s) || s.sheet != .None || web_asks(s).is_some() }
+pub fn wants_typing(s: State) -> bool { front(s) != .Page || in_box(s) || s.find.is_some() || on_list(s) }
 
 /// A menu, over a clear sheet that closes it.
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
@@ -1823,6 +1850,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .Colours(c) { colours_view(s, c, mut v, l) }
         if s.over is .Delete(p) { delete_view(s, p, mut v, over) }
         if s.over is .Sure(q) { sure_view(s, q, mut v, over) }
+        if s.over is .Link(url) { link_view(s, url, mut v, over) }
+        if s.over is .Voice { voice_view(s, mut v, over) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
         frame_buttons(s, mut v, l)
     }
@@ -1897,6 +1926,19 @@ fn sheet_keys(s: State, mut v: ui.View<Msg>) {
     if s.linux { v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close }) }
 }
 
+/// The search has the keys, and what's behind it none.
+priv fn search_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Enter, ui.Mods {}, .Enter)
+    v.key(.Enter, ctrl, .QuickBeside)
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    if s.linux { v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close }) }
+    let deep = inside(s)
+    for (key, down) in [(ui.KeyIn.Down, true), (ui.KeyIn.Up, false)] { v.key(key, ui.Mods {}, if deep { Msg.DeepMove { down: down } } else { .QuickMove { down: down } }) }
+    if !deep { v.key(.Tab, ui.Mods {}, .QuickInto) }
+}
+
 /// The keys for editing a PDF, and for what's selected on it.
 priv fn pdf_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
@@ -1935,8 +1977,13 @@ priv fn file_keys(s: State, elsewhere: bool, mut v: ui.View<Msg>) {
 }
 
 priv fn app_keys(s: State, mut v: ui.View<Msg>) {
-    if s.sheet != .None && s.quick.is_none() { sheet_keys(s, mut v); return }
-    if pages_shown(s) && s.quick.is_none() { pages_keys(s, mut v); return }
+    match front(s) {
+        .Search => { search_keys(s, mut v); return }
+        .Asked => { v.key(.Escape, ui.Mods {}, .Escape); v.key(.Enter, ui.Mods {}, .Enter); return }
+        .Sheet => { sheet_keys(s, mut v); return }
+        .Dialog | .Drawer | .Page => {}
+    }
+    if pages_shown(s) { pages_keys(s, mut v); return }
     let ctrl = ui.Mods { cmd: true }
     let both = ui.Mods { cmd: true, shift: true }
     let at = shows(s)
@@ -1968,14 +2015,15 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Right, ui.Mods { opt: true }, .Forward)
     for shift in [false, true] { v.key(.F { n: 1 }, ui.Mods { shift: shift }, .AtOnce { what: .Keys }) }
     v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
-    if (!file || on_list(s)) && !over(s) && !in_box(s) {
+    if (!file || on_list(s)) && !in_box(s) {
         v.key(.Char { ch: 'x' }, ctrl, .CutOn)
         v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
-        if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .AtOnce { what: .Rename }) }
+        v.key(.Delete, ui.Mods {}, .DeleteOn)
+        v.key(.F { n: 2 }, ui.Mods {}, .AtOnce { what: .Rename })
     }
-    if on_list(s) && s.quick.is_none() && !in_box(s) {
+    if on_list(s) {
         side_keys(s, mut v)
-    } else if !file && s.quick.is_none() {
+    } else if !file {
         v.key(.Space, ctrl, .CardSelect)
         v.key(.Char { ch: 'a' }, ctrl, .CardAll)
         v.key(.Left, ui.Mods { shift: true }, .CardRun { by: -1 })
@@ -1997,22 +2045,12 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     if !in_box(s) && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
     if !elsewhere { v.key(.Escape, ui.Mods {}, .Escape) }
     if !writes || in_box(s) { v.key(.Enter, ui.Mods {}, .Enter) }
-    if s.quick.is_some() { v.key(.Enter, ctrl, .QuickBeside) }
-    else if in_box(s) && editing && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
-    // These would take the key from a text box that's being typed in.
-    if inside(s) {
-        v.key(.Down, ui.Mods {}, .DeepMove { down: true })
-        v.key(.Up, ui.Mods {}, .DeepMove { down: false })
-    } else if s.quick.is_some() {
-        v.key(.Down, ui.Mods {}, .QuickMove { down: true })
-        v.key(.Up, ui.Mods {}, .QuickMove { down: false })
-        v.key(.Tab, ui.Mods {}, .QuickInto)
-    }
+    if in_box(s) && editing && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
     if file && s.aloud.is_some() {
         v.key(.Left, ctrl, .AloudStep { forward: false })
         v.key(.Right, ctrl, .AloudStep { forward: true })
     }
-    if at == .Player && !over(s) && !on_list(s) && !in_box(s) {
+    if at == .Player && !on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'f' }, ui.Mods {}, .Cinema)
         v.key(.Char { ch: 'm' }, ui.Mods {}, .Player { ask: .Mute })
         v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
@@ -2022,18 +2060,18 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.End, ui.Mods {}, .Edge { end: true })
         for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
         for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
-    } else if on_list(s) && !in_box(s) {
+    } else if on_list(s) {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
     } else if in_box(s) {
         // A box of one line has no use for these.
-        if s.find.is_some() && !editing && at != .Web && s.quick.is_none() {
+        if s.find.is_some() && !editing && at != .Web {
             v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
             v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
             v.key(.Down, ui.Mods {}, .Glide { dy: 60.0 })
             v.key(.Up, ui.Mods {}, .Glide { dy: -60.0 })
         }
     } else if writes || elsewhere {
-    } else if !over(s) && file && !editing && s.quick.is_none() && s.password.is_none() {
+    } else if file && !editing && s.password.is_none() {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
         v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
         v.key(.Delete, ui.Mods {}, .StampRemove)

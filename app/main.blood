@@ -83,7 +83,6 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.held_text = false
     drop_preview(mut s)
     s.pressed = .None
-    s.link = .None
     s.changed = false
     s.picked = .None
     s.held = .None
@@ -493,7 +492,7 @@ priv fn follow_web(mut s: State, over: Vec<(f32, f32, f32, f32)>) -> bool needs 
         now.zoom = zoom
         s.web = .Some(move now)
     }
-    if links.len() > 0 { s.link = .Some(links[0].clone()) }
+    if links.len() > 0 { ask_link(mut s, links[0]) }
     if files.len() > 0 { let to = files[0].clone(); if s.letter.is_some() { s.todo.push(.TakePart { path: to }) } else { s.todo.push(.OpenPath { path: to }) } }
     news || was != .Some(place) || links.len() + files.len() > 0
 }
@@ -2128,7 +2127,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         looked_in = now_at
         if glide_on(mut s, ms) || pull_on(mut s, ms) { r.invalidate(.Main); r.wake_now() }
         glides = is_gliding(s)
-        let over = if s.folder.is_none() && s.sheet == .None && !is_modal(s) && s.quick.is_none() { s.pointer } else { Pointer.Arrow }
+        let over = if s.folder.is_none() && front(s) == .Page { s.pointer } else { Pointer.Arrow }
         if over != pointed { pointed = over; winshell.Host.set_pointer(match over { .Arrow => 0, .Text => 1, .Hand => 2 }) }
         if now_at - faded_at > 60000000000 { faded_at = now_at; if made.with({ mut m => m.fade(now_at) }) { tidy_at = now_at } }
         let is_in = if s.folder is .Some(f) { f.dir.clone() } else { s.path.clone() }
@@ -2320,7 +2319,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if s.pair {
             let over = floating(s)
             if s.beside.try_pop() is .Some(o) {
-                if o.web.is_some() { if follow_web(mut o, over) { r.invalidate(.Main) } }
+                if o.web.is_some() { if follow_web(mut o, over) { lift_link(mut s, mut o); r.invalidate(.Main) } }
                 if o.playing.is_some() { follow(mut o, mut r, mut frame) }
                 s.beside.push(move o)
             }
@@ -2415,6 +2414,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if at != typing_at { typing_at = at; winshell.Host.type_at(at.0, at.1, at.2) }
         let said = said_now(s)
         reader.step(mut s, mut desk, lines)
+        show_voice(mut s)
         if said_now(s) != said { r.invalidate(.Main) }
         if s.web.is_some() {
             for (key, mods) in web_keys(s) {
