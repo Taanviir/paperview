@@ -95,3 +95,27 @@ test "a folder right under the drive has its whole name" {
         assert place_of(s, dir) == says
     }
 }
+
+test "a long list is taken in a part at a time" {
+    let all: Vec<str> = []
+    for i in 0..9000u64 { all.push("/d/note-$i.txt") }
+    let q = recent_quick("/d", ["/d/a.txt"], Rules {})
+    let at = q.add_some(all, 0)
+    assert at < 9000 && q.files.len() == at
+    while at < all.len() { at = q.add_some(all, at) }
+    assert q.files == all
+}
+
+test "the folders to start with come from the list, without reading the disk" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "/d/a.txt" }
+        s.tree.root = "/d"
+        s.tree.rows = [Row { path: "/d/one", name: "one", depth: 0, is_dir: true, open: true }, Row { path: "/d/one/in", name: "in", depth: 1, is_dir: true }, Row { path: "/d/a.txt", name: "a.txt", depth: 0, is_dir: false }]
+        let p = Panel {}
+        folders_here(mut p, s)
+        assert p.rows.len() == 1 && p.rows[0].path == "/d/one"
+        s.path = "/d/one/b.txt"
+        folders_here(mut p, s)
+        assert p.rows.len() == 1 && p.rows[0].path == "/d/one/in"
+    }
+}

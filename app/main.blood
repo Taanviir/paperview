@@ -974,6 +974,8 @@ priv struct Crew {
     found_new: bool = false
     found_last: bool = false
     taken: u64 = 0
+    /// How much of the last listing is in the list that's open now.
+    fed: u64 = std.u64.MAX
     listed: Vec<str> = []
     listed_of: str = ""
     walking_of: str = ""
@@ -1029,7 +1031,7 @@ priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk
         if q.walk == 0 && q.dirs.len() > 0 {
             let of = "${q.dirs[0]} ${std.json.encode(q.rules)}"
             // The last list shows at once, and gives way to a new one when that's done.
-            if of == c.listed_of { q.add(c.listed) }
+            c.fed = if of == c.listed_of { 0 } else { std.u64.MAX }
             c.walk += 1
             c.found.clear()
             c.taken = 0
@@ -1040,23 +1042,23 @@ priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk
             let _ = jobs.try_send(.Walk { run: c.walk, root: q.dirs[0].clone(), rules: q.rules.clone() })
             news = true
         }
+        if c.fed < c.listed.len() && q.walk == c.walk { c.fed = q.add_some(c.listed, c.fed); news = true }
         if c.found_new && q.walk == c.walk {
             let old = c.listed_of == c.walking_of
-            if !old && c.taken == 0 { q.add(c.found) } else if !old {
-                let part: Vec<str> = []
-                for i in c.taken..c.found.len() { part.push(c.found[i].clone()) }
-                q.add(part)
-            } else if c.found_last && q.inside.is_none() {
-                q.restart()
-                q.add(c.found)
+            if !old { c.taken = q.add_some(c.found, c.taken) } else {
+                if c.found_last && q.inside.is_none() && c.found != c.listed {
+                    q.restart()
+                    q.add(c.found)
+                    c.fed = std.u64.MAX
+                }
+                c.taken = c.found.len()
             }
-            c.taken = c.found.len()
-            if c.found_last { q.more = false }
+            if c.found_last && c.taken == c.found.len() { q.more = false }
             news = true
         }
         s.quick = .Some(move q)
     }
-    if c.found_new {
+    if c.found_new && (s.quick.is_none() || c.taken == c.found.len()) {
         c.found_new = false
         if c.found_last { c.found_last = false; c.listed = std.mem.take(mut c.found); c.listed_of = c.walking_of.clone() }
     }
@@ -2121,6 +2123,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if begun is .Some(h) { webview.Host.begin(h); s.early = .Some((path.clone(), h)) }
     } } }
     s.starting = s.todo.len() > 0
+    let first = ui.Size.new(s.win_w, s.win_h)
     let arrows = false
     let told = bar_spans(s)
     if !looking { let _: Option<()> = try winshell.Host.set_bar(told.view_of()) }
@@ -2157,7 +2160,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if turned != arrows { arrows = turned; winshell.Host.turn_arrows(turned) }
         let more = r.next(mut s, { s, mut sh =>
             sh.window_with(.Main, if s.path == "" { "Paperview" } else { "${base_name(s.path)} - Paperview" }, ui.app.WindowSpec {
-                kind: if looking { .FloatingPanel { size: ui.Size.new(940.0, 704.0), min: .Some(ui.Size.new(320.0, 200.0)), visible: s.looked } } else { .Standard { initial_size: ui.Size.new(1100.0, 760.0), min: .Some(ui.Size.new(480.0, 320.0)), close: .Ask } }
+                kind: if looking { .FloatingPanel { size: ui.Size.new(940.0, 704.0), min: .Some(ui.Size.new(320.0, 200.0)), visible: s.looked } } else { .Standard { initial_size: first, min: .Some(ui.Size.new(480.0, 320.0)), close: .Ask } }
                 theme: if s.dark { .Dark } else { .Light }
                 capacity: 4096
             })
@@ -2174,7 +2177,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if table_pull(s) != (0.0, 0.0) { sh.every("pull", std.time.millis(16), .TablePull) }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
             if s.toast != "" { sh.every("toast ${s.toast}", std.time.millis(toast_ms(s.toast)), .ToastDone) }
-        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (s.right != .Details || m is .Info) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
+        }, { _w, s, mut v => if ready || s.linux { draw(s, mut v) } }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (s.right != .Details || m is .Info) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }
@@ -2192,8 +2195,12 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             r.wake_now()
             r.invalidate(.Main)
         }
+        // Windows shows the window with the first frame that has something in it. Till here it had nothing, as
+        // its size, its place and the icons weren't settled.
         if !ready {
             ready = true
+            r.invalidate(.Main)
+            r.wake_now()
             let _: Option<()> = try winshell.Host.accept_drops(r.window_handle(.Main))
             if kept.place.len() == 5 && !looking { let _: Option<()> = try winshell.Host.place_window(kept.place.view_of()) }
         }
@@ -2206,7 +2213,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         // How long since the last look, if it was moving then too.
         let ms = if glides { std.f32.clamp((now_at - looked_in).to_f32() / 1000000.0, 0.5, 50.0) } else { 8.0 }
         looked_in = now_at
-        if glide_on(mut s, ms) || pull_on(mut s, ms) { r.invalidate(.Main); r.wake_now() }
+        if glide_on(mut s, ms) || pull_on(mut s, ms) { r.invalidate(.Main) }
         glides = is_gliding(s)
         let over = if s.folder.is_none() && front(s) == .Page { s.pointer } else { Pointer.Arrow }
         if over != pointed { pointed = over; winshell.Host.set_pointer(match over { .Arrow => 0, .Text => 1, .Hand => 2 }) }
