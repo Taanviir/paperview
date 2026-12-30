@@ -152,41 +152,35 @@ test "clicks land on the card they're on while the page behind asks for the inte
     }
 }
 
-test "found: keys for the file work on it out of sight, behind the cards" {
+test "keys for the file do nothing to it behind the cards, and Ctrl+F looks for a file" {
     let s = a_pdf(3)
     s.folder = .Some(cards(3))
-    send(mut s, .FindOpen)
-    // The box has no place to show in, and takes the keyboard all the same.
-    assert s.find.is_some() && in_box(s) && find_box(s).2 == 0.0
-    s.find = .None
-    from_box(mut s)
-    send(mut s, .GoPageAsk)
-    send(mut s, .Enter)
-    // The first Enter on a card does nothing.
-    assert s.todo.is_empty() && s.folder.is_some()
-    send(mut s, .CompareWith)
-    assert match s.quick { .Some(q) => q.without == "/d/b.pdf", .None => false }
+    let (ctrl, both) = (ui.Mods { cmd: true }, ui.Mods { cmd: true, shift: true })
+    let keys: Vec<(u32, ui.Mods)> = [('g', both), ('d', ctrl), ('e', ctrl), ('r', ctrl), ('s', ctrl), ('s', both), ('p', ctrl), ('u', both), ('i', ctrl), ('1', ctrl), ('z', ctrl)]
+    for what in [What.Pages, .Text] {
+        s.what = what
+        for (ch, m) in keys { press_key(mut s, .Char { ch: ch }, m) }
+    }
+    assert s.todo == [Todo.UndoMove, .UndoMove] && s.quick.is_none() && s.paging.is_none() && s.aloud.is_none() && s.fit && s.right == .None
+    press_key(mut s, .Char { ch: 'f' }, ctrl)
+    assert s.quick.is_some() && s.find.is_none()
     s.quick = .None
-    s.what = .Text
-    send(mut s, .EditAsk)
-    assert s.todo == [Todo.Edit] && s.folder.is_some()
+    send(mut s, .Enter)
+    assert s.todo[2] == .OpenPath { path: "/d/0.txt" }
 }
 
-test "found: editing starts behind the cards" {
+test "over a file that's edited, the cards have their own keys" {
     provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write("/d/b.txt", std.bytes.of_str("one\n"))?
         let s = a_pdf(1)
         s.path = "/d/b.txt"
         s.what = .Text
-        s.folder = .Some(cards(3))
-        send(mut s, .EditAsk)
         start_edit(mut s)
-        assert s.edit.is_some() && s.folder.is_some()
-        // And going up to the folder this one is in works no more.
-        s.todo.clear()
+        s.folder = .Some(Folder { dir: "/d/sub" })
+        send(mut s, .EditAsk)
         press_key(mut s, .Up, ui.Mods { opt: true })
-        assert s.todo.is_empty()
+        assert s.todo == [Todo.Browse { dir: "/d" }]
     }
 }
 
@@ -210,12 +204,12 @@ test "the cards' pictures are let go of, however the cards go away" {
     }
 }
 
-test "found: a question about a link has no place to show over the cards" {
+test "a question about a link shows over the cards too" {
     let s = a_pdf(3)
     s.folder = .Some(cards(3))
     s.update = .Out { version: "9.9.9" }
     send(mut s, .UpdateGo)
-    assert s.link.is_some() && dock_parts(s).is_empty()
+    assert s.link.is_some() && dock_parts(s).len() == 3
 }
 
 // ---- two in one place ----
@@ -237,7 +231,7 @@ test "one panel at a time is open at the right" {
     assert s.folder.is_none() && s.right == .Details
 }
 
-test "found: text is edited in half a window, with nothing in the other half" {
+test "editing ends a comparison" {
     provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write("/d/b.txt", std.bytes.of_str("one\n"))?
@@ -247,8 +241,9 @@ test "found: text is edited in half a window, with nothing in the other half" {
         s.compare = .Some(Compare { path: "/d/a.txt", open_is_old: true })
         send(mut s, .EditAsk)
         assert s.todo == [Todo.Edit]
+        end_compare(mut s)
         start_edit(mut s)
-        assert s.edit.is_some() && s.compare.is_some() && s.preview.is_empty() && viewer_w(s) < pane_w(s) / 2.0 + 1.0
+        assert shows(s) == .Editor && viewer_w(s) == pane_w(s)
     }
 }
 
@@ -318,17 +313,20 @@ test "found: Esc while a box is being drawn makes a form's field of it" {
 
 // ---- left over ----
 
-test "found: a tip stays when its button has gone" {
+test "a tip goes with the click on its button" {
     let s = a_pdf(3)
     s.compare = .Some(Compare { path: "/d/a.pdf", open_is_old: true })
     send(mut s, .Tip { text: "Close (Esc)", x: 500.0, y: 700.0, w: 30.0, h: 30.0 })
     send(mut s, .TipOn)
+    // As the loop does for all that isn't by itself.
+    assert !by_itself(.CompareEnd)
+    drop_tip(mut s)
     send(mut s, .CompareEnd)
     let w = ui.Scene.open<Msg>(4096, 1100.0, 760.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     w.input_with(mut s, .Move { x: 600.0, y: 300.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
-    assert match s.tip { .Some(t) => t.shown, .None => false }
+    assert match s.tip { .Some(t) => !t.shown, .None => true }
 }
 
 test "yes to a question about one file is for that file, whichever is open by then" {
@@ -425,14 +423,11 @@ test "a picture chosen for one file doesn't land on the next" {
     }
 }
 
-test "found: back to a file that's gone, then forward, is the file that's open" {
+test "back goes on past a file that's gone, and leaves nothing to go forward to" {
     let s = State { path: "/d/b.pdf", past: ["/d/gone.pdf"] }
     send(mut s, .Back)
-    // It can't be opened, so nothing else changes.
-    s.todo.clear()
-    assert s.past.is_empty() && s.ahead == ["/d/b.pdf"]
-    send(mut s, .Forward)
-    assert s.todo == [Todo.OpenPath { path: "/d/b.pdf", how: How { step: true, way: .Forward } }]
+    skip_stop(mut s, "/d/gone.pdf", .Back)
+    assert s.past.is_empty() && s.ahead.is_empty() && s.toast.contains("gone.pdf")
 }
 
 // ---- the file read again, as when another program saves it ----

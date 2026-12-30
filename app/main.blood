@@ -1263,6 +1263,7 @@ priv fn add_pdfs(mut s: State, paths: Vec<str>, at: Option<u64>) needs { std.sys
 priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew, files: std.sync.Channel<Job>) needs { ui.WindowHost } {
     let came = std.mem.take(mut crew.sheets)
     crew.sheeting -= std.num.min(crew.sheeting, came.len())
+    let shown = pages_shown(s)
     let .Some(p) = std.mem.take(mut s.arrange) else { return }
     for c in came {
         if c.1 >= p.all.len() || p.files[p.all[c.1].file].path != c.0 { continue }
@@ -1280,7 +1281,7 @@ priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew
         }
         r.invalidate(.Main)
     }
-    while crew.sheeting < 2 && pages_shown_in(s) {
+    while crew.sheeting < 2 && shown {
         let .Some((x, turn)) = next_sheet(s, p) else { break }
         let (w, _) = sheet_size(s, p, x)
         let t = p.all[x]
@@ -1292,8 +1293,6 @@ priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew
     }
     s.arrange = .Some(move p)
 }
-
-priv fn pages_shown_in(s: State) -> bool { s.folder.is_none() && s.sheet == .None }
 
 priv fn set_preview(mut c: Card, mut r: ui.app.Runner<Win, Msg>, p: image.Image) needs { ui.WindowHost } {
     let id = ui.ImageId.none()
@@ -2231,7 +2230,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     else { s.todo.push(.History { ask: .Version { index: 0 } }) }
                 }
                 .Brought { path, at, to, good } => {
-                    if path != s.path { continue }
+                    if path != s.path || !(shows(s) is .File | .Comparison | .Sheet) { continue }
                     if !good { s.toast = "That version is no longer there."; continue }
                     second.share_fonts(desk)
                     start_compare(mut s, mut r, mut desk, mut second, to, .Some(at), false)
@@ -2594,6 +2593,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .Edit => {
                     leave_screen(mut s)
                     let from = desk.line_in_view(s)
+                    end_compare(mut s)
                     let (code, wrap) = (s.code, s.wrap_code)
                     let room = content_h(s) - viewer_h(s)
                     let share = if from.is_none() && room > 1.0 && s.leaves.len() > 0 { (s.scroll / room).to_f64() } else { 0.0 }

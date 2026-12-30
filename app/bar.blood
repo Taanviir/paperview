@@ -10,15 +10,15 @@ priv const TOOL_GAP: f32 = 2.0
 priv const EDGE: f32 = 7.0
 priv fn frame_w(s: State) -> f32 { if s.frame.bare { 0.0 } else { FRAME_W } }
 
-pub fn findable(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() && (s.doc.pages.len() > 0 && s.what != .Picture || s.web.is_some() || s.table.is_some() || s.edit.is_some()) }
+pub fn findable(s: State) -> bool { match shows(s) { .Editor | .Web | .Sheet => true, .File | .Comparison => s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some(), _ => false } }
 
 /// Whether there are words that can be read out.
-pub fn readable(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() && s.doc.pages.len() > 0 && s.what != .Picture && s.edit.is_none() && s.web.is_none() }
+pub fn readable(s: State) -> bool { shows(s) is .File | .Comparison && s.doc.pages.len() > 0 && s.what != .Picture }
 
 fn gone_file(s: State) -> bool { match changed_file(s, s.path) { .Some(f) => f.kind == .Deleted, .None => false } }
 
 /// Whether the open file can be shown beside what it was.
-fn shows_changes(s: State) -> bool { s.folder.is_none() && s.arrange.is_none() && s.edit.is_none() && has_before(s, s.path) && !gone_file(s) && (by_line(s.path) || by_pages(s.path)) }
+fn shows_changes(s: State) -> bool { !(shows(s) is .Folder | .Pages | .Editor) && has_before(s, s.path) && !gone_file(s) && (by_line(s.path) || by_pages(s.path)) }
 
 /// What the bar says about a new version, when there's room.
 priv fn news_word(s: State) -> str {
