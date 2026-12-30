@@ -61,6 +61,26 @@ test "every kind of file opens after every other, with nothing left over, and cl
     }
 }
 
+test "a file from a zip that came from outside keeps the window to itself, there and back" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        s.tree.root = "/elsewhere"
+        open_path(mut s, mut r, mut desk, "/d/a.zip", "", How { outside: true }, .None)
+        assert s.alone
+        s.came.push(("/tmp/copies/1/in.txt", "/d/a.zip"))
+        std.sys.Fs.make_dir_all("/tmp/copies/1")?
+        std.sys.Fs.write("/tmp/copies/1/in.txt", std.bytes.of_str("x"))?
+        open_path(mut s, mut r, mut desk, "/tmp/copies/1/in.txt", "", How {}, .None)
+        assert s.alone && came_from(s, s.path) == .Some("/d/a.zip")
+        open_path(mut s, mut r, mut desk, "/d/a.zip", "", How {}, .None)
+        assert s.alone && s.path == "/d/a.zip"
+    }
+}
+
 test "a file that's gone or damaged says so, and one that's gone leaves the open one alone" {
     provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         lay_files()?
