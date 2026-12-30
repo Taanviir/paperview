@@ -31,6 +31,8 @@ pub struct Deck {
     pub most: u64 = MAX_PICTURE
     /// Slides count from this on.
     priv first_number: u64 = 1
+    /// The book has the fonts that came in the file.
+    priv fonts_given: bool = false
 }
 
 /// Reads the pictures again when they're next asked for. The document's own go with them.
@@ -87,6 +89,10 @@ pub fn Deck.size(d: Deck) -> (f64, f64) { (d.w, d.h) }
 /// is `#slide=3`, counted from one.
 pub fn Deck.page(mut d: Deck, i: u64, mut doc: page.Doc, mut book: layout.Book) -> page.Page needs { layout.FontFiles } fails { Error } {
     if i >= d.slides.len() { fail Error.NoSuchSlide { i } }
+    if !d.fonts_given {
+        d.fonts_given = true
+        give_fonts(mut d, mut book)
+    }
     let s = Scene { page: page.Page { w: d.w, h: d.h }, at: i, number: d.first_number + i, para: std.num.min<u64>(i, 65_535).to_u32() << 16 }
     let path = d.slides[i].path.clone()
     // The layout, master and theme first: they stay.
@@ -133,6 +139,35 @@ pub fn Deck.page(mut d: Deck, i: u64, mut doc: page.Doc, mut book: layout.Book) 
     d.parts.truncate(keep)
     doc.images.append_move(std.mem.take(mut d.made))
     s.page
+}
+
+/// Fonts carried in a deck, in all its styles.
+priv const MAX_FONTS: u64 = 64
+
+/// Gives the book the fonts the file carries, but those it has already.
+priv fn give_fonts(mut d: Deck, mut book: layout.Book) {
+    let styles: [(str, bool, bool); 4] = [("regular", false, false), ("bold", true, false), ("italic", false, true), ("boldItalic", true, true)]
+    let count: u64 = 0
+    // Bytes they may still come to.
+    let room: i64 = 128 * 1024 * 1024
+    for f in kids(d, kid(d, root(d, 0), "embeddedFontLst"), "embeddedFont") {
+        let family = attr(d, kid(d, f, "font"), "typeface")
+        for (name, bold, italic) in styles {
+            let k = kid(d, f, name)
+            if !there(k) || count >= MAX_FONTS || room < 0 || book.carries(family, bold, italic) { continue }
+            count += 1
+            let (path, _) = target_of(mut d, 0, relation_id(d, k))
+            let data = bytes_of(d, path)
+            let own = font.open_eot(data) ?? data.clone()
+            // One that can't be unpacked may have taken as long as the largest that can.
+            room -= if own.len() == data.len() { 16 * 1024 * 1024 } else { own.len().to_i64() }
+            // A font of many weights comes at its lightest whatever it's for. Bold is then made out of the
+            // regular one, and regular text that would be a hairline gets a font from here.
+            let weight = font.weight_of(own)
+            if weight < 300 || bold && weight < 550 { continue }
+            let _ = try book.add(family, bold, italic, move own)
+        }
+    }
 }
 
 priv fn background(mut d: Deck, s: Scene) -> Fill {

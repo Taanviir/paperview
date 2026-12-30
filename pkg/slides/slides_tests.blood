@@ -408,3 +408,23 @@ test "a soft edge and a reflection fade" {
         assert masks == 3
     }
 }
+
+/// A small bold font as PowerPoint puts it in a deck, made with fontTools.
+priv const CARRIED: str = "fa010000d601000002000200040000100000000000000000000000000000000000004c50535050505051865051865051a65894d67f6124979cd8c08240c232d142ed5ecc58b2f3b7721650c6463c60c88747402d5ede5271adf8f3430347f6fe0e52721e6dbcdf062b7f66e49c0b0ab4a41341b436f858110890687d077165fe1b609c9a1394400a8806592d16dbd574194b67b7a2cc0c798d5b7ba5b83e0d81657d53db8933c1e2832b8771613100f279e1f866322e52392a80f66a31f58ad32e1f834430e8b4c1376ce6764930e7ce4b3cb64f958e1995f041e6ad7846903fc76cae89dc5d7b2d9082bc5b7df2ed344e70f2f39598284a34058c3f57ea9d56655bdcda3cf0336288d102fea3601d92dffb7c2f7e56551855c28a7ff53f92d5d4926c6c9567b78b26df3b53323eabf41cdfe5564b35e817f849b9cff21b2b2c2f7fb833b1681a6f909167b40849a442daa6b2b07195f019da30146b76a2a722a6f5a690d1cceaf3da414764e182305668406720751d9f3304825e82126204564eca573144c04899731bb2189006a96020b2f8aea570c67a9cc0aae0746f79395fba15e6552dc64529d29de1c366cfe080f16cd554949f0888ca6d76e60911fa5b3c7f1f6b7a4815085d62ea695eaad24e3672cb53cedfc31e1ce05f557d1e6f28126f016f8b6a6f1348a94f31e8397d9373f0360712bee366fc"
+
+test "a deck's own fonts are used, and a damaged one is passed over" {
+    provide { layout.FontFiles.None } {
+        let z = deck_of([(holder("", "A", place_at(0, 0, 100, 100, ""), ""), "")])
+        let _ = z.remove("ppt/presentation.xml")
+        put(mut z, "ppt/presentation.xml", "<p:presentation $NAMES><p:sldIdLst><p:sldId id='256' r:id='s0'/></p:sldIdLst><p:embeddedFontLst><p:embeddedFont><p:font typeface='Tiny'/><p:regular r:id='f'/><p:bold r:id='g'/></p:embeddedFont></p:embeddedFontLst></p:presentation>")
+        let _ = z.remove("ppt/_rels/presentation.xml.rels")
+        put(mut z, "ppt/_rels/presentation.xml.rels", "<Relationships>${rel("s0", "slide", "slides/s0.xml", "")}${rel("f", "font", "fonts/1.fntdata", "")}${rel("g", "font", "fonts/2.fntdata", "")}</Relationships>")
+        z.put("ppt/fonts/1.fntdata", std.text.from_hex(CARRIED) ?? [], .Stored)?
+        z.put("ppt/fonts/2.fntdata", (std.text.from_hex(CARRIED) ?? []).view_of()[0..200], .Stored)?
+        let d = opened(z)?
+        let b = layout.Book.new(font.Library.new())
+        let doc = page.Doc {}
+        assert d.page(0, mut doc, mut b)?.spans.len() == 1
+        assert b.carries("Tiny", false, false) && !b.carries("Tiny", true, false)
+    }
+}

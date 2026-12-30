@@ -259,3 +259,31 @@ test "the encrypted part of a type 1 font may start with a zero" {
         assert Face.parse(raw, 0)?.glyph_named("A") != 0
     }
 }
+
+test "a font squeezed into a deck draws as it did" {
+    let packed = std.text.from_hex(TINY_EOT) ?? []
+    let f = Face.parse(open_eot(packed) ?? [], 0)?
+    let was = tiny(TINY_TTF)?
+    assert f.count == was.count && f.family() == "Tiny Test" && f.glyph(0x41) == 2
+    for g in 0u32..was.count { assert drawing(f, g) == drawing(was, g) && f.advance(g) == was.advance(g) }
+    // One that isn't squeezed is there as it is.
+    let whole = std.text.from_hex(TINY_TTF) ?? []
+    let plain: Vec<u8> = Vec.filled<u8>(36, 0)
+    for i in 0..4u64 { plain[4 + i] = ((whole.len() >> (8 * i)) & 255).to_u8() }
+    plain[34] = 'L'
+    plain[35] = 'P'
+    plain.append_copy(whole)
+    assert weight_of(whole) == 700 && weight_of([]) == 400
+    assert open_eot(plain) == .Some(whole.clone())
+    assert open_eot(whole).is_none() && open_eot([]).is_none()
+}
+
+test "a damaged font in a deck never traps" {
+    let whole = std.text.from_hex(TINY_EOT) ?? []
+    for i in 4..whole.len() {
+        let d = whole.clone()
+        d[i] = d[i] ^ (1 << (i % 8).to_u8())
+        if open_eot(d) is .Some(f) { let _ = try Face.parse(f.clone(), 0) }
+        if i > 40 && i % 7 == 0 { let _ = open_eot(whole.view_of()[0..i]) }
+    }
+}
