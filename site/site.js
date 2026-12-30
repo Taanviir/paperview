@@ -48,8 +48,11 @@ const live = [...document.querySelectorAll('.raw p')].filter((_, i) => [0, 5, 6]
 if (!still) setInterval(() => { if (document.hidden) return; for (const n of live) { if (n.parentElement.parentElement.style.visibility !== 'visible') continue; for (let k = 0; k < 14; k++) { const i = Math.floor(Math.random() * (n.length / 3)) * 3 + 1; n.replaceData(i, 2, Math.floor(Math.random() * 256).toString(16).padStart(2, '0')); } } }, 90);
 
 // ---------- the window ----------
+// The app's own drawings, from app/art.blood.
+const ART = { search: "<circle cx='11' cy='11' r='7'/><path d='m20 20-4-4'/>", edit: "<path d='M4 20h4L19 9l-4-4L4 16z'/><path d='m13 7 4 4'/>", mark: "<path d='M3 17c3-1 5-9 7-9s-2 9 0 9 3-4 4.5-4-.5 3 1 3 3-1.5 5.5-1.5'/><path d='M3 21h18'/>", aloud: "<path d='M11 5 6.5 9H3v6h3.5l4.5 4z'/><path d='M15 9.5a4 4 0 0 1 0 5'/><path d='M18 7a8 8 0 0 1 0 10'/>", less: "<path d='M6 12h12'/>", more: "<path d='M6 12h12M12 6v12'/>", least: "<path d='M5 12h14'/>", most: "<rect x='5' y='5' width='14' height='14'/>", shut: "<path d='m5 5 14 14M19 5 5 19'/>" };
+const art = (n) => `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">${ART[n]}</svg>`;
 const KINDS = [, ['PDF'], ['Word', 'document'], ['Excel', 'spreadsheet'], ['PowerPoint', 'slides'], ['Photo'], ['Video'], ['Notes']];
-const title = (i) => `<b>${KINDS[i].join(' ')}</b><span>${FILES[i][0]}</span>`;
+const title = (i) => `<b>${KINDS[i].join(' ')}</b><i>›</i><span>${FILES[i][0]}</span>`;
 const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is the code inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
 const glass = $('glass'), seen = $('seen');
 let now = { w: 80, h: 80, x: 0, y: 0 }, held = null, at0 = -1;
@@ -76,7 +79,7 @@ $('bar').onpointermove = (e) => { if (held) { now.x = e.clientX - held.x; now.y 
 $('bar').onpointerup = $('bar').onpointercancel = () => (held = null);
 const KEYS = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1, Home: -99, End: 99 };
 addEventListener('keydown', (e) => {
-  if (phone || document.querySelector('dialog[open]')) return;
+  if (phone || e.target.isContentEditable || document.querySelector('dialog[open]')) return;
   let by = KEYS[e.key];
   if (e.key === ' ' && !e.target.closest('button, a, input, [role=button]')) by = e.shiftKey ? -1 : 1;
   if (e.metaKey && /^Arrow(Up|Down)$/.test(e.key)) by *= 99;
@@ -120,7 +123,8 @@ function frame(t) {
   const i = part < .5 ? from : to;
   if (i === at0) return;
   at0 = i;
-  $('bar').innerHTML = KINDS[i] ? title(i) : '<b>Paperview</b>';
+  $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
+  hush();
   $('hint').textContent = HINTS[i];
   tabs.forEach((b, n) => b && (n === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
 }
@@ -147,8 +151,8 @@ $('bars').innerHTML = Array.from({ length: 40 }, (_, i) => `<i style="width:${2 
 
 const ink = $('ink'), g = ink.getContext('2d');
 let pen = null;
-const fit = () => { const r = ink.getBoundingClientRect(), k = devicePixelRatio || 1; ink.width = r.width * k; ink.height = r.height * k; g.scale(k, k); Object.assign(g, { lineWidth: 3.5, lineCap: 'round', lineJoin: 'round', strokeStyle: '#24418f' }); };
-const spot = (e) => { const r = ink.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+const fit = () => { const k = devicePixelRatio || 1; ink.width = ink.offsetWidth * k; ink.height = ink.offsetHeight * k; g.scale(k, k); Object.assign(g, { lineWidth: 3.5, lineCap: 'round', lineJoin: 'round', strokeStyle: '#24418f' }); };
+const spot = (e) => { const r = ink.getBoundingClientRect(), k = ink.offsetWidth / r.width; return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k }; };
 ink.onpointerdown = (e) => { pen = spot(e); pen.m = pen; ink.setPointerCapture(e.pointerId); };
 ink.onpointermove = (e) => { if (!pen) return; const n = spot(e), m = { x: (pen.x + n.x) / 2, y: (pen.y + n.y) / 2 }; g.beginPath(); g.moveTo(pen.m.x, pen.m.y); g.quadraticCurveTo(pen.x, pen.y, m.x, m.y); g.stroke(); pen = { ...n, m }; };
 ink.onpointerup = ink.onpointercancel = () => (pen = null);
@@ -178,6 +182,63 @@ $('film').onclick = $('play').onclick = () => { if (run) { cancelAnimationFrame(
 
 $('list').insertAdjacentHTML('beforeend', [['Rain jacket', 1], ['Warm jumper', 1], ['Swimming things', 0], ['Sun cream', 1], ['Snacks, a lot of chocolate', 0], ['Speaker', 0]].map(([t, on]) => `<label><input type="checkbox"${on ? ' checked' : ''}><span>${t}</span></label>`).join(''));
 var size = () => { fit(); paint($('photo'), 6); paint($('film'), time * 2); };
+
+// ---------- what can be done with them ----------
+let reading = null;
+function hush() { if (!reading) return; speechSynthesis.cancel(); reading.setAttribute('aria-pressed', 'false'); reading = null; }
+addEventListener('pagehide', hush);
+const DO = {
+  edit: ['Edit', (page, b) => {
+    const on = page.classList.toggle('editing');
+    for (const e of page.querySelectorAll('.ticket :is(b, header span), .list :is(h2, span)')) {
+      if (!on) { e.removeAttribute('contenteditable'); continue; }
+      e.spellcheck = false;
+      try { e.contentEditable = 'plaintext-only'; } catch { e.contentEditable = 'true'; }
+    }
+    b.lastChild.textContent = on ? 'Done' : 'Edit';
+    if (on) page.querySelector('[contenteditable]').focus({ preventScroll: true });
+  }],
+  mark: ['Mark up', () => {
+    fit();
+    const w = Math.min(ink.offsetWidth * .5, 340), x = ink.offsetWidth * .08, y = ink.offsetHeight * .9, h = Math.min(ink.offsetHeight * .6, 100);
+    const at = (t) => [x + w * t + h * .22 * Math.sin(t * 27), y - h * (.34 + (.62 - .5 * t) * Math.sin(t * 27 + 1.1) * (.55 + .45 * Math.sin(t * 9 + 1.6)))];
+    const from = performance.now(); let drawn = 0;
+    const step = (now) => {
+      const end = still ? 1 : Math.min(1, (now - from) / 900);
+      g.beginPath(); g.moveTo(...at(drawn));
+      while (drawn < end) g.lineTo(...at(drawn = Math.min(end, drawn + .004)));
+      g.stroke();
+      if (end < 1 && !pen) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }],
+  aloud: ['Read aloud', (page, b) => {
+    const again = reading === b;
+    hush();
+    if (again) return;
+    const says = new SpeechSynthesisUtterance(page.querySelector('.sheet').innerText);
+    says.lang = 'en-GB'; says.onend = says.onerror = () => { if (reading === b) hush(); };
+    reading = b; b.setAttribute('aria-pressed', 'true'); speechSynthesis.speak(says);
+  }],
+};
+[, ['edit', 'aloud'], ['mark', 'aloud'], [], ['aloud'], [], null, ['edit', 'aloud']].forEach((does, i) => {
+  if (!does) return;
+  const page = pages[i], row = document.createElement('div');
+  row.className = 'tools';
+  const button = (into, html, label, act) => { const b = document.createElement('button'); b.type = 'button'; b.innerHTML = html; if (label) b.setAttribute('aria-label', label); b.onclick = () => act(b); into.append(b); return b; };
+  for (const n of does) if (n !== 'aloud' || window.speechSynthesis) button(row, `${art(n)}<span>${DO[n][0]}</span>`, '', (b) => DO[n][1](page, b));
+  if (!phone) {
+    const zoom = document.createElement('div'), area = page.querySelector('.fit'); let z = 100;
+    const to = (n) => { z = Math.min(200, Math.max(50, n)); area.style.setProperty('--z', z / 100); area.classList.toggle('large', z > 100); shown.textContent = z + '%'; };
+    zoom.className = 'zoom';
+    button(zoom, art('less'), 'Smaller', () => to(z - 10));
+    const shown = button(zoom, '100%', 'Back to 100%', () => to(100));
+    button(zoom, art('more'), 'Larger', () => to(z + 10));
+    row.append(zoom);
+  }
+  if (row.childElementCount) page.prepend(row);
+});
+$('list').addEventListener('click', (e) => { if (e.target.isContentEditable) e.preventDefault(); });
 
 // ---------- getting it ----------
 const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
