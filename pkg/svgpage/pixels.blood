@@ -1,0 +1,465 @@
+/// Filters that change colours, worked out pixel by pixel: colour matrices and curves, blends,
+/// cut-outs, noise and what it bends. Light on a surface, tiles and pictures from elsewhere are left
+/// out.
+namespace svgpage
+
+/// Red, green, blue and alpha of each pixel, from 0 to 1, colours for as much as they cover.
+priv struct Pixels { w: u64, h: u64, v: Vec<f32> }
+
+/// Where the pixels lie, and how many there are to a unit.
+@derive(Copy)
+priv struct Spread { x: f64, y: f64, zoom: f64, light: bool }
+
+/// The most pixels a step is worked out on. All of a drawing's together are held to `MAX_BLURS`.
+priv const MAX_PIXELS: f64 = 500000.0
+
+/// Whether copies laid over each other come to just what a filter says.
+fn Art.as_copies(a: Art, f: u32) -> bool {
+    for k in a.nodes[f.to_u64()].kids {
+        let n: view Node = a.nodes[k.to_u64()]
+        if n.name.starts_with("fe") { for s in ["x", "y", "width", "height"] { if attr_of(n, s) != "" { return false } } }
+        match n.name {
+            "feColorMatrix" => {
+                let v = [number(x) ?? 0.0 for x in numbers(attr_of(n, "values"))]
+                if attr_of(n, "type") != "" && attr_of(n, "type") != "matrix" || v.len() != 20 { return false }
+                let (one, own) = (true, true)
+                for i in 0..15u64 { if i % 5 < 4 && v[i] != 0.0 { one = false }; if v[i] != (if i % 6 == 0 { 1.0 } else { 0.0 }) { own = false } }
+                if !one && !own || v[15] != 0.0 || v[16] != 0.0 || v[17] != 0.0 || v[19] != 0.0 { return false }
+            }
+            "feComponentTransfer" => {
+                for m in n.kids {
+                    let t: view Node = a.nodes[m.to_u64()]
+                    if t.name.starts_with("feFunc") && attr_of(t, "type") != "identity" && !(t.name == "feFuncA" && attr_of(t, "type") == "linear" && (number(attr_of(t, "intercept")) ?? 0.0) == 0.0) { return false }
+                }
+            }
+            "feBlend" => if attr_of(n, "mode") != "" && attr_of(n, "mode") != "normal" { return false }
+            "feComposite" => { let o = attr_of(n, "operator"); if o != "" && o != "over" && o != "in" { return false } }
+            "feTurbulence" | "feDisplacementMap" | "feMorphology" => return false
+            _ => {}
+        }
+    }
+    true
+}
+
+priv fn clear(w: u64, h: u64) -> Pixels { Pixels { w, h, v: Vec.filled(w * h * 4, 0.0f32) } }
+
+priv fn shade_in(s: Spread, c: u8) -> f32 { let v = c.to_f64() / 255.0; (if s.light { to_light(v) } else { v }).to_f32() }
+
+/// Moved by whole pixels.
+priv fn shifted(p: Pixels, dx: f64, dy: f64) -> Pixels {
+    let out = clear(p.w, p.h)
+    if !(dx.abs() < p.w.to_f64()) || !(dy.abs() < p.h.to_f64()) { return out }
+    let (ax, ay) = (dx.round().to_i64(), dy.round().to_i64())
+    for y in 0..p.h {
+        let from = y.to_i64() - ay
+        if from < 0 || from >= p.h.to_i64() { continue }
+        for x in 0..p.w {
+            let at = x.to_i64() - ax
+            if at < 0 || at >= p.w.to_i64() { continue }
+            let (i, j) = ((y * p.w + x) * 4, (from.to_u64() * p.w + at.to_u64()) * 4)
+            for k in 0..4 { out.v[i + k] = p.v[j + k] }
+        }
+    }
+    out
+}
+
+priv fn blurred_pixels(p: Pixels, across: f64, down: f64) -> Pixels {
+    let out = clear(p.w, p.h)
+    for k in 0..4 {
+        let one: Vec<f32> = [p.v[i * 4 + k] for i in 0..p.w * p.h]
+        smooth(mut one, p.w, p.h, across, down)
+        for i in 0..one.len() { out.v[i * 4 + k] = one[i] }
+    }
+    out
+}
+
+/// In one colour, as far as `p` reaches.
+priv fn inked_pixels(p: Pixels, c: [f32; 4]) -> Pixels {
+    let out = clear(p.w, p.h)
+    for i in 0..p.w * p.h { let a = p.v[i * 4 + 3] * c[3]; for k in 0..3 { out.v[i * 4 + k] = c[k] * a }; out.v[i * 4 + 3] = a }
+    out
+}
+
+/// `top` for as much as `a + b * the other's alpha`, and `under` the same with `c` and `d`.
+priv fn joined(top: Pixels, under: Pixels, a: f32, b: f32, c: f32, d: f32) -> Pixels {
+    let out = clear(top.w, top.h)
+    for i in 0..top.w * top.h {
+        let (s, u) = (top.v[i * 4 + 3], under.v[i * 4 + 3])
+        for k in 0..4 { out.v[i * 4 + k] = std.f32.clamp(top.v[i * 4 + k] * (a + b * u) + under.v[i * 4 + k] * (c + d * s), 0.0, 1.0) }
+    }
+    out
+}
+
+/// What comes of colour `s` on `b`.
+priv fn mix_of(mode: str, b: f32, s: f32) -> f32 {
+    match mode {
+        "multiply" => b * s
+        "screen" => b + s - b * s
+        "darken" => std.f32.min(b, s)
+        "lighten" => std.f32.max(b, s)
+        "overlay" => mix_of("hard-light", s, b)
+        "hard-light" => if s <= 0.5 { b * 2.0 * s } else { b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0) }
+        "color-dodge" => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { std.f32.min(b / (1.0 - s), 1.0) }
+        "color-burn" => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - std.f32.min((1.0 - b) / s, 1.0) }
+        "difference" => (b - s).abs()
+        "exclusion" => b + s - 2.0 * b * s
+        "soft-light" => if s <= 0.5 { b - (1.0 - 2.0 * s) * b * (1.0 - b) } else { b + (2.0 * s - 1.0) * ((if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() }) - b) }
+        _ => s
+    }
+}
+
+priv fn blended(top: Pixels, under: Pixels, mode: str) -> Pixels {
+    let out = clear(top.w, top.h)
+    for i in 0..top.w * top.h {
+        let (s, b) = (top.v[i * 4 + 3], under.v[i * 4 + 3])
+        for k in 0..3 {
+            let (x, y) = (top.v[i * 4 + k], under.v[i * 4 + k])
+            let both = if s > 0.0 && b > 0.0 { s * b * mix_of(mode, y / b, x / s) } else { 0.0f32 }
+            out.v[i * 4 + k] = (1.0 - b) * x + (1.0 - s) * y + both
+        }
+        out.v[i * 4 + 3] = s + b - s * b
+    }
+    out
+}
+
+/// The twenty numbers of a colour matrix, by its kind.
+priv fn matrix_of(n: Node) -> Option<Vec<f32>> {
+    let v = [number(x) ?? 0.0 for x in numbers(attr_of(n, "values"))]
+    let kind = attr_of(n, "type")
+    if kind == "" || kind == "matrix" { return if v.len() == 20 { .Some([x.to_f32() for x in v]) } else { .None } }
+    let (r, g, b) = (0.213f64, 0.715f64, 0.072f64)
+    let m: Vec<f64> = if kind == "saturate" {
+        let s = if v.len() > 0 { v[0] } else { 1.0 }
+        [r + (1.0 - r) * s, g - g * s, b - b * s, r - r * s, g + (1.0 - g) * s, b - b * s, r - r * s, g - g * s, b + (1.0 - b) * s]
+    } else if kind == "hueRotate" {
+        let turn = (if v.len() > 0 { v[0] } else { 0.0 }) * std.f64.PI / 180.0
+        let (c, s) = (std.f64.cos(turn), std.f64.sin(turn))
+        [r + c * (1.0 - r) - s * r, g - c * g - s * g, b - c * b + s * (1.0 - b), r - c * r + s * 0.143, g + c * (1.0 - g) + s * 0.140, b - c * b - s * 0.283, r - c * r - s * (1.0 - r), g - c * g + s * g, b + c * (1.0 - b) + s * b]
+    } else if kind == "luminanceToAlpha" {
+        let out = Vec.filled(20, 0.0f32)
+        out[15] = 0.2125
+        out[16] = 0.7154
+        out[17] = 0.0721
+        return .Some(out)
+    } else { return .None }
+    let out = Vec.filled(20, 0.0f32)
+    for i in 0..9u64 { out[i / 3 * 5 + i % 3] = m[i].to_f32() }
+    out[18] = 1.0
+    .Some(out)
+}
+
+/// The colour itself, not for how much it covers.
+@inline
+priv fn bare(p: Pixels, i: u64) -> [f32; 4] {
+    let a = p.v[i * 4 + 3]
+    if a <= 0.0 { return [0.0; 4] }
+    [std.f32.min(p.v[i * 4] / a, 1.0), std.f32.min(p.v[i * 4 + 1] / a, 1.0), std.f32.min(p.v[i * 4 + 2] / a, 1.0), a]
+}
+
+@inline
+priv fn set_bare(mut p: Pixels, i: u64, c: [f32; 4]) {
+    let a = std.f32.clamp(c[3], 0.0, 1.0)
+    for k in 0..3 { p.v[i * 4 + k] = std.f32.clamp(c[k], 0.0, 1.0) * a }
+    p.v[i * 4 + 3] = a
+}
+
+/// What a `feFunc` makes of 1,024 steps of a channel.
+priv fn curve_of(n: Node) -> Vec<f32> {
+    let v = [number(x) ?? 0.0 for x in numbers(attr_of(n, "tableValues"))]
+    let get = [number(attr_of(n, s)) ?? d for (s, d) in [("slope", 1.0f64), ("intercept", 0.0), ("amplitude", 1.0), ("exponent", 1.0), ("offset", 0.0)]]
+    let out: Vec<f32> = []
+    for i in 0..1024u64 {
+        let x = i.to_f64() / 1023.0
+        let y = match attr_of(n, "type") {
+            "linear" => get[0] * x + get[1]
+            "gamma" => get[2] * x.pow(get[3]) + get[4]
+            "table" if v.len() > 0 => {
+                let at = x * (v.len() - 1).to_f64()
+                let k = std.num.min(at.to_u64(), v.len() - 1)
+                v[k] + (v[std.num.min(k + 1, v.len() - 1)] - v[k]) * (at - k.to_f64())
+            }
+            "discrete" if v.len() > 0 => v[std.num.min((x * v.len().to_f64()).to_u64(), v.len() - 1)]
+            _ => x
+        }
+        out.push(std.f64.clamp(y, 0.0, 1.0).to_f32())
+    }
+    out
+}
+
+// ---- noise ----
+
+/// The lattice and slopes of the noise the standard describes, so that it looks the same everywhere.
+priv struct Noise { lattice: Vec<u64>, slopes: Vec<f64> }
+
+priv fn next_seed(s: i64) -> i64 { let r = 16807 * (s % 127773) - 2836 * (s / 127773); if r <= 0 { r + 2147483647 } else { r } }
+
+priv fn noise_of(seed: f64) -> Noise {
+    let s = std.f64.clamp(seed, -2.0e9, 2.0e9).to_i64()
+    if s <= 0 { s = -(s % 2147483646) + 1 }
+    if s > 2147483646 { s = 2147483646 }
+    let n = Noise { lattice: [i % 256 for i in 0..514u64], slopes: Vec.filled(4 * 514 * 2, 0.0f64) }
+    for k in 0..4u64 {
+        for i in 0..256u64 {
+            s = next_seed(s)
+            let a = (s % 512 - 256).to_f64() / 256.0
+            s = next_seed(s)
+            let b = (s % 512 - 256).to_f64() / 256.0
+            let far = std.f64.max(std.f64.hypot(a, b), 0.000001)
+            n.slopes[(k * 514 + i) * 2] = a / far
+            n.slopes[(k * 514 + i) * 2 + 1] = b / far
+        }
+    }
+    for back in 0..255u64 {
+        let i = 255 - back
+        s = next_seed(s)
+        let j = (s % 256).to_u64()
+        let was = n.lattice[i]
+        n.lattice[i] = n.lattice[j]
+        n.lattice[j] = was
+    }
+    for i in 0..258u64 {
+        n.lattice[256 + i] = n.lattice[i]
+        for k in 0..4u64 { for c in 0..2u64 { n.slopes[(k * 514 + 256 + i) * 2 + c] = n.slopes[(k * 514 + i) * 2 + c] } }
+    }
+    n
+}
+
+priv fn Noise.at(n: Noise, k: u64, x: f64, y: f64) -> f64 {
+    let (tx, ty) = (x + 4096.0, y + 4096.0)
+    let (fx, fy) = (std.f64.floor(tx), std.f64.floor(ty))
+    let (ax, ay) = ((fx.to_i64() & 255).to_u64(), (fy.to_i64() & 255).to_u64())
+    let (bx, by) = ((ax + 1) & 255, (ay + 1) & 255)
+    let (rx, ry) = (tx - fx, ty - fy)
+    let (i, j) = (n.lattice[ax], n.lattice[bx])
+    let (sx, sy) = (rx * rx * (3.0 - 2.0 * rx), ry * ry * (3.0 - 2.0 * ry))
+    let base = k * 514
+    let (p, q) = ((base + n.lattice[i + ay]) * 2, (base + n.lattice[j + ay]) * 2)
+    let (r, s) = ((base + n.lattice[i + by]) * 2, (base + n.lattice[j + by]) * 2)
+    let u = rx * n.slopes[p] + ry * n.slopes[p + 1]
+    let v = (rx - 1.0) * n.slopes[q] + ry * n.slopes[q + 1]
+    let top = u + sx * (v - u)
+    let c = rx * n.slopes[r] + (ry - 1.0) * n.slopes[r + 1]
+    let d = (rx - 1.0) * n.slopes[s] + (ry - 1.0) * n.slopes[s + 1]
+    let low = c + sx * (d - c)
+    top + sy * (low - top)
+}
+
+priv fn noisy(n: Node, w: u64, h: u64, sp: Spread, octaves: u64) -> Pixels {
+    let out = clear(w, h)
+    let (fx, fy) = two_of(n, "baseFrequency")
+    if fx < 0.0 || fy < 0.0 { return out }
+    let noise = noise_of(number(attr_of(n, "seed")) ?? 0.0)
+    let even = attr_of(n, "type") == "fractalNoise"
+    for y in 0..h {
+        for x in 0..w {
+            let c: [f32; 4] = [0.0; 4]
+            for k in 0..4u64 {
+                let (px, py) = ((sp.x + x.to_f64() / sp.zoom) * fx, (sp.y + y.to_f64() / sp.zoom) * fy)
+                let (sum, share) = (0.0f64, 1.0f64)
+                for _ in 0..octaves {
+                    let v = noise.at(k, std.f64.clamp(px, -1.0e9, 1.0e9), std.f64.clamp(py, -1.0e9, 1.0e9))
+                    sum += (if even { v } else { v.abs() }) * share
+                    share /= 2.0
+                    px *= 2.0
+                    py *= 2.0
+                }
+                c[k] = (if even { (sum + 1.0) / 2.0 } else { sum }).to_f32()
+            }
+            set_bare(mut out, y * w + x, c)
+        }
+    }
+    out
+}
+
+// ---- the whole of a filter ----
+
+/// Takes the largest or smallest within `reach` pixels along rows, then columns.
+priv fn spread_out(p: Pixels, across: u64, down: u64, most: bool) -> Pixels {
+    let from = Pixels { w: p.w, h: p.h, v: p.v.clone() }
+    for (reach, along) in [(across, true), (down, false)] {
+        let out = clear(p.w, p.h)
+        for y in 0..p.h {
+            for x in 0..p.w {
+                let (at, end) = if along { (x, p.w) } else { (y, p.h) }
+                for k in 0..4u64 {
+                    let v: f32 = if most { 0.0 } else { 1.0 }
+                    // Outside there's nothing.
+                    if !most && (at < reach || at + reach >= end) { v = 0.0 }
+                    for i in (if at > reach { at - reach } else { 0 })..std.num.min(at + reach + 1, end) {
+                        let q = from.v[(if along { y * p.w + i } else { i * p.w + x }) * 4 + k]
+                        v = if most { std.f32.max(v, q) } else { std.f32.min(v, q) }
+                    }
+                    out.v[(y * p.w + x) * 4 + k] = v
+                }
+            }
+        }
+        from = move out
+    }
+    from
+}
+
+/// What a filter makes of `source`. None when there's something in it that isn't known, or too much.
+priv fn Art.worked(mut a: Art, f: u32, look: Look, box: svg.BBox, move source: Pixels, sp: Spread) -> Option<Pixels> {
+    let (w, h) = (source.w, source.h)
+    let size = (w * h).to_f64()
+    let shared = attr_of(a.nodes[f.to_u64()], "primitiveUnits") == "objectBoundingBox" && box.valid
+    let (ux, uy) = if shared { (box.max_x - box.min_x, box.max_y - box.min_y) } else { (1.0f64, 1.0f64) }
+    let (zx, zy) = (ux * sp.zoom, uy * sp.zoom)
+    let kept: Map<str, Pixels> = Map.new<str, Pixels>()
+    kept.insert("SourceAlpha", inked_pixels(source, [0.0, 0.0, 0.0, 1.0]))
+    let last = Pixels { w, h, v: source.v.clone() }
+    kept.insert("SourceGraphic", move source)
+    let steps: u64 = 0
+    let kids = a.nodes[f.to_u64()].kids.clone()
+    for id in kids {
+        let n = a.nodes[id.to_u64()].clone()
+        if !n.name.starts_with("fe") { continue }
+        steps += 1
+        let octaves = std.num.clamp((number(attr_of(n, "numOctaves")) ?? 1.0).to_u64(), 0, 10)
+        let reach = two_of(n, "radius")
+        let (rx, ry) = (std.f64.clamp(reach.0 * zx, 0.0, 200.0).round().to_u64(), std.f64.clamp(reach.1 * zy, 0.0, 200.0).round().to_u64())
+        let cost = size * (match n.name { "feTurbulence" => octaves.to_f64() * 2.0 + 1.0, "feMorphology" => (rx + ry).to_f64() / 4.0 + 1.0, _ => 1.0 })
+        a.blurs += cost
+        if steps > 100 || a.blurs > MAX_BLURS { return .None }
+        let from = input_of(kept, last, attr_of(n, "in"))
+        last = match n.name {
+            "feGaussianBlur" => { let (x, y) = two_of(n, "stdDeviation"); if x < 0.0 || y < 0.0 { from } else { blurred_pixels(from, x * zx, y * zy) } }
+            "feOffset" => shifted(from, two_of(n, "dx").0 * zx, two_of(n, "dy").0 * zy)
+            "feFlood" | "feDropShadow" => {
+                let (ink, alpha) = a.flood(id, look)
+                let c: [f32; 4] = [shade_in(sp, ink.r), shade_in(sp, ink.g), shade_in(sp, ink.b), (alpha * ink.a.to_f64() / 255.0).to_f32()]
+                if n.name == "feFlood" { let one = clear(w, h); for i in 0..w * h { set_bare(mut one, i, c) }; one }
+                else {
+                    let (x, y) = if attr_of(n, "stdDeviation") == "" { (2.0f64, 2.0f64) } else { two_of(n, "stdDeviation") }
+                    let dx = if attr_of(n, "dx") == "" { 2.0 } else { two_of(n, "dx").0 }
+                    let dy = if attr_of(n, "dy") == "" { 2.0 } else { two_of(n, "dy").0 }
+                    let shadow = shifted(inked_pixels(blurred_pixels(from, std.f64.max(x, 0.0) * zx, std.f64.max(y, 0.0) * zy), c), dx * zx, dy * zy)
+                    joined(from, shadow, 1.0, 0.0, 1.0, -1.0)
+                }
+            }
+            "feMerge" => {
+                let all = clear(w, h)
+                for m in n.kids { let q: view Node = a.nodes[m.to_u64()]; if q.name == "feMergeNode" { a.blurs += size; if a.blurs > MAX_BLURS { return .None }; all = joined(input_of(kept, last, attr_of(q, "in")), all, 1.0, 0.0, 1.0, -1.0) } }
+                all
+            }
+            "feBlend" => blended(from, input_of(kept, last, attr_of(n, "in2")), attr_of(n, "mode"))
+            "feComposite" => {
+                let under = input_of(kept, last, attr_of(n, "in2"))
+                match attr_of(n, "operator") {
+                    "in" => joined(from, under, 0.0, 1.0, 0.0, 0.0)
+                    "out" => joined(from, under, 1.0, -1.0, 0.0, 0.0)
+                    "atop" => joined(from, under, 0.0, 1.0, 1.0, -1.0)
+                    "xor" => joined(from, under, 1.0, -1.0, 1.0, -1.0)
+                    "lighter" => joined(from, under, 1.0, 0.0, 1.0, 0.0)
+                    "arithmetic" => {
+                        let k = [(number(attr_of(n, s)) ?? 0.0).to_f32() for s in ["k1", "k2", "k3", "k4"]]
+                        let out = clear(w, h)
+                        for i in 0..w * h {
+                            for back in 0..4u64 {
+                                let c = 3 - back
+                                let (x, y) = (from.v[i * 4 + c], under.v[i * 4 + c])
+                                out.v[i * 4 + c] = std.f32.clamp(k[0] * x * y + k[1] * x + k[2] * y + k[3], 0.0, if c == 3 { 1.0 } else { out.v[i * 4 + 3] })
+                            }
+                        }
+                        out
+                    }
+                    _ => joined(from, under, 1.0, 0.0, 1.0, -1.0)
+                }
+            }
+            "feColorMatrix" => {
+                let out = clear(w, h)
+                match matrix_of(n) {
+                    .None => out = from
+                    .Some(m) => for i in 0..w * h {
+                        let c = bare(from, i)
+                        let o: [f32; 4] = [0.0; 4]
+                        for r in 0..4 { o[r] = m[r * 5] * c[0] + m[r * 5 + 1] * c[1] + m[r * 5 + 2] * c[2] + m[r * 5 + 3] * c[3] + m[r * 5 + 4] }
+                        set_bare(mut out, i, o)
+                    }
+                }
+                out
+            }
+            "feComponentTransfer" => {
+                let curves: Vec<Vec<f32>> = [[], [], [], []]
+                for m in n.kids { let t: view Node = a.nodes[m.to_u64()]; for (k, name) in [(0u64, "feFuncR"), (1, "feFuncG"), (2, "feFuncB"), (3, "feFuncA")] { if t.name == name { curves[k] = curve_of(t) } } }
+                let out = clear(w, h)
+                for i in 0..w * h {
+                    let c = bare(from, i)
+                    for k in 0..4 { if curves[k].len() > 0 { c[k] = curves[k][std.num.min((c[k] * 1023.0 + 0.5).to_u64(), 1023)] } }
+                    set_bare(mut out, i, c)
+                }
+                out
+            }
+            "feTurbulence" => noisy(n, w, h, sp, octaves)
+            "feDisplacementMap" => {
+                let map = input_of(kept, last, attr_of(n, "in2"))
+                let far = number(attr_of(n, "scale")) ?? 0.0
+                let (cx, cy) = (channel_of(attr_of(n, "xChannelSelector")), channel_of(attr_of(n, "yChannelSelector")))
+                let out = clear(w, h)
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = y * w + x
+                        let c = bare(map, i)
+                        let (px, py) = (x.to_f64() + far * zx * (c[cx].to_f64() - 0.5) + 0.5, y.to_f64() + far * zy * (c[cy].to_f64() - 0.5) + 0.5)
+                        if !(px >= 0.0 && py >= 0.0 && px < w.to_f64() && py < h.to_f64()) { continue }
+                        let j = py.to_u64() * w + px.to_u64()
+                        for k in 0..4 { out.v[i * 4 + k] = from.v[j * 4 + k] }
+                    }
+                }
+                out
+            }
+            "feMorphology" => if rx == 0 && ry == 0 { from } else { spread_out(from, rx, ry, attr_of(n, "operator") == "dilate") }
+            _ => return .None
+        }
+        // One can have a frame of its own.
+        let edges: Vec<Option<f64>> = []
+        for (name, whole) in [("x", look.of_w), ("y", look.of_h), ("width", look.of_w), ("height", look.of_h)] {
+            let v = attr_of(n, name)
+            edges.push(if v == "" { .None } else { .Some(if shared { share(v, 0.0) } else { len_of(n, name, whole, look, 0.0) }) })
+        }
+        if edges[0].is_some() || edges[1].is_some() || edges[2].is_some() || edges[3].is_some() {
+            let (ox, oy) = if shared { (box.min_x, box.min_y) } else { (0.0f64, 0.0f64) }
+            let left = match edges[0] { .Some(v) => ((ox + v * ux - sp.x) * sp.zoom).round(), .None => 0.0 }
+            let top = match edges[1] { .Some(v) => ((oy + v * uy - sp.y) * sp.zoom).round(), .None => 0.0 }
+            let right = match edges[2] { .Some(v) => left + (v * zx).round(), .None => w.to_f64() }
+            let low = match edges[3] { .Some(v) => top + (v * zy).round(), .None => h.to_f64() }
+            for y in 0..h { for x in 0..w { let (fx, fy) = (x.to_f64(), y.to_f64()); if !(fx >= left && fx < right && fy >= top && fy < low) { for k in 0..4 { last.v[(y * w + x) * 4 + k] = 0.0 } } } }
+        }
+        if attr_of(n, "result") != "" { kept.insert(attr_of(n, "result"), Pixels { w, h, v: last.v.clone() }) }
+    }
+    if steps == 0 { .None } else { .Some(last) }
+}
+
+priv fn channel_of(s: str) -> u64 { match s { "R" => 0, "G" => 1, "B" => 2, _ => 3 } }
+
+/// A result by its name, or the last one.
+priv fn input_of(kept: Map<str, Pixels>, last: Pixels, name: str) -> Pixels {
+    if name != "" { if kept.lookup(name) is .Some(p) { return Pixels { w: p.w, h: p.h, v: p.v.clone() } } }
+    if name == "BackgroundImage" || name == "BackgroundAlpha" || name == "FillPaint" || name == "StrokePaint" { return clear(last.w, last.h) }
+    Pixels { w: last.w, h: last.h, v: last.v.clone() }
+}
+
+/// Draws what a filter makes of `drawn` within its frame. False when it can't.
+fn Art.put_worked(mut a: Art, f: u32, look: Look, box: svg.BBox, drawn: page.Page, frame: (f64, f64, f64, f64), zoom: f64, light: bool, mut book: layout.Book) -> bool {
+    let (x, y, w, h) = frame
+    let z = std.f64.min(std.f64.min(zoom, (MAX_PIXELS / (w * h)).sqrt()), 4000.0 / std.f64.max(w, h))
+    if !(z > 0.0) || a.blurs + w * h * z * z > MAX_BLURS { return false }
+    let sheet = page.Page { w, h, ops: [.Concat { m: page.translate(-x, -y) }] }
+    for op in drawn.ops { sheet.ops.push(op.clone()) }
+    let bits: Option<paint.Bitmap> = try paint.render_clear(sheet, a.doc, mut book.painter, z)
+    let .Some(b) = move bits else { return false }
+    let sp = Spread { x, y, zoom: z, light }
+    let source = clear(b.w.to_u64(), b.h.to_u64())
+    let table = [shade_in(sp, i.to_u8()) for i in 0..256u64]
+    for i in 0..source.w * source.h { let o = i * 4; set_bare(mut source, i, [table[b.rgba[o].to_u64()], table[b.rgba[o + 1].to_u64()], table[b.rgba[o + 2].to_u64()], b.rgba[o + 3].to_f32() / 255.0]) }
+    let .Some(p) = a.worked(f, look, box, move source, sp) else { return false }
+    for i in 0..p.w * p.h {
+        let c = bare(p, i)
+        for k in 0..3 { b.rgba[i * 4 + k] = tint(c[k].to_f64(), light) }
+        b.rgba[i * 4 + 3] = (c[3] * 255.0).round().to_u8()
+    }
+    let (bw, bh) = (b.w.to_f64() / z, b.h.to_f64() / z)
+    a.doc.images.push(page.Picture { w: b.w, h: b.h, rgba: std.mem.take(mut b.rgba) })
+    a.out.ops.push(.Image { image: (a.doc.images.len() - 1).to_u32(), m: page.concat(page.translate(x, y), page.scale(bw, bh)), alpha: 1.0 })
+    true
+}

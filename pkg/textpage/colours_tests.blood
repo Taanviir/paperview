@@ -75,6 +75,32 @@ test "languages have words of their own" {
     assert tinted("kt", "fun a() = 1").contains("k:fun") && tinted("swift", "guard").contains("k:guard")
 }
 
+test "Kotlin and Swift show the values in a text" {
+    check_tint("kt", "data class P(val n: Int) { f(\"a $$x $${m[\"k\"]} b\") }", "k:data k:class f:P k:val k:Int s:\"a  v:$$x s:  s: b\" ")
+    check_tint("kt", "val a = \"\"\"b\n\" $$c\n\"\"\" // d", "k:val s:\"\"\"b | s:\"  v:$$c | s:\"\"\" c:// d ")
+    check_tint("swift", "func f(_ a: Int) -> String { return \"a \\(g(b)) c\" }", "k:func f:f k:_ k:Int k:String k:return s:\"a  s: c\" ")
+}
+
+test "LaTeX has its commands, names and formulas" {
+    check_tint("tex", "\\documentclass[a4]{book} % b\n50\\% \\textbf{c} $$$$x_2$$$$ d $$y", "t:\\documentclass v:book c:% b | v:50 t:\\% t:\\textbf k:$$$$ v:2 k:$$$$ k:$$ ")
+    check_tint("tex", "\\[ a\n\\alpha = 1 \\]\n$$ a\n\nb $$", "k:\\[ | t:\\alpha v:1 k:\\] | k:$$ | | k:$$ ")
+}
+
+test "Clojure has its words, names and comments" {
+    check_tint("clj", "(defn f [x] (g :a \"b\nc\" \\d 1/2)) ; e", "k:defn f:f v::a s:\"b | s:c\" s:\\d v:1/2 c:; e ")
+    check_tint("clj", "(comment (a \")\"\n b)) (if nil)", "c:comment (a \")\" | c: b) k:if v:nil ")
+}
+
+test "Erlang has its atoms, words and macros" {
+    check_tint("erl", "-module(a).\nf(X) when is_list(X) -> 'b c', ?M, $$a, g(16#ff), \"s\nt\". % u", "v:-module v:a | f:f k:when v:is_list v:'b c' f:?M v:$$a v:16#ff s:\"s | s:t\" c:% u ")
+}
+
+test "Pug has its tags, facts, text and code" {
+    check_tint("pug", "doctype html\nul#a.b(c='d', e) f g\n  li: a= 1", "c:doctype html | t:ul v:#a.b v:c s:'d' v:e s:f g | t:li t:a v:1 ")
+    check_tint("pug", "//- a\n    b\nif x\n  p.\n    if y\n  | z\n+m(1)\nblock n", "c://- a | c:b | k:if | t:p | s:if y | s:| z | f:+m v:1 | k:block ")
+    check_tint("pug", "a(b=c ? d :\n  'e'\n  f=\"g\") h", "t:a v:b | s:'e' | v:f s:\"g\" s:h ")
+}
+
 test "a page with PHP in it goes from one to the other" {
     check_tint("php", "<p>\n<?php echo $$a; # it's\n?><b>\n<?= 1 ?>", "t:p | v:<?php k:echo v:$$a c:# it's | v:?> t:b | v:<?= v:1 v:?> ")
     check_tint("php", "echo 'a\nb'; if", "k:echo s:'a | s:b' k:if ")
@@ -83,7 +109,7 @@ test "a page with PHP in it goes from one to the other" {
 /// Whatever is cut off or out of place, each piece lies in the line, after the one before.
 test "odd code is taken as it comes" {
     let odd = "<a b='<?php $$ @ é/* \"x $${ <<A // -- [[ ]] {-#' =>é `~~~ \\\n<style>é{:;#{}@media$$x:'\\é\n<script>`$${\n=begin\nq(é m{ s/a s{b} @\"\" $$@$$ #{ R\"( .5e+ 1..2 0x\n?><!-<!--<![CDATA[&#x;&\n\t$$(é $$\n[é](a `` ` <!-- ]:"
-    for name in ["html", "xml", "css", "scss", "sass", "ini", "md", "mk", "java", "go", "cs", "php", "cpp", "rb", "lua", "r", "pl", "ps1", "graphql", "vb", "dockerfile", "groovy", "proto", "cmake", "hs", "jl", "f90", "dart", "scala", "sh"] {
+    for name in ["html", "xml", "css", "scss", "sass", "ini", "md", "mk", "java", "go", "cs", "php", "cpp", "rb", "lua", "r", "pl", "ps1", "graphql", "vb", "dockerfile", "groovy", "proto", "cmake", "hs", "jl", "f90", "dart", "scala", "sh", "kt", "swift", "tex", "clj", "erl", "pug"] {
         let cut: u64 = 0
         while cut < odd.len() {
             let coder = coder_for(name)
@@ -100,10 +126,10 @@ test "odd code is taken as it comes" {
 }
 
 test "a very long line of open quotes and brackets is still quick" {
-    for bit in ["q(", "`", "[a", "/(", "$$(", "<!\"", "url(", "a{b:", "\"$$a", "<<"] {
+    for bit in ["q(", "`", "[a", "/(", "$$(", "<!\"", "url(", "a{b:", "\"$$a", "<<", "$${", "\\(", "a: ", "(a=b  ", "(comment "] {
         let line = ""
         while line.len() < 40000 { line.push(bit) }
-        for name in ["html", "css", "md", "pl", "php", "rb", "mk", "sh"] {
+        for name in ["html", "css", "md", "pl", "php", "rb", "mk", "sh", "kt", "swift", "tex", "clj", "erl", "pug"] {
             let coder = coder_for(name)
             let spans: Vec<syntax.Span> = []
             code_line(mut coder, line, mut spans)

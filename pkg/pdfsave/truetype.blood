@@ -58,7 +58,7 @@ priv fn cut_truetype(face: font.Face, gids: [u32]) -> Vec<u8> {
     while i < list.len() {
         loca.push_u32_be(glyf.len().to_u32())
         let start = glyf.len()
-        glyf.push_bytes(glyph_of(face, list[i]))
+        if face.is_varied() { glyf.push_bytes(face.glyph_bytes(list[i])) } else { glyf.push_bytes(glyph_of(face, list[i])) }
         i += 1
         if glyf.len() == start { continue }
         if i16_of(glyf, start) < 0 {
@@ -92,7 +92,8 @@ priv fn cut_truetype(face: font.Face, gids: [u32]) -> Vec<u8> {
     for gid in list {
         let row = face.hmtx.at + gid.to_u64() * 4
         let wide = std.num.min((face.advance(gid) / face.unit).round().to_u32(), 65_535)
-        let lsb: u32 = if gid < face.long_metrics { u16_of(face.data, row + 2) } else {
+        // One written anew starts where its outline does.
+        let lsb: u32 = if face.is_varied() { let g = u32_of(loca, hmtx.len()).to_u64(); if u32_of(loca, hmtx.len() + 4) > g { u16_of(glyf, g + 2) } else { 0 } } else if gid < face.long_metrics { u16_of(face.data, row + 2) } else {
             let short = face.long_metrics.to_u64() * 4 + (gid - face.long_metrics).to_u64() * 2
             if short + 2 <= face.hmtx.len { u16_of(face.data, face.hmtx.at + short) } else { u16_of(glyph_of(face, gid), 2) }
         }

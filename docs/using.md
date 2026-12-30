@@ -19,17 +19,17 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 | Music | .mp3, .m4a, .aac, .wav, .flac, .ogg, .opus | No |
 | Code, logs, settings | anything that holds text | No, but you can edit them |
 
-Old .doc and .ppt files don't open.
+Old .doc and .ppt files don't open. A web page saved under a .csv or .xls name, as some banks export them, opens as its table.
 
 Equations in Word documents and slides show as they do on paper. Ctrl+F finds the letters and numbers in them.
 
-Slides use the fonts that came inside the file.
+Slides use the fonts that came inside the file. A font with many weights in one file shows at the weight the document asks for.
 
 Videos and sounds in slides have a play sign. Click one and it plays right there. Space pauses it and Esc stops it. A double-click, or the arrows in its corner, opens it by itself, and **Back to** at the left leads to the slides again.
 
-Paperview colours code in about 40 languages, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
+Paperview colours code in about 45 languages, LaTeX, Pug, Clojure and Erlang among them, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
 
-Moving GIF, WebP and PNG pictures play. In an SVG, effects other than blurs and shadows are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
+Moving GIF, WebP and PNG pictures play. In an SVG, lighting, tile and sharpening effects are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
 
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
 
@@ -270,7 +270,7 @@ A file opened from either is a copy that goes when Paperview closes, so it can't
 
 ## Markdown
 
-Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams. Under a diagram it can't read, it says on which line. Pictures from the web show as their description.
+Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams, Venn diagrams, fishbones, Wardley maps, file trees, swimlanes and ZenUML included. Under a diagram it can't read, it says on which line. Pictures from the web show as their description.
 
 ## Web pages
 

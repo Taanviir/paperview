@@ -54,20 +54,24 @@ pub struct Face {
     priv named_chars: Vec<u64> = []
     /// The glyph of each byte in the font's built-in encoding.
     priv codes: Vec<u32> = []
+    priv vary: Vary = Vary {}
 }
 
-/// Reads one face. `index` picks it from a collection and is 0 for any other font.
+/// Reads one face. The lower half of `index` picks it from a collection and is 0 for any other font.
+/// The upper half is a style of a font that has many, as `Library.find` and `style_for` give it.
 pub fn Face.parse(move data: Vec<u8>, index: u32) -> Face fails { Error } {
+    let style = index >> 16
+    let index = index & 0xffff
     let magic = u32_at(data, 0)
     if magic == 0x74746366 {
         let faces = u32_at(data, 8)
         if index >= faces { fail .NoSuchFace { index, faces } }
         let at = u32_at(data, 12 + index.to_u64() * 4).to_u64()
-        return parse_sfnt(move data, at)?
+        return parse_sfnt(move data, at, style)?
     }
     if index > 0 { fail .NoSuchFace { index, faces: 1 } }
     if magic == 0x00010000 || magic == 0x74727565 || magic == 0x4f54544f || magic == 0x00020000 {
-        return parse_sfnt(move data, 0)?
+        return parse_sfnt(move data, 0, style)?
     }
     if is_type1(data) { return parse_type1(move data)? }
     if u8_at(data, 0) == 1 && u8_at(data, 2) >= 4 && u8_at(data, 3) >= 1 && u8_at(data, 3) <= 4 {
@@ -197,7 +201,8 @@ pub fn Face.advance(f: Face, gid: u32) -> f64 {
     if gid >= f.count { return 0.0 }
     if f.long_metrics > 0 {
         let row = std.num.min<u32>(gid, f.long_metrics - 1).to_u64()
-        return u16_at(f.data, f.hmtx.at + row * 4).to_f64() * f.unit
+        let wide = u16_at(f.data, f.hmtx.at + row * 4).to_f64()
+        return (if f.vary.at.is_empty() { wide } else { std.f64.max(wide + wider_by(f, gid), 0.0) }) * f.unit
     }
     match f.outlines {
         .TrueType => 0.0

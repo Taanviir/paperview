@@ -287,3 +287,53 @@ test "a damaged font in a deck never traps" {
         if i > 40 && i % 7 == 0 { let _ = open_eot(whole.view_of()[0..i]) }
     }
 }
+
+priv fn heavy(hex: str, weight: u32) -> Face fails { Error } { Face.parse(std.text.from_hex(hex) ?? [], (BY_WEIGHT + weight) << 16)? }
+
+test "a font of many weights is drawn at the one asked for" {
+    for hex in [TINY_MANY, TINY_MANY_WIDE] {
+        let thin = tiny(hex)?
+        assert !thin.is_varied() && drawing(thin, 1) == "M100,0 L100,700 L150,700 L200,700 L200,0 Z" && mil(thin.advance(1)) == 300
+        let black = heavy(hex, 900)?
+        assert black.is_varied() && black.is_bold() && drawing(black, 1) == "M100,0 L100,700 L250,700 L400,700 L400,0 Z"
+        assert mil(black.advance(1)) == 500 && mil(black.advance(2)) == 1000 && mil(black.advance(0)) == 500
+        assert drawing(black, 2) == "M100,0 L100,700 L250,700 L400,700 L400,0 Z M600,0 L600,700 L750,700 L900,700 L900,0 Z"
+        // 400 is three eighths of the way, which the font says counts for half.
+        let plain = heavy(hex, 400)?
+        assert !plain.is_bold() && mil(plain.advance(1)) == 400 && drawing(plain, 1) == "M100,0 L100,700 L200,700 L300,700 L300,0 Z"
+        // Written anew, a glyph says the same without the rest of the font.
+        let b = black.glyph_bytes(2)
+        assert i16_at(b, 0) == 2 && i16_at(b, 2) == 100 && i16_at(b, 6) == 900 && black.glyph_bytes(0).is_empty()
+        let c = Contours {}
+        read_simple(b, 2, mut c)
+        assert c.points.len() == 10 && c.points[9].x == 900.0 && c.points[9].y == 0.0 && c.ends == [5, 10]
+    }
+}
+
+test "a font of many weights answers to each of its styles" {
+    let data = std.text.from_hex(TINY_MANY) ?? []
+    let l = Library.new()
+    l.add("many.ttf", data)
+    for (family, bold, weight) in [("Tiny Many", false, 400u32), ("Tiny Many", true, 700), ("Tiny Many Black", false, 900), ("Tiny Many Light", false, 300)] {
+        let .Some((_, index, fake, _)) = l.find(family, bold, false) else { assert false; return }
+        let (a, b) = (Face.parse(data.clone(), index)?, heavy(TINY_MANY, weight)?)
+        assert !fake && drawing(a, 2) == drawing(b, 2)
+    }
+    assert style_for(data, "Tiny Many", true) >> 16 == BY_WEIGHT + 700 && style_for(data, "Tiny Many Light", false) >> 16 == BY_WEIGHT + 300 && style_for(std.text.from_hex(TINY_TTF) ?? [], "x", true) == 0
+    assert weight_of(data) == 900
+}
+
+test "a damaged font of many weights never traps" {
+    for hex in [TINY_MANY, TINY_MANY_WIDE] {
+        let good = std.text.from_hex(hex) ?? []
+        for i in 0..good.len() {
+            for v in [0u8, 0x7f, 0xff] {
+                let bad = good.clone()
+                bad[i] = v
+                let f: Option<Face> = try Face.parse(bad, (BY_WEIGHT + 650) << 16)
+                let .Some(f) = f else { continue }
+                for g in 0..3u32 { let _ = drawing(f, g); let _ = f.advance(g); let _ = f.glyph_bytes(g) }
+            }
+        }
+    }
+}

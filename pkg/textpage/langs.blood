@@ -33,11 +33,13 @@ priv struct Lang {
     escape: u8 = '\\'
     /// A word can have these in it too.
     letters: str = ""
+    /// The sign before a value in the middle of a text: `$` as in `"${a}"`, or `\(`.
+    fills: str = ""
 }
 
 priv fn starred() -> Vec<Long> { [Long { open: "/*", close: "*/", comment: true }] }
 
-priv const LANG_COUNT: u8 = 21
+priv const LANG_COUNT: u8 = 23
 
 priv fn lang_of(i: u8) -> Lang {
     match i {
@@ -158,6 +160,21 @@ priv fn lang_of(i: u8) -> Lang {
             keywords: " abstract as assert async await base break case catch class const continue covariant default deferred do else enum export extends extension external factory final finally for get hide if implements import in interface is late library mixin new on operator part required rethrow return sealed set show static super switch sync this throw try typedef var when while with yield "
             types: " bool double dynamic int num void ", makes: " class enum mixin extension "
         }
+        20 => Lang {
+            names: " kt kts kotlin "
+            types: " Any Array Boolean Byte Char CharSequence Double Float Int IntArray Iterable List Long Map MutableList MutableMap MutableSet Nothing Number Pair Sequence Set Short String UInt ULong Unit "
+            notes: true, fills: "$", makes: " class interface object fun typealias "
+            keywords: " abstract actual annotation as break by catch class companion const constructor continue crossinline data delegate do dynamic else enum expect external field final finally for fun get if import in infix init inline inner interface internal is it lateinit noinline object open operator out override package private protected public receiver reified return sealed set super suspend tailrec this throw try typealias typeof val var vararg when where while yield "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }]
+        }
+        21 => Lang {
+            names: " swift ", sigils: "#"
+            types: " Any AnyObject Array Bool Character Data Date Dictionary Double Error Float Int Int8 Int16 Int32 Int64 Never Optional Range Result Set String UInt UInt8 UInt16 UInt32 UInt64 URL UUID Void "
+            notes: true, fills: "\\(", makes: " class struct enum protocol extension actor func typealias associatedtype precedencegroup ", quotes: "\""
+            keywords: " actor any as associatedtype async await borrowing break case catch class consuming continue convenience default defer deinit didSet distributed do dynamic each else enum extension fallthrough fileprivate final for func get guard if import in indirect infix init inout internal is isolated lazy let macro mutating nonisolated nonmutating open operator optional override package postfix precedencegroup prefix private protocol public repeat required rethrows return self Self set some static struct subscript super switch throw throws try typealias unowned var weak where while willSet _ "
+            values: " true false nil "
+            longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "#\"\"\"", close: "\"\"\"#" }, Long { open: "\"\"\"", close: "\"\"\"" }, Long { open: "#\"", close: "\"#" }]
+        }
         _ => Lang {
             names: " scala sc sbt ", longs: [Long { open: "/*", close: "*/", comment: true }, Long { open: "\"\"\"", close: "\"\"\"" }], notes: true
             keywords: " abstract case catch class def do else enum export extends final finally for forSome given if implicit import inline lazy match new object opaque open override package private protected return sealed super then this throw trait try type using val var while with yield "
@@ -272,6 +289,36 @@ priv fn perl_quote(s: str, from: u64, end: u64, parts: u64) -> Option<u64> {
     .Some(k)
 }
 
+/// Colours a text from `from` on, but for the values in it. Where it closes, and whether it does.
+priv fn filled(s: str, from: u64, end: u64, close: str, lang: Lang, mut out: Vec<syntax.Span>) -> (u64, bool) {
+    let start = from
+    let i = from
+    while i < end {
+        if has_at(s, i, close) { mark(mut out, start, i + close.len(), .StringLit); return (i + close.len(), true) }
+        let braced = has_at(s, i, if lang.fills == "$" { "$${" } else { lang.fills })
+        if braced {
+            mark(mut out, start, i, .StringLit)
+            i += 2
+            let deep: u64 = 1
+            while i < end && deep > 0 { if holds("({", s.byte(i)) { deep += 1 } else if holds(")}", s.byte(i)) { deep -= 1 }; i += 1 }
+            start = i
+            continue
+        }
+        if s.byte(i) == '\\' && close.len() == 1 { i += 2; continue }
+        if lang.fills == "$" && s.byte(i) == '$' && i + 1 < end && letter(s.byte(i + 1)) {
+            let to = word_end(s, i + 1, end, "")
+            mark(mut out, start, i, .StringLit)
+            mark(mut out, i, to, .Property)
+            i = to
+            start = to
+            continue
+        }
+        i += 1
+    }
+    mark(mut out, start, end, .StringLit)
+    (end, false)
+}
+
 /// Colours `s` from `i` on. In PHP it stops after `?>`, and says where.
 priv fn words_line(mut w: WordState, lang: Lang, s: str, from: u64, mut out: Vec<syntax.Span>) -> u64 {
     let n = s.len()
@@ -314,6 +361,18 @@ priv fn words_line(mut w: WordState, lang: Lang, s: str, from: u64, mut out: Vec
     while i < n {
         if w.inside > 0 {
             let long = w.inside.to_u64() <= lang.longs.len()
+            if long && lang.fills != "" {
+                let l = lang.longs[w.inside.to_u64() - 1]
+                if !l.comment {
+                    let (k, shut) = filled(s, i, n, l.close, lang, mut out)
+                    if !shut { return n }
+                    w.inside = 0
+                    i = k
+                    named = false
+                    open = false
+                    continue
+                }
+            }
             let end: Option<u64> = .None
             let comment = false
             if long {
@@ -356,6 +415,13 @@ priv fn words_line(mut w: WordState, lang: Lang, s: str, from: u64, mut out: Vec
             if !docker || i == first { mark(mut out, i, n, .Comment); break }
         }
         if holds(lang.quotes, c) {
+            if lang.fills != "" {
+                mark(mut out, i, i + 1, .StringLit)
+                i = filled(s, i + 1, n, s[i..i + 1], lang, mut out).0
+                named = false
+                open = false
+                continue
+            }
             let end = quote_end(s, i + 1, n, c, lang.escape)
             let to = std.num.min(end ?? n, n)
             mark(mut out, i, to, .StringLit)
@@ -391,7 +457,7 @@ priv fn words_line(mut w: WordState, lang: Lang, s: str, from: u64, mut out: Vec
             // `a ? b :c` and `A::B` aren't symbols, nor is `a % b` a variable.
             let glued = i > 0 && (letter(s.byte(i - 1)) || digit(s.byte(i - 1)) || holds(":)]", s.byte(i - 1)))
             if to > k && !(glued && c != '$') && !(braced && s.byte(k) == '(' && !has_at(lang.names, 1, "dockerfile")) {
-                mark(mut out, i, to, .Property)
+                mark(mut out, i, to, if c == '#' { .Keyword } else { .Property })
                 i = to
                 named = false
                 open = false

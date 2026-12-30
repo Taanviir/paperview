@@ -1,0 +1,327 @@
+/// Fonts with every weight in one file: `fvar` says which ways it can go, `avar` how fast, `gvar`
+/// moves the points of a glyph and `HVAR` its width.
+namespace font
+
+/// Where along each of its ways a face stands, from -1 to 1. Empty for one that stands where it's drawn.
+priv struct Vary { at: Vec<f64> = [], gvar: Table = Table {}, hvar: Table = Table {} }
+
+@derive(Copy)
+priv struct Axis { tag: u32, low: f64, own: f64, high: f64 }
+
+priv const WEIGHT: u32 = 0x77676874
+priv const ITALIC: u32 = 0x6974616c
+priv const SLANT: u32 = 0x736c6e74
+priv const MAX_AXES: u64 = 16
+/// The most moves of points one glyph may take.
+priv const MAX_MOVES: u64 = 2_000_000
+
+/// In the upper half of a face's number: a style the font names, from 1, or a weight above this.
+priv const BY_WEIGHT: u32 = 0x8000
+
+priv fn fixed16(d: [u8], at: u64) -> f64 { u32_at(d, at).to_i32().to_f64() / 65536.0 }
+
+priv fn axes_of(d: [u8], fvar: Table) -> Vec<Axis> {
+    let out: Vec<Axis> = []
+    if fvar.len < 16 { return out }
+    let size = u16_at(d, fvar.at + 10).to_u64()
+    let n = u16_at(d, fvar.at + 8).to_u64()
+    if n > MAX_AXES || size < 20 { return out }
+    for i in 0..n {
+        let row = fvar.at + u16_at(d, fvar.at + 4).to_u64() + i * size
+        let a = Axis { tag: u32_at(d, row), low: fixed16(d, row + 4), own: fixed16(d, row + 8), high: fixed16(d, row + 12) }
+        if a.low > a.own || a.own > a.high { return [] }
+        out.push(a)
+    }
+    out
+}
+
+/// A style the font names: its name's number, and where it stands.
+priv struct Named { name: u32, at: Vec<f64> }
+
+priv fn styles_of(d: [u8], fvar: Table, axes: u64) -> Vec<Named> {
+    let size = u16_at(d, fvar.at + 14).to_u64()
+    if axes == 0 || size < 4 + axes * 4 { return [] }
+    let first = fvar.at + u16_at(d, fvar.at + 4).to_u64() + axes * u16_at(d, fvar.at + 10).to_u64()
+    [Named { name: u16_at(d, first + i * size), at: [fixed16(d, first + i * size + 4 + k * 4) for k in 0..axes] } for i in 0..std.num.min<u32>(u16_at(d, fvar.at + 12), 256).to_u64()]
+}
+
+/// Whether a font has weights to choose from.
+priv fn weights_of(d: [u8], at: u64) -> Option<Axis> {
+    if find_table(d, at, 0x67766172).len == 0 { return .None }
+    for a in axes_of(d, find_table(d, at, 0x66766172)) { if a.tag == WEIGHT && a.high > a.low { return .Some(a) } }
+    .None
+}
+
+/// The face's number to ask `Face.parse` for, to have font `data` as heavy as its name and `bold` say.
+pub fn style_for(data: [u8], family: str, bold: bool) -> u32 {
+    if u32_at(data, 0) == 0x74746366 { return 0 }
+    let .Some(_) = weights_of(data, 0) else { return 0 }
+    let key = name_key(family)
+    let weight: u32 = if bold { 700 } else { 400 }
+    // Longer ones first, as one can end with another.
+    for (word, w) in [("extralight", 200u32), ("ultralight", 200), ("thin", 100), ("semilight", 350), ("light", 300), ("medium", 500), ("semibold", 600), ("demibold", 600), ("extrabold", 800), ("ultrabold", 800), ("black", 900), ("heavy", 900)] {
+        if key.len() > word.len() && key.ends_with(word) { weight = if bold { std.num.max(w, 700) } else { w }; break }
+    }
+    (BY_WEIGHT + weight) << 16
+}
+
+/// Stands a face where `style` says.
+priv fn stand(mut f: Face, font_at: u64, style: u32) {
+    let d: [u8] = f.data
+    let fvar = find_table(d, font_at, 0x66766172)
+    let axes = axes_of(d, fvar)
+    let gvar = find_table(d, font_at, 0x67766172)
+    if style == 0 || axes.is_empty() || gvar.len < 20 { return }
+    let want = [a.own for a in axes]
+    if style >= BY_WEIGHT { for i in 0..axes.len() { if axes[i].tag == WEIGHT { want[i] = (style - BY_WEIGHT).to_f64() } } }
+    else {
+        let all = styles_of(d, fvar, axes.len())
+        if (style - 1).to_u64() < all.len() { want = all[(style - 1).to_u64()].at.clone() }
+    }
+    for i in 0..axes.len() {
+        let a = axes[i]
+        let x = std.f64.clamp(want[i], a.low, a.high)
+        if a.tag == WEIGHT { f.bold = x >= 600.0 }
+        want[i] = if x < a.own { (x - a.own) / (a.own - a.low) } else if x > a.own { (x - a.own) / (a.high - a.own) } else { 0.0 }
+    }
+    bend(d, find_table(d, font_at, 0x61766172), mut want)
+    let any = false
+    for x in want { if x != 0.0 { any = true } }
+    if any { f.vary = Vary { at: want, gvar, hvar: find_table(d, font_at, 0x48564152) } }
+}
+
+/// `avar`: for each way, points that say where it really stands.
+priv fn bend(d: [u8], t: Table, mut at: Vec<f64>) {
+    if t.len < 8 || u16_at(d, t.at + 6).to_u64() != at.len() { return }
+    let row = t.at + 8
+    for i in 0..at.len() {
+        let n = u16_at(d, row).to_u64()
+        let x = at[i]
+        for k in 1..n {
+            let p = row + 2 + k * 4
+            let (from, to) = (fixed14(d, p), fixed14(d, p + 2))
+            let (before, was) = (fixed14(d, p - 4), fixed14(d, p - 2))
+            if x <= from && x >= before && from > before { at[i] = was + (to - was) * (x - before) / (from - before); break }
+        }
+        row += 2 + n * 4
+    }
+}
+
+/// How much of a move counts at one place, by where it starts, peaks and ends on one way.
+priv fn part_of(x: f64, start: f64, peak: f64, end: f64) -> f64 {
+    if peak == 0.0 || x == peak || start > peak || peak > end || start < 0.0 && end > 0.0 { return 1.0 }
+    if x <= start || x >= end { return 0.0 }
+    if x < peak { (x - start) / (peak - start) } else { (end - x) / (end - peak) }
+}
+
+// ---- outlines ----
+
+/// The numbers of the points that move. `.None` is all of them.
+priv fn read_points(d: [u8], mut at: u64, end: u64) -> Option<Vec<u32>> {
+    let n = u8_at(d, at)
+    at += 1
+    if n == 0 { return .None }
+    if n & 128 != 0 { n = (n & 127) << 8 | u8_at(d, at); at += 1 }
+    let out: Vec<u32> = []
+    let last: u32 = 0
+    while out.len() < n.to_u64() && at < end {
+        let head = u8_at(d, at)
+        at += 1
+        for _ in 0..(head & 127) + 1 {
+            last += if head & 128 != 0 { u16_at(d, at) } else { u8_at(d, at) }
+            at += if head & 128 != 0 { 2 } else { 1 }
+            out.push(last)
+        }
+    }
+    .Some(out)
+}
+
+priv fn read_moves(d: [u8], mut at: u64, end: u64, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    while out.len() < n && at < end {
+        let head = u8_at(d, at)
+        at += 1
+        for _ in 0..(head & 63) + 1 {
+            if head & 128 != 0 { out.push(0.0) }
+            else if head & 64 != 0 { out.push(i16_at(d, at).to_f64()); at += 2 }
+            else { out.push(u8_at(d, at).to_i8().to_f64()); at += 1 }
+        }
+    }
+    while out.len() < n { out.push(0.0) }
+    out
+}
+
+/// How far each of a glyph's points moves, four for its edges after them. `outline` has the points,
+/// and `ends` one past the last of each contour, to move those the font says nothing of along with
+/// their neighbours; for the parts of a composite there are none.
+priv fn moves_of(f: Face, gid: u32, n: u64, outline: [Point], ends: [u64], mut spent: u64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = Vec.filled(n, (0.0, 0.0))
+    let d: [u8] = f.data
+    let t = f.vary.gvar
+    let axes = f.vary.at.len()
+    if gid >= u16_at(d, t.at + 12) || u16_at(d, t.at + 4).to_u64() != axes { return out }
+    let wide = u16_at(d, t.at + 14) & 1 != 0
+    let row = t.at + 20 + gid.to_u64() * (if wide { 4 } else { 2 })
+    let (from, to) = if wide { (u32_at(d, row).to_u64(), u32_at(d, row + 4).to_u64()) } else { (u16_at(d, row).to_u64() * 2, u16_at(d, row + 2).to_u64() * 2) }
+    let base = t.at + u32_at(d, t.at + 16).to_u64() + from
+    let stop = std.num.min(base + (if to > from { to - from } else { 0 }), t.at + t.len)
+    if base + 4 > stop { return out }
+    let peaks = t.at + u32_at(d, t.at + 8).to_u64()
+    let count = u16_at(d, base)
+    let data = base + u16_at(d, base + 2).to_u64()
+    let common: Option<Vec<u32>> = .None
+    if count & 0x8000 != 0 { common = read_points(d, mut data, stop) }
+    let head = base + 4
+    for _ in 0..count & 0xfff {
+        let size = u16_at(d, head).to_u64()
+        let kind = u16_at(d, head + 2)
+        head += 4
+        let peak_at = if kind & 0x8000 != 0 { head } else { peaks + (kind & 0xfff).to_u64() * axes * 2 }
+        if kind & 0x8000 != 0 { head += axes * 2 }
+        let share: f64 = 1.0
+        for k in 0..axes {
+            let peak = fixed14(d, peak_at + k * 2)
+            let (start, end) = if kind & 0x4000 != 0 { (fixed14(d, head + k * 2), fixed14(d, head + (axes + k) * 2)) } else { (std.f64.min(peak, 0.0), std.f64.max(peak, 0.0)) }
+            share *= part_of(f.vary.at[k], start, peak, end)
+        }
+        if kind & 0x4000 != 0 { head += axes * 4 }
+        let at = data
+        data += size
+        if head > stop || at >= stop { break }
+        if share == 0.0 { continue }
+        spent += n
+        if spent > MAX_MOVES { break }
+        let end = std.num.min(data, stop)
+        let own = if kind & 0x2000 != 0 { read_points(d, mut at, end) } else { common.clone() }
+        let named = match own { .Some(p) => p.len(), .None => n }
+        let xs = read_moves(d, mut at, end, named)
+        let ys = read_moves(d, mut at, end, named)
+        match own {
+            .None => for i in 0..n { out[i] = (out[i].0 + xs[i] * share, out[i].1 + ys[i] * share) }
+            .Some(p) => {
+                let some: Vec<(f64, f64)> = Vec.filled(n, (0.0, 0.0))
+                let set: Vec<bool> = Vec.filled(n, false)
+                for i in 0..p.len() { let k = p[i].to_u64(); if k < n { some[k] = (some[k].0 + xs[i], some[k].1 + ys[i]); set[k] = true } }
+                let first: u64 = 0
+                for e in ends { if e <= n && e > first { fill_between(outline, first, e, set, mut some) }; first = e }
+                for i in 0..n { out[i] = (out[i].0 + some[i].0 * share, out[i].1 + some[i].1 * share) }
+            }
+        }
+    }
+    out
+}
+
+/// Moves the points of a contour that the font leaves out: between the nearest two it doesn't.
+priv fn fill_between(p: [Point], first: u64, end: u64, set: Vec<bool>, mut some: Vec<(f64, f64)>) {
+    let known: Vec<u64> = [i for i in first..end if set[i]]
+    if known.is_empty() || known.len() == end - first { return }
+    for k in 0..known.len() {
+        let (a, b) = (known[k], known[(k + 1) % known.len()])
+        let i = if a + 1 == end { first } else { a + 1 }
+        while i != b && !set[i] {
+            some[i] = (between(p[i].x, p[a].x, p[b].x, some[a].0, some[b].0), between(p[i].y, p[a].y, p[b].y, some[a].1, some[b].1))
+            i = if i + 1 == end { first } else { i + 1 }
+        }
+    }
+}
+
+priv fn between(x: f64, a: f64, b: f64, da: f64, db: f64) -> f64 {
+    if a == b { return if da == db { da } else { 0.0 } }
+    let (low, high, dl, dh) = if a < b { (a, b, da, db) } else { (b, a, db, da) }
+    if x <= low { dl } else if x >= high { dh } else { dl + (dh - dl) * (x - low) / (high - low) }
+}
+
+// ---- widths ----
+
+/// How much wider a glyph is than the font's own table of widths says, in the font's units.
+priv fn wider_by(f: Face, gid: u32) -> f64 {
+    let d: [u8] = f.data
+    let t = f.vary.hvar
+    if t.len < 20 {
+        // Its right edge moves, less its left one.
+        let span = glyph_span(f, gid)
+        let contours = if span.len < 10 { 0 } else { i16_at(d, span.at) }
+        let n: u64 = if contours > 0 { u16_at(d, span.at + 8 + contours.to_u64() * 2).to_u64() + 1 } else if contours < 0 { count_parts(view_table(d, span)) } else { 0 }
+        let spent: u64 = 0
+        let m = moves_of(f, gid, n + 4, [], [], mut spent)
+        return m[n + 1].0 - m[n].0
+    }
+    let (outer, inner) = (0u64, gid.to_u64())
+    if u32_at(d, t.at + 8) != 0 {
+        let map = t.at + u32_at(d, t.at + 8).to_u64()
+        let long = u8_at(d, map) == 1
+        let form = u8_at(d, map + 1)
+        let count = if long { u32_at(d, map + 2) } else { u16_at(d, map + 2) }
+        if count == 0 { return 0.0 }
+        let size = ((form >> 4 & 3) + 1).to_u64()
+        let at = map + (if long { 6 } else { 4 }) + std.num.min(gid, count - 1).to_u64() * size
+        let v: u64 = 0
+        for i in 0..size { v = v << 8 | u8_at(d, at + i).to_u64() }
+        let bits = ((form & 15) + 1).to_u64()
+        outer = v >> bits
+        inner = v & ((1u64 << bits) - 1)
+    }
+    let store = t.at + u32_at(d, t.at + 4).to_u64()
+    if outer >= u16_at(d, store + 6) { return 0.0 }
+    let regions = store + u32_at(d, store + 2).to_u64()
+    let axes = f.vary.at.len()
+    let set = store + u32_at(d, store + 8 + outer * 4).to_u64()
+    let words = u16_at(d, set + 2)
+    let used = u16_at(d, set + 4).to_u64()
+    if inner >= u16_at(d, set) || u16_at(d, regions).to_u64() != axes { return 0.0 }
+    let long = words & 0x8000 != 0
+    let (big, small): (u64, u64) = if long { (4, 2) } else { (2, 1) }
+    let first = (words & 0x7fff).to_u64()
+    if first > used { return 0.0 }
+    let at = set + 6 + used * 2 + inner * (first * big + (used - first) * small)
+    let sum: f64 = 0.0
+    for i in 0..used {
+        let size = if i < first { big } else { small }
+        let v = if size == 4 { u32_at(d, at).to_i32() } else if size == 2 { i16_at(d, at) } else { u8_at(d, at).to_i8().to_i32() }
+        at += size
+        let zone = regions + 4 + u16_at(d, set + 6 + i * 2).to_u64() * axes * 6
+        let share: f64 = 1.0
+        for k in 0..axes { share *= part_of(f.vary.at[k], fixed14(d, zone + k * 6), fixed14(d, zone + k * 6 + 2), fixed14(d, zone + k * 6 + 4)) }
+        sum += v.to_f64() * share
+    }
+    sum
+}
+
+/// How long the part of a composite at `at` is, after its flags and glyph.
+@inline
+priv fn part_size(flags: u32) -> u64 { (if (flags & 1) != 0 { 8u64 } else { 6u64 }) + (if (flags & 8) != 0 { 2u64 } else if (flags & 0x40) != 0 { 4u64 } else if (flags & 0x80) != 0 { 8u64 } else { 0u64 }) }
+
+priv fn count_parts(g: [u8]) -> u64 {
+    let (at, n) = (10u64, 0u64)
+    while at + 4 <= g.len() && n < MAX_PARTS {
+        let flags = u16_at(g, at)
+        n += 1
+        if (flags & 0x20) == 0 { break }
+        at += part_size(flags)
+    }
+    n
+}
+
+/// Whether the face stands anywhere but where it's drawn, so that its own bytes don't show it.
+pub fn Face.is_varied(f: Face) -> bool { f.vary.at.len() > 0 }
+
+/// A glyph of a TrueType face as it stands, written as one that needs no other. Empty when it is.
+pub fn Face.glyph_bytes(f: Face, gid: u32) -> Vec<u8> {
+    let c = Contours {}
+    if gid < f.count { collect(f, gid, 0, mut c) }
+    if c.points.is_empty() || c.ends.is_empty() || c.points.len() > 0xffff || c.ends.len() > 0x7fff { return [] }
+    let at = [(std.f64.clamp(p.x.round(), -32000.0, 32000.0).to_i32(), std.f64.clamp(p.y.round(), -32000.0, 32000.0).to_i32()) for p in c.points]
+    let box = (at[0].0, at[0].1, at[0].0, at[0].1)
+    for p in at { box = (std.num.min(box.0, p.0), std.num.min(box.1, p.1), std.num.max(box.2, p.0), std.num.max(box.3, p.1)) }
+    let out: Vec<u8> = []
+    out.push_u16_be(c.ends.len().to_u16())
+    for v in [box.0, box.1, box.2, box.3] { out.push_u16_be(v.to_u16()) }
+    for e in c.ends { out.push_u16_be((if e > 0 { e - 1 } else { 0 }).to_u16()) }
+    out.push_u16_be(0)
+    for p in c.points { out.push(if p.on { 1 } else { 0 }) }
+    let last: i32 = 0
+    for p in at { out.push_u16_be((p.0 - last).to_u16()); last = p.0 }
+    last = 0
+    for p in at { out.push_u16_be((p.1 - last).to_u16()); last = p.1 }
+    out
+}

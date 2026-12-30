@@ -137,6 +137,7 @@ priv fn read_c4(mut source: Source) -> Option<Chart> {
             if below == 3 { join(mut c, k, j, "", false, .None, .None); let last = c.edges.len() - 1; c.edges[last].hidden = true; break }
         }
     }
+    c.most = 4
     dress(mut c, homes)
     enter_groups(mut c, homes)
     fits(c)
@@ -183,10 +184,20 @@ priv fn sankey(mut source: Source, look: Look, mut book: layout.Book) -> Option<
     for s in c.spots { most = std.num.max(most, s.rank) }
     let rows: Vec<Vec<u64>> = []
     for r in 0..=most { rows.push([k for k in 0..n if c.spots[k].rank == r]) }
-    // Room for a line of words at each, however thin it is.
+    // Room for the words at each, however thin it is. They stand to its right in the first half,
+    // and to its left in the other.
     let gap = 14.0f64
+    let names: Vec<(layout.Lines, f64, f64)> = []
+    let (rights, lefts_of) = (Vec.filled<f64>(rows.len(), 0.0), Vec.filled<f64>(rows.len(), 0.0))
+    for k in 0..n {
+        let l = label_lines("${c.spots[k].label}  ${short(std.f64.max(into[k], from[k]), 2)}", look.text, false, 170.0, mut book)
+        gap = std.f64.max(gap, l.2 + 1.0)
+        let r = c.spots[k].rank
+        if r * 2 < most + 1 { rights[r] = std.f64.max(rights[r], l.1) } else { lefts_of[r] = std.f64.max(lefts_of[r], l.1) }
+        names.push(move l)
+    }
     let high = 0.0f64
-    for r in rows { high = std.f64.max(high, r.len().to_f64() * 20.0) }
+    for r in rows { high = std.f64.max(high, r.len().to_f64() * (gap + 6.0)) }
     high = std.f64.clamp(high + 120.0, 240.0, 4200.0)
     let scale = 1.0e18f64
     for r in rows { let sum = 0.0f64; for k in r { sum += std.f64.max(into[k], from[k]) }; if sum > 0.0 { scale = std.f64.min(scale, (high - (r.len() - 1).to_f64() * gap) / sum) } }
@@ -207,11 +218,14 @@ priv fn sankey(mut source: Source, look: Look, mut book: layout.Book) -> Option<
         for w in want { tops[w.1] = y; y += std.f64.max(into[w.1], from[w.1]) * scale + gap }
         rows[r] = [w.1 for w in want]
     }
-    let wide = std.f64.max(480.0, most.to_f64() * 130.0)
+    let across: Vec<f64> = [10.0]
+    for r in 1..rows.len() { across.push(across[r - 1] + std.f64.max(130.0, rights[r - 1] + lefts_of[r] + 32.0)) }
+    let stretch = std.f64.max(1.0, 472.0 / std.f64.max(across[rows.len() - 1] - 10.0, 1.0))
+    let wide = (across[rows.len() - 1] - 10.0) * stretch + 8.0
     let p = page.Page { w: wide + 20.0, h: 0.0 }
     let top = put_title(source.title, look, mut p, mut book)
     p.h = top + high + 12.0
-    let x_of = [10.0 + (wide - 8.0) * s.rank.to_f64() / std.num.max(most, 1).to_f64() for s in c.spots]
+    let x_of = [10.0 + (across[s.rank] - 10.0) * stretch for s in c.spots]
     let (out_at, in_at) = (tops.clone(), tops.clone())
     // From the top down, so the bands at a box don't cross each other.
     let order: Vec<(f64, u64)> = [(tops[c.edges[k].to] + tops[c.edges[k].from] * 0.001, k) for k in 0..flows.len()]
@@ -231,7 +245,7 @@ priv fn sankey(mut source: Source, look: Look, mut book: layout.Book) -> Option<
     for k in 0..n {
         let h = std.f64.max(std.f64.max(into[k], from[k]) * scale, 1.0)
         p.ops.push(fill_rect(x_of[k], top + tops[k], 8.0, h, 0.0, hue(k, look, 0.9)))
-        let l = label_lines("${c.spots[k].label}  ${short(std.f64.max(into[k], from[k]), 2)}", look.text, false, 400.0, mut book)
+        let l = names[k]
         if c.spots[k].rank * 2 < most + 1 { put_left(l, x_of[k] + 12.0, top + tops[k] + h / 2.0, mut p) } else { put_left(l, x_of[k] - 4.0 - l.1, top + tops[k] + h / 2.0, mut p) }
     }
     .Some(p)
