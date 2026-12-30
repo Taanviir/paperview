@@ -310,11 +310,11 @@ Claude Code, Codex and Pi can show you files in Paperview, comment on them, and 
 
 Paperview adds a plugin to Claude Code (`skills/paperview` in its folder), an extension to Pi (`extensions/paperview.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview. Other agents in WSL that speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`. Paperview on Linux has no agents.
 
-Then talk to the agent as usual: "show me the contract", "show me what you changed", "fix what I selected".
+Then talk to the agent as usual: "show me the contract", "show me where the bug is", "show me what you changed", "fix what I selected".
 
-- **Showing a file.** It opens at the place the agent means, with its comment beside it, if you're in another window. While you're using Paperview it waits in the panel at the right instead, and the button with the speech bubble turns blue. If Paperview is closed, it opens.
+- **Showing a file.** It opens at the place the agent means, with its comment beside it, if you're in another window. Lines of code are tinted, with a bar at their left. Paperview comes to the front, and the keyboard stays where you were typing. While you're using Paperview it waits in the panel at the right instead, and the button with the speech bubble turns blue. If Paperview is closed, it opens.
 - **Several files** come as a list with a word about them. It stays in the panel until you press ×. Click one to open it. One that changed since the last commit opens beside what it was. The agent doesn't wait, so tell it what you think in the chat.
-- **Comments** are listed in the same panel. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Paperview keeps comments in its own folder, never in the file, and they follow what they're about when the file changes. To remove one, rest the mouse on it and press the bin.
+- **Comments** are listed in the same panel, numbered in the order the agent gave them, also when they're about several files. F7 goes to the next one and Shift+F7 to the one before, as the arrows at the top of the panel do, and each opens its file at the right place. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Paperview keeps comments in its own folder, never in the file, and they follow what they're about when the file changes. To remove one, rest the mouse on it and press the bin. The bin beside the agent's name removes all it explained there, and Ctrl+Z brings them back while the file is open.
 - **A place without a comment** stays marked until your next click on the file.
 - **A copy with the comments.** For a PDF, **Save comments into a PDF…** under **⋯** makes a copy with them as notes, which other PDF readers show too.
 
