@@ -361,6 +361,7 @@ pub enum Msg {
     TablePull
     TableHover { what: TableGrip, x: f32, y: f32, w: f32, h: f32 }
     TabsBy { dx: f32 }
+    TabNear { at: Option<u64> }
     Cells { ask: CellAsk }
     /// Opens a file of the open zip.
     PackOpen { row: u64 }
@@ -1529,7 +1530,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .CopyImage { path } => s.todo.push(.CopyImage { path: path.clone() })
         .Cells { ask } => { if s.table.is_some() && s.compare.is_none() { s.todo.push(.Cells { ask: ask.clone() }) } }
-        .TabsBy { dx } => move_tabs(mut s, dx)
+        .TabsBy { dx } => { move_tabs(mut s, dx); if std.mem.take(mut s.table) is .Some(t) { t.tab_near = .None; s.table = .Some(move t) } }
+        .TabNear { at } => { if std.mem.take(mut s.table) is .Some(t) { t.tab_near = at; s.table = .Some(move t) } }
         .TableHover { what, x, y, w, h } => {
             let say = match what { .Edge { .. } => "Drag to resize. Double-click to reset.", .Rows { .. } => "Read this row", _ => "" }
             if say != "" { on(mut s, .Tip { text: say, x: x, y: y, w: w, h: h }, mut cmds) } else { s.tip = .None }
@@ -1553,7 +1555,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.side_focus = false
             let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
             point_agents(mut s, x, y)
-            if clicks > 0 { click_agents(mut s) }
+            if clicks > 0 { click_agents(mut s); s.tip = .None }
             if std.mem.take(mut s.table) is .Some(t) { {
                 let (px, py) = (x.to_f64() / unit, y.to_f64() / unit)
                 if clicks == 2 && t.on_cells(px, py) { s.todo.push(.Cells { ask: .First }) }

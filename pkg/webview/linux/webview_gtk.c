@@ -539,6 +539,8 @@ static void cut_holes(Page *p) {
     }
     gdk_window_shape_combine_region(gtk_widget_get_window(p->window), shape, 0, 0);
     if (shape != NULL) cairo_region_destroy(shape);
+    // Where a hole was stays grey until the page is drawn there again.
+    gtk_widget_queue_draw(GTK_WIDGET(p->web));
     // What was under the page there is long gone, so Paperview draws it again.
     XClearArea(display(), parent, 0, 0, 0, 0, True);
     XFlush(display());

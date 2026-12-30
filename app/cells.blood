@@ -455,12 +455,19 @@ priv fn tabs_room(s: State, t: TableInfo) -> f32 {
 
 priv fn tab_room(s: State, name: str) -> f32 { tab_w(name) + (match s.compare { .Some(c) => if c.sheets.contains(name) { 12.0 } else { 0.0 }, .None => 0.0 }) }
 
+priv fn tabs_long(s: State, t: TableInfo) -> f32 { let w: f32 = 0.0; for n in tab_names(s, t) { w += tab_room(s, n) }; w }
+
+priv fn tab_under(s: State, t: TableInfo, x: f32) -> Option<u64> {
+    let at = -t.tabs
+    let names = tab_names(s, t)
+    for i in 0..names.len() { at += tab_room(s, names[i]); if x < at { return .Some(i) } }
+    .None
+}
+
 /// Moves the row of names, no further than they go.
 pub fn move_tabs(mut s: State, by: f32) {
     let .Some(t) = std.mem.take(mut s.table) else { return }
-    let long: f32 = 0.0
-    for n in tab_names(s, t) { long += tab_room(s, n) }
-    t.tabs = std.f32.clamp(t.tabs + by, 0.0, std.f32.max(long - tabs_room(s, t), 0.0))
+    t.tabs = std.f32.clamp(t.tabs + by, 0.0, std.f32.max(tabs_long(s, t) - tabs_room(s, t), 0.0))
     s.table = .Some(move t)
 }
 
@@ -485,9 +492,13 @@ pub fn sheet_bar(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     let on = tab_on(s, t)
     v.rect("edge", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
     v.row("tabs", ui.Box { h: .Fixed { pt: tabs_h(s) - 1.0 }, align: .Center, style: v.style(ui.Style { bg: .Some(l.panel), pad: ui.Insets.xy(8.0, 0.0), clip_children: true }) }) { mut v =>
-        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => if names.len() > 1 { v.row("all", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: snap(s, -t.tabs) } }) { mut v => for i in 0..names.len() { sheet_tab(s, t, i, names[i], i == on, mut v, l) } } } }
+        v.row("names", ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => if names.len() > 1 { v.row("all", ui.Box { w: .Fixed { pt: tabs_long(s, t) - snap(s, t.tabs) }, h: .Fill, justify: .End }) { mut v => for i in 0..names.len() { sheet_tab(s, t, i, names[i], i == on, mut v, l) } } } }
         // A mouse has one wheel, and the names go sideways.
-        v.on_input { move e => if e.kind is .Wheel { dx, dy, .. } { .Send(.TabsBy { dx: (if dx != 0.0 { dx } else { dy }) * WHEEL }) } else { .Pass } }
+        v.on_input { move e => match e.kind {
+            .Wheel { dx, dy, .. } => .Send(.TabsBy { dx: (if dx != 0.0 { dx } else { dy }) * WHEEL })
+            .Move | .Leave => { let at = if e.kind == .Leave { Option<u64>.None } else { tab_under(s, t, e.x) }; if at == t.tab_near { .Pass } else { .Send(.TabNear { at: at }) } }
+            _ => .Pass
+        } }
         v.space()
         for i in 0..t.only.len() {
             let said = shorten("${t.only[i].head} ${tidy(t.only[i].text)}", 34)
@@ -513,7 +524,7 @@ priv fn sheet_tab(s: State, t: TableInfo, i: u64, name: str, on: bool, mut v: ui
     let st = ui.Style { opacity: if hidden { 0.7 } else { 1.0 }, clip_children: true }
     act(mut v, "", .Some(i), if hidden { "$name (hidden in this file)" } else { name }, .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fill }, st, .Tab { index: i }) { mut v =>
         v.row("name", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
-            v.text("n", shorten(name, 27), v.style(ui.Style { font: ui.Font.sized(13.0, if hidden { slanted_face() } else { PLAIN }), color: .Some(if on { l.text } else { l.muted }), hover_color: .Some(l.text), inherit_hover: true }))
+            v.text("n", shorten(name, 27), v.style(ui.Style { font: ui.Font.sized(13.0, if hidden { slanted_face() } else { PLAIN }), color: .Some(if on || t.tab_near == .Some(i) { l.text } else { l.muted }) }))
             if changed { v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: v.style(ui.Style { bg: .Some(l.edited), radius: 3.0 }) }) }
         }
         v.rect("under", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if on { l.accent } else { ui.Color.clear() }) }) })
