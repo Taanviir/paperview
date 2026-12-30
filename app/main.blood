@@ -1981,7 +1981,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let sent: Option<Vec<str>> = try winshell.Host.take_messages()
         if sent is .Some(paths) { if looking { for p in paths { match asked_of(p) {
             // Only the last file asked for counts.
-            .Show { path } => { s.todo.retain({ t => !(t is .OpenPath { .. }) && !(t is .Glance { .. }) }); if path == s.path { s.looked = true; s.coming = .None; r.invalidate(.Main); r.wake_now() } else { s.todo.push(.OpenPath { path: path.clone(), how: How { quiet: true } }) } }
+            .Show { path } => { s.todo.retain({ t => !(t is .OpenPath { .. }) && !(t is .Glance { .. }) }); if path == s.path { s.looked = true; place_glance(s); s.coming = .None; r.invalidate(.Main); r.wake_now() } else { s.todo.push(.OpenPath { path: path.clone(), how: How { quiet: true } }) } }
             .Hide => { s.todo.retain({ t => !(t is .OpenPath { .. }) }); s.looked = false; hidden_at = std.sys.Clock.wall().ns; s.coming = .None; r.invalidate(.Main); r.wake_now() }
             .Quit => s.quitting = true
         } } } else if paths.len() > 0 { s.todo.push(asked_for(paths[0])) } }
@@ -2488,6 +2488,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     let _ = jobs.try_send(.Unpack { zip: s.beside[0].path.clone(), file: f, to: to })
                 }
                 .GlanceLarge => { keep_large(s.look_large); place_glance(s) }
+                // Space in File Explorer brings it back too, so it's told that nothing shows.
+                .GlanceAway => { if s.playing.is_some() { ask_player(mut s, .Pause) }; let _: Option<()> = try winshell.Look.minimize(); winshell.Look.closed() }
                 .Glance { open } => {
                     let me: Option<str> = try winshell.Host.program()
                     if open { if me is .Some(exe) { let _: Option<()> = try winshell.Look.open(exe, s.path) } }

@@ -88,6 +88,8 @@ pub enum Todo {
     History { ask: Past }
     Glance { open: bool }
     GlanceLarge
+    /// Quick look goes to the taskbar.
+    GlanceAway
     SwitchLook
     /// Tells file history where something went.
     PastMoved { from: str, to: str }
@@ -361,6 +363,9 @@ pub enum Msg {
     /// Opens what quick look shows in Paperview's own window, or puts it away.
     Glance { open: bool }
     GlanceLarge
+    GlanceAway
+    /// The button of quick look's window under the mouse, from 1, and the one held down.
+    GlanceHot { hot: i32, held: i32 }
     SwitchLook
     /// Yes to what `Over.Sure` asks.
     Sure
@@ -1195,7 +1200,9 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .History { ask } => past(mut s, ask)
         .Sure => { if s.over is .Sure(q) { let what = q.then; s.over = .None; s.todo.push(.History { ask: what }) } }
         .Glance { open } => s.todo.push(.Glance { open: open })
-        .GlanceLarge => { if s.looking { s.look_large = !s.look_large; s.todo.push(.GlanceLarge) } }
+        .GlanceHot { hot, held } => { s.frame.hot = hot; s.frame.held = held }
+        .GlanceAway => { s.frame.hot = 0; s.frame.held = 0; if s.looking { s.todo.push(.GlanceAway) } }
+        .GlanceLarge => { s.frame.held = 0; if s.looking { s.look_large = !s.look_large; s.todo.push(.GlanceLarge) } }
         .SwitchLook => s.todo.push(.SwitchLook)
         .SwitchUpdates => { s.auto_update = !s.auto_update; if s.auto_update { s.todo.push(.UpdateAsk) } }
         .PackOpen { row } => { if std.mem.take(mut s.pack) is .Some(p) { p.on = row; s.pack = .Some(move p); s.todo.push(.PackOpen { row: row }) } }

@@ -112,13 +112,32 @@ priv fn name_panel(s: State, mut v: ui.View<Msg>, l: Look) {
 pub fn frame_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
     if s.frame.bare || presenting(s) || in_cinema(s) { return }
     v.row("frame", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(s.win_w - FRAME_W, 0.0) } }) { mut v =>
-        for i in 0..3u64 {
-            let mine = i.to_i32() + 1
-            let hot = s.frame.hot == mine
-            let held = hot && s.frame.held == mine
-            let bg: Option<ui.Color> = if !hot { .None } else if i == 2 { .Some(ui.Color.from_rgb(if held { 0xb3271a } else { 0xc42b1c }, 1.0)) } else { .Some(if held { l.active } else { l.hover }) }
-            let art = if i == 0 { "minimize" } else if i == 1 { if s.frame.maximized { "restore" } else { "maximize" } } else if hot { "shut" } else { "leave" }
-            v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg }) }) { mut v => icon(mut v, "i", 16.0, l.art, .Tools, tool_at(art)) }
+        frame_cells(s, s.frame.maximized, mut v, l)
+    }
+}
+
+priv fn frame_cells(s: State, large: bool, mut v: ui.View<Msg>, l: Look) {
+    for i in 0..3u64 {
+        let mine = i.to_i32() + 1
+        let hot = s.frame.hot == mine
+        let held = hot && s.frame.held == mine
+        let bg: Option<ui.Color> = if !hot { .None } else if i == 2 { .Some(ui.Color.from_rgb(if held { 0xb3271a } else { 0xc42b1c }, 1.0)) } else { .Some(if held { l.active } else { l.hover }) }
+        let art = if i == 0 { "minimize" } else if i == 1 { if large { "restore" } else { "maximize" } } else if hot { "shut" } else { "leave" }
+        v.row_ix(i, ui.Box { w: .Fixed { pt: FRAME_W / 3.0 }, h: .Fixed { pt: bar_h(s) }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: bg }) }) { mut v => icon(mut v, "i", 16.0, l.art, .Tools, tool_at(art)) }
+    }
+}
+
+/// The same ones for quick look, whose window Windows gives none to, so the clicks are taken here.
+pub fn glance_buttons(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("frame", ui.Box { w: .Fixed { pt: FRAME_W }, h: .Fixed { pt: bar_h(s) } }) { mut v => frame_cells(s, s.look_large, mut v, l) }
+    v.on_input { move e =>
+        let at = if e.x < 0.0 || e.x >= FRAME_W || e.y < 0.0 || e.y >= e.rect.h { 0i32 } else { (e.x / (FRAME_W / 3.0)).to_i32() + 1 }
+        match e.kind {
+            .Move => if at == s.frame.hot { .Pass } else { .Send(.GlanceHot { hot: at, held: s.frame.held }) }
+            .Leave | .Cancel => .Send(.GlanceHot { hot: 0, held: 0 })
+            .Down { button: .Left, .. } => .Send(.GlanceHot { hot: at, held: at })
+            .Up { button: .Left } => if at == 0 || at != s.frame.held { .Send(.GlanceHot { hot: at, held: 0 }) } else { .Send(if at == 1 { Msg.GlanceAway } else if at == 2 { .GlanceLarge } else { .Glance { open: false } }) }
+            _ => .Pass
         }
     }
 }
