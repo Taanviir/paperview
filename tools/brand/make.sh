@@ -1,10 +1,12 @@
 #!/bin/sh
-# Makes site/link-preview.png and docs/images/banner.png from index.html here.
+# Makes site/link-preview.png, in black, and the README's banners, for light and dark, from index.html here.
 set -eu
 cd "$(dirname "$0")/../.."
 here=$(mktemp -d); trap 'rm -rf "$here"' EXIT
 cp tools/brand/index.html "$here/"; cp -r site/fonts "$here/"
-SITE=$here WIDTH=1200 HEIGHT=630 tools/site-picture.sh brand wait:500 shot:link
-SITE=$here WIDTH=1280 HEIGHT=440 tools/site-picture.sh brand wait:500 shot:banner
+SITE=$here PAGE='index.html?black' WIDTH=1200 HEIGHT=630 tools/site-picture.sh brand wait:500 shot:link
+for look in paper black; do
+    SITE=$here PAGE="index.html?$look" WIDTH=1280 HEIGHT=440 tools/site-picture.sh brand wait:500 shot:$look
+    cp .work/shots/brand-$look.png docs/images/banner-$look.png
+done
 cp .work/shots/brand-link.png site/link-preview.png
-cp .work/shots/brand-banner.png docs/images/banner.png

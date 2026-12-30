@@ -30,16 +30,16 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 
 ## The website, and how Paperview shows itself
 
-The idea: a computer sees code, and Paperview shows what's in it. So the page is the code of a file, wall to wall in that file's colour, and the window over it has the file as people see it.
+The idea: a computer sees code, and Paperview shows what's in it. So the page is the code of a file, wall to wall, and the window over it has the file as people see it.
 
 - **Paperview opens files.** That's the line. Under it, why you'd want this one program: the others want one each, and often a subscription. Don't name them.
-- **A colour for each kind.** PDF `#e0312a`, Word `#1e62e6`, sheets `#0f8a4c`, slides `#ee6a1f`, pictures `#7a35d6`, videos `#e0218a`, text `#4c5868`, and `#17171b` for Paperview itself. White words on them, no boxes around links.
+- **Two looks, and no loud colours.** Paper `#ece9e2` in the light and black `#17171b` in the dark, for the website and the README. Shared links show the black one. Blue is only in the logo and the one button. The rest of each set is at the top of `site/style.css`. A colour for each kind of file was tried and was a rainbow, and a page all in blue was too loud.
 - **The letters** are Figtree, bold and close together when large. Code is in the system's monospace.
 - **The window stays still** while files go by inside it, and what's in it works: sign, add up, tick.
 - **Plain words.** No slogans, no rows of icons or feature cards, no numbers to impress. It says what it can't do as well.
 - The app itself stays quiet. None of this goes into its window.
 
-`tools/brand/make.sh` makes the picture for shared links and the banner of the README.
+`tools/brand/make.sh` makes the picture for shared links and the banners of the README.
 
 ## Limits it keeps to
 

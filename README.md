@@ -1,4 +1,7 @@
-[![Paperview opens files](docs/images/banner.png)](https://taanviir.github.io/paperview/)
+<a href="https://taanviir.github.io/paperview/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-black.png">
+  <img src="docs/images/banner-paper.png" alt="Paperview opens files">
+</picture></a>
 
 Word files, PDFs and spreadsheets each want their own program, and often a subscription. This one opens them all, on Windows and Linux. It's free, and there's no account.
 
