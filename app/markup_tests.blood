@@ -347,3 +347,19 @@ test "only one tool looks picked, also while replacing" {
         }
     }
 }
+
+test "every stroke of a signature is drawn to its end, below the line too" {
+    let s = marking_up()
+    s.over = .Sign(Pad {})
+    let w = ui.Scene.open<Msg>(4096, s.win_w, s.win_h)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(r) = w.rect_of(ui.key("win").child("padview").child("box").child("pad")) else { assert false; return }
+    for from in [40.0f32, 140.0] {
+        for e in [ui.Input.Move { x: r.x + from, y: r.y + r.h * 0.85 }, .Down { x: r.x + from, y: r.y + r.h * 0.85 }, .Move { x: r.x + from + 30.0, y: r.y + r.h * 0.6 }, .Move { x: r.x + from + 60.0, y: r.y + r.h * 0.9 }, .Up { x: r.x + from + 60.0, y: r.y + r.h * 0.9 }] {
+            w.input_with(mut s, e.clone(), draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+    if s.over is .Sign(p) { assert [k.len() for k in p.strokes] == [3, 3] && !p.down }
+}

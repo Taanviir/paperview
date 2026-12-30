@@ -1476,13 +1476,16 @@ priv fn show_stamps(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
     for id in s.loose { release(mut r, id) }
     s.loose.clear()
     for k in 0..s.stamps.len() {
-        if !s.stamps[k].stale { continue }
+        let (wide, tall) = if s.stamps[k].kind is .Signature { pixels_of(s, s.stamps[k]) } else { (0u64, 0u64) }
+        if !s.stamps[k].stale && (s.stamps[k].wide == wide || s.zooming) { continue }
+        s.stamps[k].wide = wide
         s.stamps[k].stale = false
         if !s.stamps[k].image.is_none() { release(mut r, s.stamps[k].image) }
         s.stamps[k].image = ui.ImageId.none()
         if s.stamps[k].picture.w > 0 {
             let id = ui.ImageId.none()
-            let _ = r.with_window(.Main, { mut w => id = w.upload_image(for_screen(s.stamps[k].picture.rgba).view_of(), s.stamps[k].picture.w.to_u64(), s.stamps[k].picture.h.to_u64()) })
+            let p = shrunk(s.stamps[k].picture, wide, tall)
+            let _ = r.with_window(.Main, { mut w => id = w.upload_image(for_screen(p.rgba).view_of(), p.w.to_u64(), p.h.to_u64()) })
             s.stamps[k].image = id
         }
         r.invalidate(.Main)
@@ -1491,7 +1494,9 @@ priv fn show_stamps(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
         for k in 0..s.kept.len() {
             if !s.kept[k].image.is_none() { continue }
             let id = ui.ImageId.none()
-            let _ = r.with_window(.Main, { mut w => id = w.upload_image(s.kept[k].picture.rgba.view_of(), s.kept[k].picture.w.to_u64(), s.kept[k].picture.h.to_u64()) })
+            let (w, h) = kept_size(s.kept[k].picture)
+            let p = shrunk(s.kept[k].picture, (w * s.scale).round().to_u64(), (h * s.scale).round().to_u64())
+            let _ = r.with_window(.Main, { mut w => id = w.upload_image(for_screen(p.rgba).view_of(), p.w.to_u64(), p.h.to_u64()) })
             s.kept[k].image = id
         }
     }
@@ -2164,7 +2169,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if table_pull(s) != (0.0, 0.0) { sh.every("pull", std.time.millis(16), .TablePull) }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
             if s.toast != "" { sh.every("toast ${s.toast}", std.time.millis(toast_ms(s.toast)), .ToastDone) }
-        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && s.right != .Details { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
+        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (s.right != .Details || m is .Info) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }

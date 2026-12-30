@@ -25,6 +25,25 @@ test "what wasn't saved comes back after a crash, pictures too, and goes once it
     }
 }
 
+test "what was being typed in a form comes back after a crash, and nothing is said when there was nothing" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Pictures.Memory } {
+        let s = marking_up()
+        s.path = "/d/form.pdf"
+        let plain = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 }] }, paint.Faces.new(), pdfsave.Extras {})
+        let made = pdfsave.add(plain.view_of(), "", pdf_items([Stamp { page: 0, x: 50.0, y: 100.0, w: 200.0, h: 20.0, kind: .Field { kind: .Line, name: "a", choices: "", needed: false } }]).view_of(), paint.Faces.new(), 0)?
+        let f = pdfpage.File.open(move made, "")?
+        s.form = .Some(pdfsave.form(mut f))
+        let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
+        s.changed = true
+        keep_work(mut s)
+        assert read_work("/d/form.pdf").is_none()
+        type_text(mut s, "Ada")
+        keep_work(mut s)
+        let t = State { path: "/d/form.pdf", leaves: [Leaf { w: 800.0, h: 1000.0 }] }
+        assert put_work_back(mut t).is_some() && t.changed && t.pdf.fills == [Filled { field: 0, value: ["Ada"] }]
+    }
+}
+
 test "a signature that couldn't be kept the first time is kept the next" {
     provide { std.tasks.PoolTasks, std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Pictures.Memory } {
         let s = State { path: "/d/a.pdf", seen: "1", changed: true, leaves: [Leaf { w: 800.0, h: 1000.0 }] }

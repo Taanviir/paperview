@@ -493,7 +493,6 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     }
                 }
             }
-            head_view(s, s.scroll, mut v, l)
             v.on_input { move e =>
                 if s.passive && !(e.kind is .Wheel { .. }) { return .Pass }
                 match e.kind {
@@ -517,6 +516,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     _ => .Pass
                 }
             }
+            head_view(s, s.scroll, mut v, l)
             if s.spin is .Some(k) { if !k.image.is_none() && s.leaves.len() > 0 {
                 let (w, h) = shown_size(s, 0)
                 let (left, top) = (page_left(s, 0) + (w - k.side) / 2.0, top_of(s, 0) - s.scroll + (h - k.side) / 2.0)
@@ -1288,7 +1288,7 @@ priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, placed: f32, mut v: ui.View
             if t.kind is .Field { name, .. } {
                 v.text("f", name, v.style(ui.Style { font: font(11.0), color: .Some(ui.Color.from_rgb(0x55617a, 1.0)), pad: ui.Insets.xy(5.0, 1.0), clip_children: true }))
             } else if t.shown.w == 0.0 && !t.image.is_none() {
-                v.image("p", ui.Size { w: w, h: h }, t.image)
+                v.image("p", ui.Size { w: snap(s, w), h: snap(s, h) }, t.image)
             }
             if s.pdf.typing.is_some() { typed_view(s, k, unit, mut v) }
         }
@@ -1494,6 +1494,8 @@ priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
             if !s.pad_image.is_none() && !blank && !(p.stale && p.strokes.is_empty()) { v.image("ink", ui.Size { w: pad_w, h: pad_h }, s.pad_image) }
             v.row("line", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 24.0, top: pad_h * 0.74 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: pad_w - 48.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xd5d5db, 1.0)) }) }) }
             if blank && !p.down { v.row("hint", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "Draw your signature", text_of_size(mut v, 13.0, ui.Color.from_rgb(0x6b6b73, 1.0))) } }
+            // `on_input` goes with what's right before it, so the paper needs a layer that's always there.
+            v.row("pen", ui.Box { w: .Fill, h: .Fill }) { mut _v => }
             v.on_input { move e =>
                 match e.kind {
                     .Down { button: .Left, .. } => .Send(.PadPoint { x: e.x / k, y: e.y / k, down: true })
@@ -1524,8 +1526,8 @@ priv fn saved_ink(s: State, i: u64, over: bool, mut v: ui.View<Msg>, l: Look) {
     v.stack_at("one", i, ui.Box { w: .Fixed { pt: 158.0 }, h: .Fixed { pt: 68.0 } }) { mut v =>
         v.col("card", ui.Box { h: .Fixed { pt: 68.0 }, pad: ui.Insets { top: 8.0, right: 8.0 } }) { mut v =>
             act_on(mut v, "pic", .None, "Signature ${i + 1}", .Plain, false, ui.Box { h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center }, ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 6.0, border: .Some(l.line), hover_border: .Some(l.accent), border_w: 1.0 }, .KeptUse { index: i }, true, { move e => over_ink(i, over, e) }) { mut v =>
-                let z = std.f32.min(std.f32.min(136.0 / s.kept[i].picture.w.to_f32(), 46.0 / s.kept[i].picture.h.to_f32()), 1.0)
-                if !s.kept[i].image.is_none() { v.image("p", ui.Size { w: s.kept[i].picture.w.to_f32() * z, h: s.kept[i].picture.h.to_f32() * z }, s.kept[i].image) }
+                let (w, h) = kept_size(s.kept[i].picture)
+                if !s.kept[i].image.is_none() { v.image("p", ui.Size { w: snap(s, w), h: snap(s, h) }, s.kept[i].image) }
             }
         }
         // Always there, as a card that changes under the mouse loses its click.
@@ -1826,6 +1828,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) { side_marks(s, 0.0, mut v, l) }
         if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => info_panel(s, mut v, l) } }
         if panel_shown(s) && info_room(s) == 0.0 { v.row("agentsover", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => agents_panel(s, mut v, l) } }
+        if s.right == .None && l.moves.info > 0.004 && !s.still && s.path != "" && s.folder.is_none() && !presenting(s) && !in_cinema(s) {
+            v.row("going", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => if s.went == .Agents { agents_panel(s, mut v, l) } else { info_panel(s, mut v, l) } }
+        }
         dock_view(s, mut v, l)
         // A browser sets what's in a dialog in plain black or white.
         let over = Look { text: ui.Color.from_rgb(if s.dark { 0xffffff } else { 0x000000 }, 1.0), ..l }

@@ -27,10 +27,14 @@ priv fn work_dir() -> str needs { std.sys.Env } { join(home(), "changes") }
 priv fn work_at(path: str) -> str needs { std.sys.Env } { join(work_dir(), "${hash_of(std.bytes.of_str(path).view_of())[0..32]}.json") }
 priv fn picture_file(path: str, n: u64) -> str needs { std.sys.Env } { let to = work_at(path); "${to[0..to.len() - 5]}-$n.png" }
 
-/// What's filled in, without passwords: those don't go on the disk by themselves.
+/// What's filled in, with what's being typed, but without passwords: those don't go on the disk by themselves.
 priv fn open_fills(s: State) -> Vec<Filled> {
     let out = s.pdf.fills.clone()
-    if s.form is .Some(f) { out.retain({ x => x.field >= f.fields.len() || !f.fields[x.field].secret }) }
+    if s.filling is .Some(x) {
+        out.retain({ f => f.field != x.field })
+        if s.pdf.typing is .Some(t) { out.push(Filled { field: x.field, value: if t.e.text() == "" { [] } else { [t.e.text()] } }) }
+    }
+    if s.form is .Some(f) { out.retain({ x => x.field >= f.fields.len() || !f.fields[x.field].secret && f.fields[x.field].value != x.value }) }
     out
 }
 
@@ -41,6 +45,7 @@ pub fn keep_work(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     let filling: u64 = match s.filling { .Some(x) => x.id, .None => 0 }
     for t in s.stamps { if filling == 0 || t.id != filling { w.stamps.push(KeptStamp { kind: t.kind.clone(), page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, picture: t.ink }) } }
     if s.arrange is .Some(p) { if pages_changed(p) { w.order = .Some(KeptOrder { files: [KeptFile { path: f.path.clone(), count: f.count } for f in p.files], order: p.now.order.clone(), turns: p.now.turns.clone() }) } }
+    if s.kept_for == "" && w.stamps.is_empty() && w.fills.is_empty() && w.order.is_none() { return }
     let text = std.json.encode(w)
     if s.kept_work == text { return }
     let _: Option<()> = try std.sys.Fs.make_dir_all(work_dir())
@@ -96,6 +101,7 @@ pub fn left_work() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 pub fn put_work_back(mut s: State) -> Option<KeptWork> needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, winshell.Pictures } {
     if s.changed || s.looking || s.leaves.is_empty() { return .None }
     let .Some(w) = read_work(s.path) else { return .None }
+    if w.stamps.is_empty() && w.fills.is_empty() && w.order.is_none() { let _: Option<()> = try std.sys.Fs.remove(work_at(s.path)); return .None }
     for t in w.stamps {
         if t.page >= s.leaves.len() { continue }
         let made = Stamp { kind: t.kind.clone(), page: t.page, x: t.x, y: t.y, w: t.w, h: t.h, id: next_id(mut s) }

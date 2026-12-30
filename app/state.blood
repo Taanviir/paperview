@@ -704,6 +704,8 @@ pub struct State {
     pub moves: Vec<Vec<(str, str)>> = []
     /// The panel at the right. It shows when there's something to have in it.
     pub right: Right = .None
+    /// The one that was closed last, which is still seen going.
+    pub went: Right = .None
     pub sheet: Sheet = .None
     pub frame: winshell.Frame = winshell.Frame {}
     pub update: Update = .Unknown
@@ -967,6 +969,11 @@ pub fn has_past(s: State) -> bool { s.history && s.path != "" && keeps(s.path) &
 /// Keeps the scroll inside the pages.
 pub fn settle(mut s: State) {
     hold_place(mut s)
+    stay_inside(mut s)
+}
+
+/// Brings the view back to where there's something to see.
+pub fn stay_inside(mut s: State) {
     let most = if s.leaves.is_empty() { 0.0 } else { content_h(s) - viewer_h(s) }
     if s.scroll > most { s.scroll = most }
     if !(s.scroll > 0.0) { s.scroll = 0.0 }
@@ -2037,7 +2044,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FitToggle => zoom_to(mut s, 1.0, !s.fit)
         .ScrollX { dx } => { s.scroll_x += dx; settle(mut s) }
         .Pan { dx, dy } => { s.scroll_x += dx; s.scroll += dy; settle(mut s) }
-        .Info => { if presenting(s) { return }; if s.right == .Details { s.right = .None } else { open_right(mut s, .Details) }; settle(mut s) }
+        .Info => { if presenting(s) { return }; if s.right == .Details { shut_right(mut s) } else { open_right(mut s, .Details) }; settle(mut s) }
         .Present => {
             s.tip = .None
             if presenting(s) { leave_screen(mut s); return }
@@ -2137,7 +2144,7 @@ priv fn escape_page(mut s: State, mut cmds: ui.Cmds<Msg>) {
     else if in_box(s) && s.paging.is_some() { s.paging = .None }
     else if in_box(s) && s.find.is_some() { on(mut s, .FindClose, mut cmds) }
     else if !(s.coming is .None) { s.coming = .None }
-    else if info_shown(s) && covers { s.right = .None }
+    else if info_shown(s) && covers { shut_right(mut s) }
     else if panel_shown(s) && covers { close_said(mut s) }
     else if s.compare.is_some() && s.folder.is_none() { end_compare(mut s) }
     else if pages_shown(s) { escape_pages(mut s) }
@@ -2152,7 +2159,7 @@ priv fn escape_page(mut s: State, mut cmds: ui.Cmds<Msg>) {
     else if s.aloud.is_some() { stop_aloud(mut s) }
     else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
     else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
-    else if s.right == .Details { s.right = .None }
+    else if s.right == .Details { shut_right(mut s) }
     else if panel_shown(s) { close_said(mut s) }
     else if s.table is .Some(t) {
         if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
@@ -2318,6 +2325,8 @@ pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.over is .Sign(_)) { return
 pub enum Right { None, Details, Agents, Row }
 
 /// Takes the place of what was there. The row that was being read is let go of.
+pub fn shut_right(mut s: State) { s.went = s.right; s.right = .None }
+
 pub fn open_right(mut s: State, what: Right) {
     s.right = what
     if what == .Row { return }
