@@ -577,3 +577,115 @@ test "a font with two bytes to a letter is written with two" {
         assert f.coded(id, 0x43) is .Some(c) && c.bytes == [0, 0x43]
     }
 }
+
+/// Adobe RGB, by its matrix and curves.
+priv const ADOBE: str = "78da6360400541ee4e0a1191510ac86289c9c5050cb4036c45400b81f41920164982b01f80d8e910f61710bb2824c89981819103c8164887b02540ec24085b03c446b87b0e50ce7f290303cb1f84989a2150893e03c3be390831935e0686053a0c0cfc53934b8bcaa0ee616432666020c40700f3431fa9"
+
+test "colours with a profile, or with numbers of their own, come out as sRGB" {
+    provide { std.tasks.PoolTasks } {
+        let wide = stream(5, "/N 3/Filter[/ASCIIHexDecode/FlateDecode]", ADOBE)
+        let four = stream(5, "/N 4/Filter[/ASCIIHexDecode/FlateDecode]", ADOBE)
+        let own = "[/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[2.2 2.2 2.2]/Matrix[0.5767 0.2974 0.0270 0.1856 0.6273 0.0707 0.1882 0.0753 0.9911]>>]"
+        let red: (i32, i32, i32) = (237, 48, 47)
+        for (space, more, paint, want) in [
+            ("[/ICCBased 5 0 R]", wide.clone(), "0.8 0.2 0.2 sc", red)
+            (own, "", "0.8 0.2 0.2 sc", red)
+            ("[/Indexed[/ICCBased 5 0 R]0<cc3333>]", wide.clone(), "0 sc", red)
+            ("[/ICCBased 5 0 R]", four, "0 0 0 1 sc", (35, 31, 32))
+            ("[/CalGray<</WhitePoint[1 1 1]/Gamma 1>>]", "", "0.5 sc", (188, 188, 188))
+        ] {
+            let (p, _) = page_of(small("/ColorSpace<</C$space>>", "${stream(4, "", "/C cs $paint 0 0 9 9 re f")}$more"))?
+            let c = last_fill(p)
+            assert (c.r.to_i32() - want.0).abs() < 3 && (c.g.to_i32() - want.1).abs() < 3 && (c.b.to_i32() - want.2).abs() < 3
+        }
+        let picture = stream(6, "/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace[/ICCBased 5 0 R]/Filter/ASCIIHexDecode", "cc3333>")
+        let (_, doc) = page_of(small("/XObject<</P 6 0 R>>", "${stream(4, "", "9 0 0 9 0 0 cm /P Do")}$wide$picture"))?
+        assert (doc.images[0].rgba[0].to_i32() - 237).abs() < 3 && (doc.images[0].rgba[1].to_i32() - 48).abs() < 3
+    }
+}
+
+/// What page 1 of a file with these layers says.
+priv fn layered(groups: str, config: str, props: str) -> str needs { std.tasks.Tasks } fails { Error } {
+    let body = small("/Properties<<$props>>/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>", "${stream(4, "", "/OC /P BDC BT /F 9 Tf 20 50 Td (seen) Tj ET EMC")}$groups")
+    let (p, _) = page_of(body.replace("/Type/Catalog", "/Type/Catalog/OCProperties<</OCGs[20 0 R 21 0 R]/D<<$config>>>>"))?
+    if p.spans.len() == 1 { p.spans[0].text.clone() } else { "" }
+}
+
+test "layers meant for print, and those a rule hides, don't show" {
+    provide { std.tasks.PoolTasks } {
+        let plain = "20 0 obj\n<</Type/OCG/Name(a)>>\nendobj\n21 0 obj\n<</Type/OCG/Name(b)>>\nendobj\n"
+        assert layered(plain, "", "/P 20 0 R")? == "seen" && layered(plain, "/OFF[20 0 R]", "/P 20 0 R")? == ""
+        assert layered(plain.replace("(a)", "(a)/Usage<</View<</ViewState/OFF>>/Print<</PrintState/ON>>>>"), "", "/P 20 0 R")? == ""
+        for (rule, off, want) in [
+            ("[/Not 20 0 R]", "", ""), ("[/Not 20 0 R]", "/OFF[20 0 R]", "seen"), ("[/And 20 0 R 21 0 R]", "/OFF[20 0 R]", ""), ("[/Or 20 0 R 21 0 R]", "/OFF[20 0 R]", "seen")
+            ("[/And 21 0 R[/Not[/Or 20 0 R]]]", "/OFF[20 0 R]", "seen"), ("[/Odd 20 0 R]", "/OFF[20 0 R]", "seen"), ("22 0 R", "", "")
+        ] {
+            assert layered("${plain}22 0 obj\n[/Not 20 0 R]\nendobj\n", off, "/P<</Type/OCMD/VE $rule>>")? == want
+        }
+        assert layered(plain, "", "/P<</Type/OCMD/OCGs[20 0 R]/P/AllOff>>")? == ""
+        assert layered("${plain}22 0 obj\n[/And 22 0 R 22 0 R 22 0 R]\nendobj\n", "", "/P<</Type/OCMD/VE 22 0 R>>")? == "seen"
+    }
+}
+
+test "a press's curve changes colours and pictures" {
+    provide { std.tasks.PoolTasks } {
+        let flip = "<</FunctionType 2/Domain[0 1]/N 1/C0[1]/C1[0]>>"
+        for (tr, want) in [(flip.clone(), (255u8, 0u8, 255u8)), ("[$flip/Identity/Identity/Identity]", (255, 255, 0)), ("/Identity", (0, 255, 0)), ("/Default", (0, 255, 0))] {
+            let picture = stream(5, "/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/ASCIIHexDecode", "00ff00>")
+            let (p, doc) = page_of(small("/XObject<</I 5 0 R>>/ExtGState<</C<</TR $tr>>>>", "${stream(4, "", "/C gs 0 1 0 rg 0 0 9 9 re f /I Do")}$picture"))?
+            let c = last_fill(p)
+            assert (c.r, c.g, c.b) == want
+            let shown = false
+            for op in p.ops { if op is .Image { image, .. } { let d = doc.images[image].rgba; assert (d[0], d[1], d[2]) == want; shown = true } }
+            assert shown
+        }
+    }
+}
+
+test "a page uses what only the list above it has" {
+    provide { std.tasks.PoolTasks } {
+        let body = small("/Font<</G<</Type/Font/Subtype/Type1/BaseFont/Courier>>>>", stream(4, "", "BT /F 20 Tf 10 30 Td (up) Tj /G 20 Tf 60 0 Td (own) Tj /C gs ET"))
+        let f = File.open(std.bytes.of_str(body.replace("/Type/Pages", "/Type/Pages/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>/G<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>>>/ExtGState<</C<</LW 3>>>>>>")), "")?
+        let doc = page.Doc {}
+        for _ in 0..2 {
+            let p = f.page(0, mut doc)?
+            assert p.spans.len() == 2 && p.spans[0].text.trim() == "up" && p.spans[1].text == "own"
+        }
+        assert f.font_called(f.letters(0)[2].font).family == "Courier"
+    }
+}
+
+test "letters are guessed from their codes when the font doesn't say" {
+    provide { std.tasks.PoolTasks } {
+        let odd = "<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[1 0 0 1 0 0]/FirstChar 97/LastChar 98/Widths[1 1]/Encoding<</Differences[97/square/triangle]>>/CharProcs<</square 5 0 R/triangle 5 0 R>>>>"
+        let (p, _) = page_of(small("/Font<</F $odd>>", "${stream(4, "", "BT /F 9 Tf 20 50 Td (abc) Tj ET")}${stream(5, "", "1 0 d0 0 0 1 1 re f")}"))?
+        assert p.spans[0].text == "abc"
+        let map = "1 begincodespacerange <0000> <ffff> endcodespacerange 1 begincidrange <0041> <005a> 3 endcidrange"
+        let (q, _) = page_of(small("/Font<</F<</Type/Font/Subtype/Type0/BaseFont/X/Encoding 5 0 R/DescendantFonts[<</Subtype/CIDFontType2/BaseFont/X>>]>>>>", "${stream(4, "", "BT /F 9 Tf 20 50 Td <00480049> Tj ET")}${stream(5, "/Type/CMap", map)}"))?
+        assert q.spans[0].text == "HI"
+    }
+}
+
+test "the program a file was made in is told" {
+    let f = File.open(std.bytes.of_str("${small("", stream(4, "", ""))}trailer\n<</Root 1 0 R/Info<</Creator(Word)/Producer(Lib)>>>>\n"), "")?
+    let all = f.about()
+    assert all.contains(("Made in", "Word")) && all.contains(("Made by", "Lib"))
+}
+
+test "things that overlap under a soft mask mix, and those that don't are drawn as one" {
+    provide { std.tasks.PoolTasks } {
+        let mask = stream(5, "/Type/XObject/Subtype/Form/BBox[0 0 200 100]/Group<</S/Transparency/CS/DeviceGray>>", "0.5 g 0 0 200 100 re f")
+        let looks = "/ExtGState<</M<</SMask<</S/Luminosity/G 5 0 R>>>>>>"
+        for (draws, count, want) in [("1 0 0 rg 0 0 50 50 re f 0 0 1 rg 20 20 50 50 re f", 2u64, (128i32, 64i32, 191i32)), ("1 0 0 rg 0 0 50 50 re f 0 0 1 rg 60 20 50 50 re f", 1, (255, 128, 128))] {
+            let (p, doc) = page_of(small(looks, "${stream(4, "", "/M gs $draws")}$mask"))?
+            let shown: u64 = 0
+            for op in p.ops { if op is .Image { .. } { shown += 1 } }
+            assert shown == count
+            let faces = paint.Faces.new()
+            let b = paint.render(p, doc, mut faces, 1.0, 0, .None)?
+            let at = (65u64 * 200 + 30) * 4
+            for (got, w) in [(b.rgba[at], want.0), (b.rgba[at + 1], want.1), (b.rgba[at + 2], want.2)] { assert (got.to_i32() - w).abs() < 5 }
+        }
+        let _ = page_of(small(looks, "${stream(4, "", "/M gs ${"0 0 50 50 re f ".repeat(3_000)}")}$mask"))?
+    }
+}

@@ -115,7 +115,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
         let apart = !is_inside(path, s.tree.root) && !is_copy(s, path)
         if how.outside && apart && !s.looking && !s.alone { s.alone_from = back_from(s); s.alone = true }
         // Going into a zip, an email or slides and back out is staying where it is.
-        else if (!how.outside || !apart) && !(s.alone && (is_copy(s, path) || came_from(s, s.path) == .Some(path))) { s.alone = false }
+        else if (!how.outside || !apart) && !(s.alone && (is_copy(s, path) || came_from(s, s.path) == .Some(path.clone()))) { s.alone = false }
         if s.alone {} else if row_of(s.tree, path) is .None && !gone && !is_copy(s, path) && !s.looking {
             uncover(mut s.tree, path)?
             if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(dir_name(path), s.tree.rules)?); note_folder(mut s, s.tree.root.clone()) }
@@ -334,17 +334,17 @@ priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>)
     s.playing = .Some(p)
 }
 
-/// Whether the open GIF is on show.
+/// Whether a moving picture is on show.
 priv fn moves(s: State) -> bool { s.moving.is_some() && s.what == .Picture && s.leaves.len() > 0 && s.folder.is_none() && s.arrange.is_none() }
 
-/// Shows a GIF's next frame when it's due.
+/// Shows a moving picture's next frame when it's due.
 priv fn follow_gif(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
     if !moves(s) { return }
     let .Some(m) = std.mem.take(mut s.moving) else { return }
     let start = std.perf.now_ns() / 1000000
     if m.step(start) {
-        let turned: Option<image.Image> = if s.turn == 0 { .None } else { .Some(turn_picture(m.reader.frame(), s.turn)) }
-        let img: view image.Image = match turned { .Some(t) => t, .None => m.reader.frame() }
+        let turned: Option<image.Image> = if s.turn == 0 { .None } else { .Some(turn_picture(m.frame(), s.turn)) }
+        let img: view image.Image = match turned { .Some(t) => t, .None => m.frame() }
         let id = s.leaves[0].image
         let _ = r.with_window(.Main, { mut w => id = if id.is_none() { w.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()) } else { w.replace_image(id, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()) } })
         s.leaves[0].image = id
@@ -361,7 +361,7 @@ priv fn follow_gif(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Wind
 priv fn clock_of(p: Playing) -> (media.State, Option<str>) { (media.State { position: (p.now.position * 4.0).floor(), ..p.now.clone() }, cue_at(p)) }
 
 /// What reading aloud shows.
-priv fn said_now(s: State) -> Option<(u64, u64, Phase, Option<Range>)> { if s.aloud is .Some(a) { .Some((a.page, a.at, a.phase, a.word)) } else { .None } }
+priv fn said_now(s: State) -> Option<(u64, u64, Phase, Option<(u64, u64)>)> { if s.aloud is .Some(a) { .Some((a.page, a.at, a.phase, a.word)) } else { .None } }
 
 /// The most pixels across the open picture can be had at.
 priv fn most_across(s: State) -> f32 { let l = s.leaves[0]; l.w * most_share(s.path, l.w.to_u32(), l.h.to_u32()) }
@@ -705,8 +705,10 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     let got = read_beside(mut s, mut r, mut second, path, move stand)
     let .Some(o) = move got else { tell_trouble(mut s, desk, path, "${base_name(path)} can't be compared."); return }
     if o.table.is_some() != s.table.is_some() { s.toast = "${base_name(path)} can't be compared."; return }
-    if s.what != .Picture { for i in 0..s.doc.pages.len() { desk.words(mut s, i) } }
-    if o.what != .Picture { for i in 0..o.doc.pages.len() { second.ready(mut o, i) } }
+    // Only the words of a PDF have to be read first.
+    let busy = s.what == .Pages && o.what != .Picture || o.what == .Pages && s.what != .Picture
+    if s.what != .Picture && s.what != .Pages { for i in 0..s.doc.pages.len() { desk.words(mut s, i) } }
+    if o.what != .Picture && o.what != .Pages { for i in 0..o.doc.pages.len() { second.ready(mut o, i) } }
     let saved: Vec<i64> = []
     for p in [s.path.clone(), path.clone()] {
         let st: Option<std.sys.Stat> = try std.sys.Fs.stat(p)
@@ -725,9 +727,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
         beside_tab(mut s, mut desk, mut second, first)
         return
     }
-    let mine = words_in(s.doc)
-    let theirs = words_in(o.doc)
-    let hunks = if mine_old { hunks_of(mine, theirs) } else { hunks_of(theirs, mine) }
+    let hunks: Vec<Hunk> = if busy { [] } else if mine_old { hunks_of(words_in(s.doc), words_in(o.doc)) } else { hunks_of(words_in(o.doc), words_in(s.doc)) }
     s.differs.clear()
     for h in hunks {
         if (if mine_old { h.old } else { h.new }) is .Some(x) { s.differs.push(x) }
@@ -736,7 +736,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     s.mark_rgb = if mine_old { 0xe03131 } else { 0x2f9e44 }
     o.mark_rgb = if mine_old { 0x2f9e44 } else { 0xe03131 }
     s.find = .None
-    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks, version: at })
+    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks, version: at, busy: busy, scroll: s.scroll })
     s.beside.push(move o)
     follow_beside(mut s)
     go_hunk(mut s, 0)
@@ -794,6 +794,7 @@ priv struct Crew {
     drawing: Vec<(u64, f32)> = []
     whole: Option<(str, u64, image.Image)> = .None
     words: Vec<(str, u64, u64, Vec<(Vec<page.Span>, Vec<page.Link>)>)> = []
+    compared: Option<Compared> = .None
     /// The file being read, and the one that has been.
     opening: str = ""
     opened: Option<Opened> = .None
@@ -935,6 +936,7 @@ priv fn Crew.take(mut c: Crew, move d: Done) {
         .Preview { path, picture } => c.previews.push((path, move picture))
         .Page { page } => c.pages.push(move page)
         .Words { path, turn, from, pages } => c.words.push((path, turn, from, move pages))
+        .Compared { what } => c.compared = .Some(move what)
         .Sheet { path, which, turn, bits } => c.sheets.push((path, which, turn, move bits))
         .Copied { to, why } => c.copied = .Some((to, why))
         .History { said } => c.history.push(move said)
@@ -1785,6 +1787,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let tidy_at: u64 = 0
     let last_in = ""
     let reading = ""
+    let compares: u64 = 0
+    let comparing: u64 = 0
     let disk_at: i64 = 0
     let ready = false
     let iconed = false
@@ -1841,7 +1845,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     if slanted() is .Some(file) { r.font(SLANTED, file) }
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         let caret: Option<(ui.Id, u64)> = .None
@@ -2043,6 +2047,19 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if reading != "" && reading != s.path { reading = ""; made.with({ mut m => m.reading = "" }) }
         if desk.wants_words(s) { desk.wording = true; reading = s.path.clone(); made.with({ mut m => m.reading = s.path.clone() }); let _ = jobs.try_send(.Words { path: s.path.clone(), password: desk.secret(), turn: s.turn }) }
         for w in move std.mem.take(mut crew.words) { if w.0 == s.path && w.1 == s.turn && desk.is_away { desk.give_words(mut s, w.2, w.3) } }
+        let want = match s.compare { .Some(c) => if c.busy { c.run } else { 0 }, .None => 0 }
+        if comparing != want { comparing = want; made.with({ mut m => m.comparing = want }) }
+        if std.mem.take(mut s.compare) is .Some(c) {
+            if c.busy && c.run == 0 && s.beside.len() > 0 {
+                compares += 1
+                comparing = compares
+                c.run = compares
+                made.with({ mut m => m.comparing = comparing })
+                let _ = jobs.try_send(.Compare { run: compares, mine: side_of(s, desk), theirs: side_of(s.beside[0], second), mine_old: c.open_is_old })
+            }
+            s.compare = .Some(move c)
+        }
+        if std.mem.take(mut crew.compared) is .Some(x) { take_compared(mut s, mut desk, move x); r.invalidate(.Main) }
         if desk.search(mut s) { r.wake_now() }
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)

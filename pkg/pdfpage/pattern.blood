@@ -565,8 +565,71 @@ fn File.end_mask(mut f: File, mut doc: page.Doc, mut d: Draw) needs { std.tasks.
     f.nested -= 1
     d.steps = g.steps
     let shape = std.mem.take(mut g.ops)
-    f.through(mut doc, mut d, move under, k.ctm, k.clip, move shape, mask.light, mask.back, mask.curve)
+    let (light, back, curve) = (mask.light, mask.back, mask.curve)
+    for part in move apart_by_overlap(move under, k.ctm) { f.through(mut doc, mut d, move part, k.ctm, k.clip, shape.clone(), light, back, curve) }
     d.ops.append_move(move state)
+}
+
+/// The most times one stretch of a soft mask is worked out.
+priv const MAX_PARTS: u64 = 12
+
+/// Each thing goes through a soft mask by itself, so what lies over something else has to be drawn apart
+/// from it. Things that don't touch can go together, which is most of the time all of them.
+priv fn apart_by_overlap(move under: Vec<page.Op>, ctm: page.Matrix) -> Vec<Vec<page.Op>> {
+    // The part each op is in, or none for those that only say where things go.
+    let part: Vec<Option<u64>> = []
+    let now: u64 = 0
+    let taken: Vec<Area> = []
+    let m = ctm
+    let stack: Vec<page.Matrix> = []
+    let i: u64 = 0
+    while i < under.len() {
+        match under[i] {
+            .Save => stack.push(m)
+            .Restore => { if stack.try_pop() is .Some(old) { m = old } }
+            .Concat { m: inner } => m = page.concat(m, inner)
+            .Clip { .. } => {}
+            _ => {
+                let end = i + 1
+                if under[i] is .GroupStart { .. } {
+                    let deep: u64 = 1
+                    while end < under.len() && deep > 0 { if under[end] is .GroupStart { .. } { deep += 1 } else if under[end] is .GroupEnd { deep -= 1 }; end += 1 }
+                }
+                if now + 1 < MAX_PARTS {
+                    let own = body_area(under.view_of()[i..end], m)
+                    let meets = false
+                    for t in taken { let c = meet(t, own); if c.x1 - c.x0 > 0.5 && c.y1 - c.y0 > 0.5 { meets = true; break } }
+                    if meets || taken.len() >= 2_000 { now += 1; taken.clear() }
+                    taken.push(own)
+                }
+                for _ in i..end { part.push(.Some(now)) }
+                i = end
+                continue
+            }
+        }
+        part.push(.None)
+        i += 1
+    }
+    if now == 0 { return [under] }
+    let out: Vec<Vec<page.Op>> = []
+    for n in 0..now + 1 {
+        let ops: Vec<page.Op> = []
+        for k in 0..under.len() { if part[k].is_none() || part[k] == .Some(n) { ops.push(under[k].clone()) } }
+        out.push(ops)
+    }
+    out
+}
+
+/// As `ops_area`, but no larger than the letters and shapes themselves most likely are.
+priv fn body_area(ops: [page.Op], ctm: page.Matrix) -> Area {
+    if ops.len() == 1 && ops[0] is .Glyphs { run } {
+        let own = page.concat(ctm, run.m)
+        let out = Area { x0: 1.0e30, y0: 1.0e30, x1: -1.0e30, y1: -1.0e30 }
+        for g in run.glyphs { out = join_area(out, area_through(own, Area { x0: g.x, y0: g.y - 0.1, x1: g.x + 0.4, y1: g.y + 0.6 })) }
+        return out
+    }
+    let a = ops_area(ops, ctm)
+    Area { x0: a.x0 + 1.0, y0: a.y0 + 1.0, x1: a.x1 - 1.0, y1: a.y1 - 1.0 }
 }
 
 /// The part of the page that ops starting from `ctm` can reach.

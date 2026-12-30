@@ -1,0 +1,61 @@
+namespace paperview
+
+/// A PDF with a line on each page.
+priv fn lined(lines: Vec<str>) -> Vec<u8> {
+    let kids = ""
+    let rest = ""
+    for i in 0..lines.len() {
+        let n = 10 + i * 2
+        kids.push("$n 0 R ")
+        let body = "BT /F 12 Tf 20 50 Td (${lines[i]}) Tj ET"
+        rest.push("$n 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 100]/Contents ${n + 1} 0 R/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>\nendobj\n${n + 1} 0 obj\n<</Length ${body.len()}>>\nstream\n$body\nendstream\nendobj\n")
+    }
+    std.bytes.of_str("%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[$kids]/Count ${lines.len()}>>\nendobj\n$rest")
+}
+
+priv fn side(n: u64, path: str) -> State {
+    let s = State { path: path.clone(), what: .Pages, win_w: 1000.0, win_h: 800.0 }
+    for _ in 0..n { s.doc.pages.push(page.Page { w: 400.0, h: 100.0 }); s.leaves.push(Leaf { w: 533.0, h: 133.0 }) }
+    s
+}
+
+test "two PDFs are compared away from the window, and what differs is marked" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        let lines = ["page $i stays" for i in 0..40u64]
+        std.sys.Fs.write("/a.pdf", lined(lines))?
+        lines[33] = "page 33 went"
+        std.sys.Fs.write("/b.pdf", lined(lines))?
+        let s = side(40, "/a.pdf")
+        s.beside.push(side(40, "/b.pdf"))
+        s.compare = .Some(Compare { path: "/b.pdf", busy: true, run: 5 })
+        let made = std.sync.Mutex.new(Made { comparing: 5 })
+        let desk = Desk {}
+        let x = compare_sides(5, side_of(s, desk), side_of(s.beside[0], desk), true, made) ?? Compared { run: 0 }
+        assert x.mine.len() == 40 && x.theirs.len() == 40 && x.hunks.len() == 1
+        // One from an earlier comparison changes nothing.
+        take_compared(mut s, mut desk, Compared { run: 4 })
+        assert match s.compare { .Some(c) => c.busy, .None => false }
+        take_compared(mut s, mut desk, move x)
+        assert s.differs.len() == 1 && s.differs[0].from.page == 33 && text_of(s.doc, s.differs[0]) == "stays"
+        assert s.beside[0].differs.len() == 1 && text_of(s.beside[0].doc, s.beside[0].differs[0]) == "went"
+        assert s.scroll > 1000.0 && match s.compare { .Some(c) => !c.busy && c.hunks.len() == 1, .None => false }
+        // Called off, it stops.
+        made.with({ mut m => m.comparing = 0 })
+        assert compare_sides(5, side_of(s, desk), side_of(s, desk), true, made).is_none()
+        let _ = std.sync.Mutex.into_inner(move made)
+    }
+}
+
+test "a PDF that's gone meanwhile ends the comparison and says so" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        let s = side(1, "/a.pdf")
+        s.beside.push(side(1, "/b.pdf"))
+        s.compare = .Some(Compare { path: "/b.pdf", busy: true, run: 1 })
+        let made = std.sync.Mutex.new(Made { comparing: 1 })
+        let desk = Desk {}
+        let x = compare_sides(1, side_of(s, desk), side_of(s.beside[0], desk), true, made) ?? Compared { run: 0 }
+        take_compared(mut s, mut desk, move x)
+        assert s.compare.is_none() && s.toast == "a.pdf can't be read."
+        let _ = std.sync.Mutex.into_inner(move made)
+    }
+}

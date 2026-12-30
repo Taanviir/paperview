@@ -72,3 +72,17 @@ test "a Chinese word that goes on in the next line is found" {
     search_page(mut f, p, 0)
     assert f.hits.len() == 1
 }
+
+test "a word split by a hyphen at a line's end is found, and so is one with a hyphen of its own" {
+    let p = page.Page { w: 100.0, h: 100.0 }
+    for (i, t) in [(0u64, "its recog-"), (1, "nition of well-"), (2, "known COVID-"), (3, "19 and pre\u{ad}fix")] { p.spans.push(page.Span { text: t.clone(), x: 0.0, y: i.to_f64() * 12.0, w: 90.0, h: 10.0 }) }
+    for (query, from, to) in [("recognition", (0u64, 4u64), (1u64, 6u64)), ("recog-nition of", (0, 4), (1, 9)), ("well-known", (1, 10), (2, 5)), ("covid-19", (2, 6), (3, 2)), ("prefix", (3, 7), (3, 15)), ("nition", (1, 0), (1, 6))] {
+        let f = Find { query: query.clone() }
+        search_page(mut f, p, 0)
+        assert f.hits.len() == 1 && f.hits[0] == Range { from: Spot { page: 0, span: from.0, at: from.1 }, to: Spot { page: 0, span: to.0, at: to.1 } }
+    }
+    let n = Find { query: "n" }
+    search_page(mut n, p, 0)
+    assert n.hits.len() == 5
+    for i in 1..n.hits.len() { assert before(n.hits[i - 1].from, n.hits[i].from) }
+}

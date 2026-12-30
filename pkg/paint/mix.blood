@@ -161,7 +161,8 @@ priv fn soft_light(cb: f32, cs: f32) -> f32 {
 @inline
 priv fn mixed(mode: page.Blend, s: i32, sa: i32, d: i32, da: i32) -> i32 {
     match mode {
-        .Normal => s * da
+        // The last four take all three channels at once, in `mixed_whole`.
+        .Normal | .Hue | .Saturation | .Color | .Luminosity => s * da
         .Multiply => s * d
         .Screen => s * da + d * sa - s * d
         .Darken => std.num.min(s * da, d * sa)
@@ -184,17 +185,57 @@ priv fn mixed(mode: page.Blend, s: i32, sa: i32, d: i32, da: i32) -> i32 {
     }
 }
 
+priv fn light_of(c: [f32; 3]) -> f32 { 0.3f32 * c[0] + 0.59f32 * c[1] + 0.11f32 * c[2] }
+
+/// `c` made as light as `to`, and pulled towards grey where that leaves the range.
+priv fn lit(c: [f32; 3], to: f32) -> [f32; 3] {
+    let by = to - light_of(c)
+    let out: [f32; 3] = [c[0] + by, c[1] + by, c[2] + by]
+    let low = std.f32.min(std.f32.min(out[0], out[1]), out[2])
+    let high = std.f32.max(std.f32.max(out[0], out[1]), out[2])
+    for k in 0..3 {
+        if low < 0.0 { out[k] = to + (out[k] - to) * to / (to - low) }
+        if high > 1.0 { out[k] = to + (out[k] - to) * (1.0f32 - to) / (high - to) }
+    }
+    out
+}
+
+/// `c` with as much colour as `like`.
+priv fn dyed(c: [f32; 3], like: [f32; 3]) -> [f32; 3] {
+    let low = std.f32.min(std.f32.min(c[0], c[1]), c[2])
+    let span = std.f32.max(std.f32.max(c[0], c[1]), c[2]) - low
+    if !(span > 0.0) { return [0.0, 0.0, 0.0] }
+    let much = (std.f32.max(std.f32.max(like[0], like[1]), like[2]) - std.f32.min(std.f32.min(like[0], like[1]), like[2])) / span
+    [(c[0] - low) * much, (c[1] - low) * much, (c[2] - low) * much]
+}
+
+/// As `mixed`, for the modes that take a colour as a whole.
+priv fn mixed_whole(mode: page.Blend, dst: u32, src: u32, sa: i32, da: i32) -> [i32; 3] {
+    if sa == 0 || da == 0 { return [0, 0, 0] }
+    let b: [f32; 3] = [0.0; 3]
+    let s: [f32; 3] = [0.0; 3]
+    for k in 0..3 {
+        b[k] = ((dst >> (k.to_u32() * 8)) & 255).to_f32() / da.to_f32()
+        s[k] = ((src >> (k.to_u32() * 8)) & 255).to_f32() / sa.to_f32()
+    }
+    let o = match mode { .Hue => lit(dyed(s, b), light_of(b)), .Saturation => lit(dyed(b, s), light_of(b)), .Color => lit(s, light_of(b)), _ => lit(b, light_of(s)) }
+    let all = (sa * da).to_f32()
+    [(std.f32.clamp(o[0], 0.0, 1.0) * all + 0.5f32).to_i32(), (std.f32.clamp(o[1], 0.0, 1.0) * all + 0.5f32).to_i32(), (std.f32.clamp(o[2], 0.0, 1.0) * all + 0.5f32).to_i32()]
+}
+
 priv fn mix_px(mode: page.Blend, dst: u32, src: u32) -> u32 {
     let sa = (src >> 24).to_i32()
     let da = (dst >> 24).to_i32()
     let out = (sa + da - div255((sa * da).to_u32()).to_i32()).to_u32()
     let top = out
     out = out << 24
+    let whole = mode is .Hue | .Saturation | .Color | .Luminosity
+    let three: [i32; 3] = if whole { mixed_whole(mode, dst, src, sa, da) } else { [0, 0, 0] }
     for k in 0..3 {
         let shift = k.to_u32() * 8
         let s = ((src >> shift) & 255).to_i32()
         let d = ((dst >> shift) & 255).to_i32()
-        let sum = s * (255 - da) + d * (255 - sa) + mixed(mode, s, sa, d, da)
+        let sum = s * (255 - da) + d * (255 - sa) + (if whole { three[k] } else { mixed(mode, s, sa, d, da) })
         let c = div255(std.num.max(sum, 0).to_u32())
         out |= std.num.min(c, top) << shift
     }

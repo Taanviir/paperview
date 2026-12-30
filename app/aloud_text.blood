@@ -1,0 +1,212 @@
+/// What reading aloud reads of a page: its lines put together again as paragraphs, each letter
+/// knowing where it stands. What nobody wants to hear is left out, like page numbers.
+namespace paperview
+
+/// From byte `at` of the text on, the letters are those of a span.
+@derive(Copy)
+pub struct Run { pub at: u64, pub page: u64, pub span: u64 }
+
+/// Spans `from` up to `to` of a page, which stand on one line.
+priv struct ReadLine { page: u64, from: u64, to: u64, text: str, para: Option<u32>, code: bool, top: f64, bottom: f64, left: f64, right: f64 }
+
+priv fn lines_on(doc: page.Doc, i: u64) -> Vec<ReadLine> {
+    let out: Vec<ReadLine> = []
+    let spans = doc.pages[i].spans
+    for k in 0..spans.len() {
+        let s = spans[k]
+        if k == 0 || spans[k - 1].para != s.para || new_line(spans[k - 1], s) {
+            out.push(ReadLine { page: i, from: k, to: k, text: "", para: s.para, code: true, top: s.y, bottom: s.y + s.h, left: s.x, right: s.x + s.w })
+        }
+        let n = out.len() - 1
+        out[n].to = k + 1
+        out[n].text.push(s.text)
+        if s.text.trim_view() == "" { continue }
+        out[n].code = out[n].code && s.code
+        out[n].top = std.f64.min(out[n].top, s.y)
+        out[n].bottom = std.f64.max(out[n].bottom, s.y + s.h)
+        out[n].left = std.f64.min(out[n].left, s.x)
+        out[n].right = std.f64.max(out[n].right, s.x + s.w)
+    }
+    out.retain({ r => r.text.trim_view() != "" })
+    out
+}
+
+priv fn at_edge(r: ReadLine, h: f64) -> bool { r.bottom < h * 0.12 || r.top > h * 0.88 }
+
+/// The same but for its numbers, as a header is from page to page.
+priv fn likeness(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let was: u8 = ' '
+    for b in std.bytes.of_str(s.trim()).view_of() {
+        let c = if b >= '0' && b <= '9' { '#' } else if b == '\t' { ' ' } else { b }
+        if (c == '#' || c == ' ') && was == c { continue }
+        out.push_byte(c)
+        was = c
+    }
+    out.to_str() ?? ""
+}
+
+/// "12", "- 12 -", "Page 3 of 9", "xiv".
+priv fn is_page_number(s: str) -> bool {
+    let words: Vec<str> = []
+    let word = ""
+    for c in s.lower().chars() {
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' { word.push_scalar(c); continue }
+        if c >= 0x80 && c != 0x2013 && c != 0x2014 && c != 0xb7 && c != 0x2022 && c != 0xa0 { return false }
+        if word != "" { words.push(std.mem.take(mut word)) }
+    }
+    if word != "" { words.push(word) }
+    if words.len() > 0 && words[0] == "page" { words = std.slice.to_vec(words.view_of()[1..]) }
+    if words.len() == 3 && words[1] == "of" { return (is_count(words[0]) || is_roman(words[0])) && is_count(words[2]) }
+    if words.len() == 2 { return s.contains("/") && is_count(words[0]) && is_count(words[1]) }
+    words.len() == 1 && (is_count(words[0]) || is_roman(words[0]))
+}
+
+priv fn is_count(w: str) -> bool { for c in w.chars() { if c < '0' || c > '9' { return false } }; w.len() > 0 && w.len() <= 4 }
+
+priv fn is_roman(w: str) -> bool {
+    for c in w.chars() { if c != 'i' && c != 'v' && c != 'x' && c != 'l' && c != 'c' { return false } }
+    w.len() > 0 && w.len() <= 7
+}
+
+/// The lines of page `i` worth hearing.
+priv fn heard_rows(s: State, i: u64) -> Vec<ReadLine> {
+    let doc = s.doc
+    let out = lines_on(doc, i)
+    let from = if i > 2 { i - 2 } else { 0 }
+    let to = std.num.min(i + 3, doc.pages.len())
+    if s.what == .Pages {
+        // In a document that's all in a typewriter's letters, they don't mean code.
+        let (all, typed) = (0u64, 0u64)
+        for n in from..to { for r in if n == i { out.clone() } else { lines_on(doc, n) } { all += 1; if r.code { typed += 1 } } }
+        if typed * 2 <= all { out.retain({ r => !r.code }) }
+    }
+    for c in s.codes { if c.0.to_u64() == i { out.retain({ r => (r.top + r.bottom) / 2.0 <= c.1 || (r.top + r.bottom) / 2.0 >= c.2 }) } }
+    if s.what == .Text || doc.pages.len() < 2 { return out }
+    let around: Set<str> = Set.new()
+    for n in from..to { if n != i { for r in lines_on(doc, n) { if at_edge(r, doc.pages[n].h) { around.insert(likeness(r.text)) } } } }
+    let h = doc.pages[i].h
+    out.retain({ r => !at_edge(r, h) || !(is_page_number(r.text) || around.contains(likeness(r.text))) })
+    out
+}
+
+/// Where the dots across a table of contents start: "Foreword . . . . 3".
+priv fn dots_at(s: str) -> Option<u64> {
+    let k = s.len()
+    while k > 0 && " 0123456789ivxlcIVXLC".contains(std.text.from_scalar(std.text.Char(s.byte(k - 1).to_u32()))) { k -= 1 }
+    let dots: u64 = 0
+    while k > 0 {
+        let at = s.floor_char_boundary(k - 1)
+        let c = std.text.decode_char(s, at).c
+        if c == '.' || c == 0xb7 || c == 0x2026 { dots += 1 } else if c != ' ' { break }
+        k = at
+    }
+    if dots > 3 { .Some(k) } else { .None }
+}
+
+priv fn ends_sentence(s: str) -> bool {
+    let t = s.trim_view()
+    for q in ["\"", "”", "’", ")"] { if t.ends_with(q) { t = t[0..t.len() - q.len()]; break } }
+    t.ends_with(".") || t.ends_with("!") || t.ends_with("?") || t.ends_with(":")
+}
+
+priv fn opener(s: str) -> std.text.Char { let t = s.trim_view(); if t == "" { std.text.Char(' ') } else { std.text.decode_char(t, 0).c } }
+
+priv fn is_small(c: std.text.Char) -> bool { c != std.text.upper_char(c) || c == 0xdf }
+
+/// Whether a line starts a paragraph of its own after the one before it. `wide` is how far the lines
+/// of that one's page go.
+priv fn is_fresh(a: ReadLine, b: ReadLine, wide: f64, soft: bool) -> bool {
+    if a.para.is_some() || b.para.is_some() {
+        if a.para == b.para { return false }
+        // Lines of a text file that were only broken to keep them short go on.
+        return !soft || letters_in(a.text.trim_view()) < 50 || starts_item(b.text)
+    }
+    let (ha, hb) = (a.bottom - a.top, b.bottom - b.top)
+    if dots_at(a.text).is_some() || dots_at(b.text).is_some() || starts_item(b.text) || (ha - hb).abs() > 0.25 * std.f64.max(ha, hb) { return true }
+    let ended = ends_sentence(a.text)
+    // The next page or column.
+    if a.page != b.page || b.top < a.top - ha { let c = opener(b.text); return ended || !(is_small(c) || c >= '0' && c <= '9' || c == '(') }
+    b.top - a.bottom > 0.8 * std.f64.min(ha, hb) || ended && a.right < wide * 0.85
+}
+
+/// Where the hyphen is that only split a word over two lines: "recog-", "nition".
+fn split_at(a: str, b: str) -> Option<u64> {
+    let .Some(at) = hyphen_of(a, b.trim_view()) else { return .None }
+    let c = std.text.decode_char(a, a.floor_char_boundary(at - 1)).c
+    if is_small(opener(b)) && (is_small(c) || c != std.text.lower_char(c)) { .Some(at) } else { .None }
+}
+
+/// The text of page `i`, with the page before when a sentence of that runs into it, and the one after
+/// when its own last one does.
+fn text_to_read(s: State, i: u64) -> (str, Vec<Run>) {
+    let ext = ext_of(s.path)
+    let soft = s.what == .Text && ext != "md" && ext != "markdown"
+    let text = ""
+    let runs: Vec<Run> = []
+    let before: Option<ReadLine> = .None
+    let wide = 0.0
+    for n in (if i > 0 { i - 1 } else { 0 })..std.num.min(i + 2, s.doc.pages.len()) {
+        let rows = heard_rows(s, n)
+        if rows.is_empty() { if n == i { return (text, runs) }; continue }
+        if before is .Some(a) {
+            if is_fresh(a, rows[0], wide, soft) {
+                if n > i { break }
+                text = ""
+                runs.clear()
+                before = .None
+            }
+        }
+        wide = 0.0
+        for r in rows { wide = std.f64.max(wide, r.right) }
+        for r in rows {
+            if before is .Some(a) {
+                if a.page == r.page && is_fresh(a, r, wide, soft) { text.push("\n") }
+                else if a.para.is_none() && split_at(text, r.text) is .Some(at) { text = text[0..at].clone() }
+                else if !text.ends_with(" ") && !(a.para.is_some() && a.para == r.para && a.text.ends_with("-")) { text.push(" ") }
+            }
+            let left = dots_at(r.text) ?? r.text.len()
+            for k in r.from..r.to {
+                let t = s.doc.pages[n].spans[k].text
+                runs.push(Run { at: text.len(), page: n, span: k })
+                text.push(t[0..std.num.min(left, t.len())])
+                left -= std.num.min(left, t.len())
+            }
+            before = .Some(r.clone())
+        }
+    }
+    (text, runs)
+}
+
+/// The run that byte `at` of the text belongs to. An end that falls between two belongs to the first.
+priv fn run_at(runs: Vec<Run>, at: u64, end: bool) -> u64 {
+    let k: u64 = 0
+    for i in 0..runs.len() { if runs[i].at < at || (!end && runs[i].at == at) { k = i } }
+    k
+}
+
+/// The boxes on page `i` that cover bytes `from` to `to` of what's read.
+pub fn heard_marks(a: Aloud, p: page.Page, i: u64, from: u64, to: u64) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for k in run_at(a.runs, from, false)..std.num.min(run_at(a.runs, to, true) + 1, a.runs.len()) {
+        let r = a.runs[k]
+        if r.page != i || r.span >= p.spans.len() { continue }
+        let n = p.spans[r.span].text.len()
+        let first = std.num.min(if from > r.at { from - r.at } else { 0 }, n)
+        let last = std.num.min(if k + 1 < a.runs.len() && a.runs[k + 1].at <= to { n } else { to - r.at }, n)
+        for m in marks(p, i, Range { from: Spot { page: i, span: r.span, at: first }, to: Spot { page: i, span: r.span, at: last } }) { out.push(m) }
+    }
+    out
+}
+
+/// Whether it's in an alphabet that English is read from. Text without a letter is.
+fn sounds_english(text: str) -> bool {
+    let latin: u64 = 0
+    let all: u64 = 0
+    for c in text.chars() {
+        let own = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0xc0 && c < 0x250 && c != 0xd7 && c != 0xf7 || c >= 0x1e00 && c < 0x1f00
+        if own { latin += 1 }
+        if own || c >= 0x370 && c < 0x2000 || c >= 0x2e80 && !(c >= 0x3000 && c < 0x3040) && !(c >= 0xe000 && c < 0xf900) && !(c >= 0xfe00 && c < 0xfe70) && !(c >= 0xff00 && c < 0xff66) { all += 1 }
+    }
+    latin * 10 >= all * 3
+}

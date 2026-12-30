@@ -302,13 +302,15 @@ fn File.convert(mut f: File, s: Samples, space: u32, decode: Vec<f64>, keys: Vec
             table.push(packed(rgb_of(f.spaces, f.fns, space, [x])) | OPAQUE)
         }
     }
-    let direct = space == RGB && !given && s.bits == 8 && !keyed
+    let colors: Option<icc.Profile> = match f.spaces[space] { .Profiled { by } if by.n == 3 => .Some(by.clone()), _ => .None }
+    let direct = (space == RGB || colors.is_some()) && !given && s.bits == 8 && !keyed
     let memo: u64 = std.u64.MAX
     let memo_rgb = OPAQUE
     for y in 0..std.num.min(s.h, (s.data.len() + stride - 1) / stride) {
         let at = y * stride
         if direct && at + s.w * 3 <= s.data.len() {
             for x in 0..s.w { std.bytes.store_u32_le_slice(mut row, x * 4, packed(svg.Rgba8 { r: s.data[at + x * 3], g: s.data[at + x * 3 + 1], b: s.data[at + x * 3 + 2], a: 255 })) }
+            if colors is .Some(p) { p.over(mut row) }
             sink.row(row)
             continue
         }

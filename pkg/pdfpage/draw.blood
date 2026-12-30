@@ -18,6 +18,8 @@ struct Gs {
     blend: page.Blend = .Normal
     /// Index in `Draw.masks`.
     mask: Option<u32> = .None
+    /// Index in `File.curves`.
+    curve: Option<u32> = .None
     width: f64 = 1.0
     cap: svg.LineCap = .Butt
     join: svg.LineJoin = .Miter
@@ -237,7 +239,7 @@ fn File.paint_of(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, stro
     let ink = if stroke { d.gs.stroke } else { d.gs.fill }
     let alpha = if stroke { d.gs.stroke_alpha } else { d.gs.fill_alpha }
     if ink.pattern is .Null {
-        let color = with_alpha(ink.color, alpha)
+        let color = with_alpha(match d.gs.curve { .Some(c) => curved(f.curves[c], ink.color), .None => ink.color }, alpha)
         return if color.a == 0 { .None } else { .Some(.Solid(color)) }
     }
     f.pattern_paint(mut doc, mut d, scope, ink, alpha)
@@ -330,6 +332,7 @@ fn File.image(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, dict: O
         }
     }
     let .Some(image) = at else { return }
+    if d.gs.curve is .Some(c) { image = f.curved_picture(mut doc, image, c) }
     if patterned {
         f.stencil_pattern(mut doc, mut d, scope, image, shape)
         return
@@ -673,16 +676,58 @@ fn File.set_state(mut f: File, mut doc: page.Doc, mut d: Draw, scope: Scope, sta
                 d.gs.size = f.at(v, 1).f64_or(1.0)
             }
             "SMask" => f.set_mask(mut d, scope, v)
+            "TR" | "TR2" => if key == "TR2" || f.key(state, b"TR2") is .Null { d.gs.curve = f.curve(at | (if key == "TR" { 0 } else { 0x8000_0000 }), v) }
             _ => {}
         }
     }
+}
+
+/// What a press would do to each colour, for one function or one each. None for one that changes nothing.
+fn File.curve(mut f: File, key: u32, v: Obj) -> Option<u32> {
+    if f.curve_of.lookup(key) is .Some(known) { return known }
+    let made: Option<u32> = .None
+    let list: Vec<Obj> = if v is .Array { .. } { [f.a.item(v, i) for i in 0..std.num.min(f.a.count(v), 5)] } else { [v] }
+    if (list.len() == 1 || list.len() == 4) && f.curves.len() < 256 {
+        let out: Vec<u8> = []
+        let changes = false
+        for k in 0..3 {
+            let o = f.get(list[if list.len() == 4 { k } else { 0 }])
+            let func: Option<u32> = if o is .Dict { .. } | .Stream(_) { f.func(list[if list.len() == 4 { k } else { 0 }], 0) } else { .None }
+            for i in 0..256 {
+                let r: Vec<f64> = match func { .Some(id) => eval(f.fns, id, [i.to_f64() / 255.0], 0), .None => [] }
+                let b = if r.len() > 0 { unit8(r[0]) } else { i.to_u8() }
+                if b.to_u64() != i { changes = true }
+                out.push(b)
+            }
+        }
+        if changes { f.curves.push(move out); made = .Some((f.curves.len() - 1).to_u32()) }
+    }
+    f.curve_of.insert(key, made)
+    made
+}
+
+priv fn curved(by: Vec<u8>, c: svg.Rgba8) -> svg.Rgba8 { svg.Rgba8 { r: by[c.r.to_u64()], g: by[256 + c.g.to_u64()], b: by[512 + c.b.to_u64()], a: c.a } }
+
+fn File.curved_picture(mut f: File, mut doc: page.Doc, image: u32, curve: u32) -> u32 {
+    // No object has the number 0, and no tile the height 1 with it.
+    let key = (0u32, image, curve, 1u32)
+    if f.tiles.lookup(key) is .Some((known, _)) { return known }
+    let cost = doc.images[image].rgba.len() / 4
+    if cost > f.pixels { return image }
+    f.pixels -= cost
+    let p = doc.images[image].clone()
+    for i in 0..p.rgba.len() / 4 { for k in 0..3 { p.rgba[i * 4 + k] = f.curves[curve][k * 256 + p.rgba[i * 4 + k].to_u64()] } }
+    let made = add_picture(mut doc, move p)
+    f.tiles.insert(key, (made, page.identity()))
+    made
 }
 
 priv fn blend_of(w: str) -> page.Blend {
     match w {
         "Multiply" => .Multiply, "Screen" => .Screen, "Overlay" => .Overlay, "Darken" => .Darken, "Lighten" => .Lighten,
         "ColorDodge" => .ColorDodge, "ColorBurn" => .ColorBurn, "HardLight" => .HardLight, "SoftLight" => .SoftLight,
-        "Difference" => .Difference, "Exclusion" => .Exclusion, _ => .Normal
+        "Difference" => .Difference, "Exclusion" => .Exclusion,
+        "Hue" => .Hue, "Saturation" => .Saturation, "Color" => .Color, "Luminosity" => .Luminosity, _ => .Normal
     }
 }
 
@@ -708,17 +753,7 @@ fn File.pick_space(mut f: File, mut d: Draw, args: Args, scope: Scope, stroke: b
         .Some(PATTERN)
     } else {
         let found = f.a.find(f.key(scope.res, b"ColorSpace"), name)
-        // A space written out in the resources is found again by where it sits.
-        let key: u32 = match found { .Array { at, .. } => at | 0x8000_0000, _ => 0 }
-        let known: Option<u32> = if key != 0 { f.space_of.lookup(key) } else { .None }
-        match known {
-            .Some(id) => .Some(id)
-            .None => {
-                let made = if found is .Null { f.space(f.a.adopt(args.c, args.o(0), 0), scope.res, 0) } else { f.space(found, scope.res, 0) }
-                if key != 0 && made is .Some(id) { f.space_of.insert(key, id) }
-                made
-            }
-        }
+        if found is .Null { f.space(f.a.adopt(args.c, args.o(0), 0), scope.res, 0) } else { f.space(found, scope.res, 0) }
     }
     let space = id ?? GRAY
     d.set_ink(stroke, Ink { space, color: rgb_of(f.spaces, f.fns, space, first_color(f.spaces, space)) })

@@ -181,8 +181,23 @@ pub fn Desk.describe_file(mut d: Desk, mut s: State) -> Info needs { std.sys.Fs,
             let v = if name == "Written" || name == "Saved" { day_text(value) } else { value.trim().clone() }
             if v != "" { i.about.push(Fact { name: if name == "Written" { "Created" } else { name.clone() }, value: v }) }
         }
-        for b in f.outline() { if b.page is .Some(at) { i.outline.push(Lead { title: b.title.clone(), depth: std.num.min(b.depth, 5), page: at, down: 0.0 }) }; if i.outline.len() >= 1000 { break } }
+        i.outline = leads_of(f.outline())
         d.pdf = .Some(move f)
     } else if s.heads.len() > 0 { i.outline = s.heads.clone() } else if kind == .Word { i.outline = headings(s.doc) }
     i
+}
+
+/// The bookmarks as an outline. One that leads nowhere, as a title over others often does, goes where the
+/// first of those does, or stays where the outline has come to.
+fn leads_of(marks: Vec<pdfpage.Bookmark>) -> Vec<Lead> {
+    let out: Vec<Lead> = []
+    let last: u64 = 0
+    for k in 0..std.num.min(marks.len(), 1000) {
+        let at = marks[k].page
+        let n = k + 1
+        while at.is_none() && n < marks.len() && n < k + 50 && marks[n].depth > marks[k].depth { at = marks[n].page; n += 1 }
+        last = at ?? last
+        out.push(Lead { title: marks[k].title.clone(), depth: std.num.min(marks[k].depth, 5), page: last, down: 0.0 })
+    }
+    out
 }

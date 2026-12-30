@@ -67,6 +67,7 @@ fn File.show(mut f: File, mut doc: page.Doc, mut d: Draw, mut t: TextAt, scope: 
     let em = if vertical { (to_page.c * to_page.c + to_page.d * to_page.d).sqrt() } else { scale_of(to_page) }
     let ascent = f.fonts[id].ascent
     let descent = f.fonts[id].descent
+    d.words.even = f.fonts[id].even
     let x = 0.0
     let y = 0.0
     let glyphs: Vec<page.Glyph> = []
@@ -203,6 +204,7 @@ struct Word {
     hi: f64 = 0.0
     em: f64 = 0.0
     area: Area
+    code: bool = false
 }
 
 struct Words {
@@ -214,6 +216,8 @@ struct Words {
     last: Option<(f64, f64, f64, f64, f64)> = .None
     /// What the file says the coming glyphs read as. Given to the first; the rest say nothing.
     instead: Option<str> = .None
+    /// The coming glyphs are all as wide.
+    even: bool = false
 }
 
 priv const MAX_SPANS: u64 = 1_000_000
@@ -264,7 +268,7 @@ fn Words.add(mut k: Words, text: str, m: page.Matrix, x: f64, y: f64, w: f64, h:
     }
     if says.len() == 0 { return }
     k.close()
-    k.word = .Some(Word { parts: [says], at: [0.0], x: ax, y: ay, dx, dy, lo: std.f64.min((bx - ax) * dx + (by - ay) * dy, 0.0), hi: std.f64.max((bx - ax) * dx + (by - ay) * dy, 0.0), em, area })
+    k.word = .Some(Word { parts: [says], at: [0.0], x: ax, y: ay, dx, dy, lo: std.f64.min((bx - ax) * dx + (by - ay) * dy, 0.0), hi: std.f64.max((bx - ax) * dx + (by - ay) * dy, 0.0), em, area, code: k.even })
 }
 
 priv fn join_area(a: Area, b: Area) -> Area { grow(grow(a, b.x0, b.y0), b.x1, b.y1) }
@@ -333,7 +337,7 @@ fn Words.close(mut k: Words) {
         k.line += 1
     }
     k.last = .Some((w.x + w.dx * w.hi, w.y + w.dy * w.hi, w.dx, w.dy, w.em))
-    k.spans.push(page.Span { text, x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0 })
+    k.spans.push(page.Span { text, x: a.x0, y: a.y0, w: a.x1 - a.x0, h: a.y1 - a.y0, code: w.code })
     k.lines.push(k.line)
 }
 

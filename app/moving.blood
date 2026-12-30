@@ -1,9 +1,11 @@
-/// GIFs that move. One frame is held at a time, and the next is worked out when it's due.
+/// Pictures that move. One frame is held at a time, and the next is worked out when it's due.
 namespace paperview
 
 pub struct Moving {
     data: Vec<u8>
-    pub reader: image.GifReader
+    /// A GIF has one of these, any other the reel.
+    priv gif: Vec<image.GifReader> = []
+    priv reel: Reel = Reel {}
     /// When the next frame shows, in milliseconds.
     due: u64 = 0
     /// How long that is from the last look, for the window to sleep.
@@ -14,24 +16,42 @@ pub struct Moving {
 }
 
 /// Browsers take these for a mistake and show the frame this long instead.
-priv const TOO_SHORT: u32 = 20
+priv const TOO_SHORT: u64 = 20
 priv const USUAL: u64 = 100
 
 /// None when there's only one frame.
 pub fn moving_of(move data: Vec<u8>) -> Option<Moving> {
+    if reel_of(data.view_of()) is .Some(r) { return .Some(Moving { data: move data, left: r.plays, reel: move r }) }
     let caps = image.Caps.default()
-    let frames: u64 = 0
     let first: Option<image.GifReader> = try image.gif_open(data.view_of(), caps)
     let .Some(r) = move first else { return .None }
-    while frames < 2 {
+    for _ in 0..2 {
         let got: Option<Option<image.GifFrame>> = try image.gif_next(data.view_of(), mut r)
         if !(got is .Some(.Some(_))) { return .None }
-        frames += 1
     }
     let again: Option<image.GifReader> = try image.gif_open(data.view_of(), caps)
     let .Some(fresh) = move again else { return .None }
     let left = rounds(data.view_of())
-    .Some(Moving { data: move data, reader: move fresh, left: left })
+    .Some(Moving { data: move data, gif: [move fresh], left: left })
+}
+
+/// The frame on show.
+pub fn Moving.frame(m: Moving) -> view image.Image from { m } { if m.gif.len() > 0 { m.gif[0].frame() } else { m.reel.frame() } }
+
+/// Draws the next frame and answers how long it shows, in milliseconds.
+priv fn Moving.next(mut m: Moving) -> Option<u64> {
+    if m.gif.is_empty() { return m.reel.next(m.data.view_of()) }
+    let got: Option<Option<image.GifFrame>> = try image.gif_next(m.data.view_of(), mut m.gif[0])
+    if got is .Some(.Some(f)) { .Some(f.delay_ms.to_u64()) } else { .None }
+}
+
+/// Goes back to the start. False when it can't.
+priv fn Moving.rewind(mut m: Moving) -> bool {
+    if m.gif.is_empty() { m.reel.rewind(); return true }
+    let again: Option<image.GifReader> = try image.gif_open(m.data.view_of(), image.Caps.default())
+    let .Some(r) = move again else { return false }
+    m.gif = [move r]
+    true
 }
 
 /// How often it says it plays. One that doesn't say plays once.
@@ -48,17 +68,14 @@ pub fn Moving.step(mut m: Moving, now: u64) -> bool {
     if m.done { m.wait = 250; return false }
     if now < m.due { m.wait = m.due - now; return false }
     for _ in 0..2u64 {
-        let got: Option<Option<image.GifFrame>> = try image.gif_next(m.data.view_of(), mut m.reader)
-        if got is .Some(.Some(f)) {
-            m.wait = if f.delay_ms < TOO_SHORT { USUAL } else { f.delay_ms.to_u64() }
+        if m.next() is .Some(ms) {
+            m.wait = if ms < TOO_SHORT { USUAL } else { ms }
             m.due = now + m.wait
             return true
         }
         // Past the last one, or where it's damaged.
         if m.left is .Some(n) { if n <= 1 { break }; m.left = .Some(n - 1) }
-        let again: Option<image.GifReader> = try image.gif_open(m.data.view_of(), image.Caps.default())
-        let .Some(r) = move again else { break }
-        m.reader = move r
+        if !m.rewind() { break }
     }
     m.done = true
     m.wait = 250

@@ -1,0 +1,318 @@
+/// Profiles made of a matrix and curves (cameras, phones, screens) and tables of colours (presses).
+/// Colours meet halfway in the profile's XYZ or Lab, under the light of D50.
+namespace icc
+
+pub struct Profile {
+    /// 1 for grey, 3 for RGB, 4 for CMYK.
+    pub n: u64
+    /// 256 steps for each channel.
+    priv curves: Vec<f32> = []
+    /// What each step of each channel adds to sRGB's red, green and blue light, in 65,536ths.
+    priv light: Vec<i32> = []
+    /// Ready sRGB, `side` steps along each channel, the last one closest together. 0 without a table.
+    priv side: u64 = 0
+    priv nodes: Vec<f32> = []
+    /// From light, in 4,096 steps, to a byte.
+    priv bytes: Vec<u8> = []
+}
+
+priv const D50: [f64; 3] = [0.9642, 1.0, 0.8249]
+priv const TO_SRGB: [f64; 9] = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427]
+priv const MOST_NODES: u64 = 200_000
+priv const MOST_BYTES: u64 = 16_000_000
+
+priv fn be(d: [u8], at: u64, n: u64) -> u64 {
+    if at + n > d.len() { return 0 }
+    let v: u64 = 0
+    for i in 0..n { v = v << 8 | d[at + i].to_u64() }
+    v
+}
+
+priv fn fixed(d: [u8], at: u64) -> f64 { (be(d, at, 4) ^ 0x8000_0000).to_f64() / 65536.0 - 32768.0 }
+
+priv fn unit(x: f64) -> f64 { if x > 0.0 { std.f64.min(x, 1.0) } else { 0.0 } }
+
+priv fn from_light(x: f64) -> f64 { let v = unit(x); if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.pow(0.4166666666666667) - 0.055 } }
+
+priv fn times(a: [f64; 9], b: [f64; 9]) -> [f64; 9] {
+    let out: [f64; 9] = [0.0; 9]
+    for r in 0..3 { for c in 0..3 { for k in 0..3 { out[r * 3 + c] = out[r * 3 + c] + a[r * 3 + k] * b[k * 3 + c] } } }
+    out
+}
+
+priv fn steps() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for i in 0..4096 { out.push((from_light(i.to_f64() / 4095.0) * 255.0 + 0.5).to_u8()) }
+    out
+}
+
+/// `m` goes from the light of each channel to that of sRGB's.
+priv fn Profile.mix(mut p: Profile, m: [f64; 9]) {
+    p.bytes = steps()
+    for r in 0..3 { for i in 0..p.n * 256 { p.light.push((std.f64.clamp(m[r * 3 + i / 256] * p.curves[i].to_f64(), -9.0, 9.0) * 65536.0).to_i32()) } }
+}
+
+/// Where the part of the file that `name` stands for starts and ends.
+priv fn tag(d: [u8], name: [u8]) -> (u64, u64) {
+    for i in 0..std.num.min(be(d, 128, 4), 200) {
+        let row = 132 + i * 12
+        if row + 12 > d.len() { break }
+        if !std.bytes.eq(d[row..row + 4], name) { continue }
+        let at = be(d, row + 4, 4)
+        let end = at + be(d, row + 8, 4)
+        if at <= end && end <= d.len() { return (at, end) }
+    }
+    (0, 0)
+}
+
+/// How much light each of 256 steps of a channel gives.
+priv fn curve(d: [u8], name: [u8], mut out: Vec<f32>) -> bool {
+    let (at, end) = tag(d, name)
+    let t = d[at..end]
+    if t.len() < 12 { return false }
+    if std.bytes.eq(t[..4], b"curv") {
+        let n = be(t, 8, 4)
+        if 12 + n * 2 > t.len() { return false }
+        for i in 0..256 {
+            let x = i.to_f64() / 255.0
+            out.push((if n == 0 { x } else if n == 1 { x.pow(be(t, 12, 2).to_f64() / 256.0) } else { along(t[12..], 0, n, 2, x) }).to_f32())
+        }
+        return true
+    }
+    if !std.bytes.eq(t[..4], b"para") { return false }
+    let kind = be(t, 8, 2)
+    let sizes: [u64; 5] = [1, 3, 4, 5, 7]
+    if kind > 4 || 12 + sizes[kind] * 4 > t.len() { return false }
+    let v: [f64; 7] = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for i in 0..sizes[kind] { v[i] = fixed(t, 12 + i * 4) }
+    let (g, a, b) = (v[0], v[1], v[2])
+    let (c, dd, e, f) = (v[3], v[4], v[5], v[6])
+    if kind == 1 || kind == 2 {
+        dd = if a != 0.0 { -b / a } else { 0.0 }
+        e = c
+        f = c
+        c = 0.0
+    }
+    for i in 0..256 {
+        let x = i.to_f64() / 255.0
+        out.push(unit(if x >= dd { std.f64.max(a * x + b, 0.0).pow(g) + e } else { c * x + f }).to_f32())
+    }
+    true
+}
+
+/// The value at `x` of the way through `n` numbers of `wide` bytes, from number `first` on.
+priv fn along(d: [u8], first: u64, n: u64, wide: u64, x: f64) -> f64 {
+    let at = unit(x) * (n - 1).to_f64()
+    let i = std.num.min(at.to_u64(), n - 1)
+    let a = be(d, (first + i) * wide, wide).to_f64()
+    let b = be(d, (first + std.num.min(i + 1, n - 1)) * wide, wide).to_f64()
+    (a + (b - a) * (at - i.to_f64())) / (if wide == 1 { 255.0 } else { 65535.0 })
+}
+
+/// None for a profile this can't use, such as one for another number of channels.
+pub fn read(d: [u8]) -> Option<Profile> {
+    if d.len() < 132 || !std.bytes.eq(d[36..40], b"acsp") { return .None }
+    let n: u64 = if std.bytes.eq(d[16..20], b"GRAY") { 1 } else if std.bytes.eq(d[16..20], b"RGB ") { 3 } else if std.bytes.eq(d[16..20], b"CMYK") { 4 } else { return .None }
+    let p = Profile { n: n }
+    if n == 1 {
+        if !curve(d, b"kTRC", mut p.curves) { return .None }
+        p.mix([1.0; 9])
+        return .Some(move p)
+    }
+    if n == 3 {
+        let xyz: [f64; 9] = [0.0; 9]
+        let whole = true
+        for k in 0..3 {
+            let (at, end) = tag(d, [b"rgb"[k], 'X', 'Y', 'Z'])
+            if end < at + 20 { whole = false; break }
+            for r in 0..3 { xyz[r * 3 + k] = fixed(d, at + 8 + r * 4) }
+        }
+        if whole && curve(d, b"rTRC", mut p.curves) && curve(d, b"gTRC", mut p.curves) && curve(d, b"bTRC", mut p.curves) {
+            p.mix(times(TO_SRGB, xyz))
+            return .Some(move p)
+        }
+        p.curves.clear()
+    }
+    table(d, move p)
+}
+
+/// The older kinds of table, `mft1` and `mft2`.
+priv fn table(d: [u8], move p: Profile) -> Option<Profile> {
+    let (at, end) = tag(d, b"A2B0")
+    let t = d[at..end]
+    if t.len() < 52 { return .None }
+    let wide: u64 = if std.bytes.eq(t[..4], b"mft1") { 1 } else if std.bytes.eq(t[..4], b"mft2") { 2 } else { return .None }
+    let side = t[10].to_u64()
+    if t[8].to_u64() != p.n || t[9] != 3 || side < 2 { return .None }
+    let (ins, outs, from): (u64, u64, u64) = if wide == 1 { (256, 256, 48) } else { (be(t, 48, 2), be(t, 50, 2), 52) }
+    let count: u64 = 1
+    for _ in 0..p.n { count *= side }
+    if ins < 2 || outs < 2 || count > MOST_NODES || from + (ins * p.n + count * 3 + outs * 3) * wide > t.len() { return .None }
+    let v = t[from..]
+    for k in 0..p.n { for i in 0..256 { p.curves.push(along(v, k * ins, ins, wide, i.to_f64() / 255.0).to_f32()) } }
+    let lab = std.bytes.eq(d[20..24], b"Lab ")
+    let high = if wide == 1 { 1.0 } else { 65535.0 / 65280.0 }
+    for i in 0..count {
+        let c: [f64; 3] = [0.0; 3]
+        for k in 0..3 { c[k] = along(v, ins * p.n + count * 3 + k * outs, outs, wide, along(v, ins * p.n + i * 3 + k, 1, wide, 0.0)) }
+        if lab {
+            let l = (c[0] * high * 100.0 + 16.0) / 116.0
+            c = [D50[0] * lab_part(l + (c[1] * high * 255.0 - 128.0) / 500.0), lab_part(l), D50[2] * lab_part(l - (c[2] * high * 255.0 - 128.0) / 200.0)]
+        } else {
+            for k in 0..3 { c[k] = c[k] * 65535.0 / 32768.0 }
+        }
+        for r in 0..3 { p.nodes.push((from_light(TO_SRGB[r * 3] * c[0] + TO_SRGB[r * 3 + 1] * c[1] + TO_SRGB[r * 3 + 2] * c[2]) * 255.0).to_f32()) }
+    }
+    p.side = side
+    .Some(move p)
+}
+
+priv fn lab_part(x: f64) -> f64 { if x >= 0.20689655172413793 { x * x * x } else { 0.12841854934601665 * (x - 0.13793103448275862) } }
+
+/// From the numbers a PDF gives for its own RGB: a power for each channel, where they lie in XYZ,
+/// and the white they go with.
+pub fn of_numbers(gamma: [f64; 3], xyz: [f64; 9], white: [f64; 3]) -> Option<Profile> {
+    if white[0] <= 0.0 || white[1] <= 0.0 || white[2] <= 0.0 { return .None }
+    let cone: [f64; 9] = [0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296]
+    let back: [f64; 9] = [0.9869929, -0.1470543, 0.1599627, 0.4323053, 0.5183603, 0.0492912, -0.0085287, 0.0400428, 0.9684867]
+    let scaled = times(cone, xyz)
+    for r in 0..3 {
+        let to = cone[r * 3] * D50[0] + cone[r * 3 + 1] * D50[1] + cone[r * 3 + 2] * D50[2]
+        let from = cone[r * 3] * white[0] + cone[r * 3 + 1] * white[1] + cone[r * 3 + 2] * white[2]
+        if from <= 0.0 { return .None }
+        for c in 0..3 { scaled[r * 3 + c] = scaled[r * 3 + c] * to / from }
+    }
+    let p = Profile { n: 3 }
+    for g in gamma { for i in 0..256 { p.curves.push(unit((i.to_f64() / 255.0).pow(g)).to_f32()) } }
+    p.mix(times(TO_SRGB, times(back, scaled)))
+    .Some(move p)
+}
+
+pub fn of_gamma(gamma: f64) -> Profile {
+    let p = Profile { n: 1 }
+    for i in 0..256 { p.curves.push(unit((i.to_f64() / 255.0).pow(gamma)).to_f32()) }
+    p.mix([1.0; 9])
+    p
+}
+
+pub fn Profile.color(p: Profile, c: [u8; 4]) -> [u8; 3] {
+    if p.side > 0 { return p.between(c) }
+    let (r, g, b) = (c[0].to_u64(), 256 + c[1].to_u64(), 512 + c[2].to_u64())
+    let t = p.light.view_of()
+    if p.n == 1 { let v = p.byte(t[r]); return [v, v, v] }
+    [p.byte(t[r] + t[g] + t[b]), p.byte(t[768 + r] + t[768 + g] + t[768 + b]), p.byte(t[1536 + r] + t[1536 + g] + t[1536 + b])]
+}
+
+priv fn Profile.byte(p: Profile, x: i32) -> u8 { p.bytes[(std.num.clamp(x + 8, 0, 65535) >> 4).to_u64()] }
+
+/// Weighs the corners of the cell of the table that the colour lies in.
+priv fn Profile.between(p: Profile, c: [u8; 4]) -> [u8; 3] {
+    let at: [u64; 4] = [0; 4]
+    let part: [f32; 4] = [0.0; 4]
+    for k in 0..p.n {
+        let x = p.curves[k * 256 + c[k].to_u64()] * (p.side - 1).to_f32()
+        at[k] = std.num.min(x.to_u64(), p.side - 2)
+        part[k] = x - at[k].to_f32()
+    }
+    let sum: [f32; 3] = [0.5; 3]
+    for corner in 0..(1u64 << p.n) {
+        let w: f32 = 1.0
+        let node: u64 = 0
+        for k in 0..p.n {
+            let far = corner >> k & 1
+            w *= if far == 1 { part[k] } else { 1.0 - part[k] }
+            node = node * p.side + at[k] + far
+        }
+        if w == 0.0 { continue }
+        for i in 0..3 { sum[i] = sum[i] + w * p.nodes[node * 3 + i] }
+    }
+    [sum[0].to_u8(), sum[1].to_u8(), sum[2].to_u8()]
+}
+
+/// Whether RGB comes out as it went in, so there is nothing to do. Most pictures are sRGB.
+pub fn Profile.is_plain(p: Profile) -> bool {
+    if p.n != 3 { return false }
+    for i in 0..729u64 {
+        let c: [u8; 4] = [(i / 81 * 31).to_u8(), (i / 9 % 9 * 31).to_u8(), (i % 9 * 31).to_u8(), 0]
+        let o = p.color(c)
+        for k in 0..3 { if (o[k].to_i32() - c[k].to_i32()).abs() > 1 { return false } }
+    }
+    true
+}
+
+/// Changes the colours of RGBA pixels in place.
+pub fn Profile.over(p: Profile, mut px: Vec<u8>) {
+    if p.n == 4 { return }
+    let t: [i32; 2304] = [0; 2304]
+    for i in 0..p.light.len() { t[i] = p.light[i] }
+    let was: u32 = 0xff00_0000
+    let now: u32 = 0
+    for i in 0..px.len() / 4 {
+        let c = std.bytes.load_u32_le(px, i * 4)
+        let (r, g, b) = ((c & 255).to_u64(), (c >> 8 & 255).to_u64(), (c >> 16 & 255).to_u64())
+        if c & 0xff_ffff != was {
+            was = c & 0xff_ffff
+            if p.side > 0 || p.n == 1 {
+                let o = if p.n == 1 && (r != g || r != b) { [r.to_u8(), g.to_u8(), b.to_u8()] } else { p.color([r.to_u8(), g.to_u8(), b.to_u8(), 0]) }
+                now = o[0].to_u32() | o[1].to_u32() << 8 | o[2].to_u32() << 16
+            } else {
+                now = p.byte(t[r] + t[256 + g] + t[512 + b]).to_u32() | p.byte(t[768 + r] + t[1024 + g] + t[1280 + b]).to_u32() << 8 | p.byte(t[1536 + r] + t[1792 + g] + t[2048 + b]).to_u32() << 16
+            }
+        }
+        std.bytes.store_u32_le_slice(mut px, i * 4, now | c & 0xff00_0000)
+    }
+}
+
+/// The profile inside a JPEG, PNG or WebP. None when it has none, or one that changes nothing. A part
+/// of the file from its start will do.
+pub fn in_picture(d: [u8]) -> Option<Profile> {
+    let held: Vec<u8> = []
+    if std.bytes.starts_with(d, b"\xff\xd8") { held = in_jpeg(d) }
+    if std.bytes.starts_with(d, b"\x89PNG") { held = in_png(d) }
+    if std.bytes.starts_with(d, b"RIFF") && d.len() > 12 { held = in_webp(d) }
+    let .Some(p) = read(held) else { return .None }
+    if p.is_plain() { .None } else { .Some(move p) }
+}
+
+priv fn in_jpeg(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 2
+    let part: u64 = 1
+    while at + 4 <= d.len() && d[at] == 0xff {
+        let kind = d[at + 1]
+        if kind == 0xff { at += 1; continue }
+        let end = at + 2 + be(d, at + 2, 2)
+        if kind == 0xda || end < at + 4 || end > d.len() { break }
+        if kind == 0xe2 && end >= at + 18 && std.bytes.starts_with(d[at + 4..end], b"ICC_PROFILE\x00") {
+            if d[at + 16].to_u64() != part { return [] }
+            out.push_bytes(d[at + 18..end])
+            part += 1
+        }
+        at = end
+    }
+    out
+}
+
+priv fn in_png(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 8
+    while at + 12 <= d.len() {
+        let end = at + 8 + be(d, at, 4)
+        let kind = d[at + 4..at + 8]
+        if end > d.len() || std.bytes.eq(kind, b"IDAT") { break }
+        if std.bytes.eq(kind, b"iCCP") {
+            let from = at + 8
+            while from < end && d[from] != 0 { from += 1 }
+            if from + 2 < end { let _ = try std.compress.deflate.inflate_zlib_prefix_into(d[from + 2..end], std.compress.deflate.Options { max_out: MOST_BYTES }, mut out) }
+            break
+        }
+        at = end + 4
+    }
+    out
+}
+
+priv fn in_webp(d: [u8]) -> Vec<u8> {
+    if d.len() < 38 || !std.bytes.eq(d[8..16], b"WEBPVP8X") || !std.bytes.eq(d[30..34], b"ICCP") { return [] }
+    let n = d[34].to_u64() | d[35].to_u64() << 8 | d[36].to_u64() << 16 | d[37].to_u64() << 24
+    if 38 + n > d.len() { [] } else { std.slice.to_vec(d[38..38 + n]) }
+}

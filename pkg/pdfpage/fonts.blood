@@ -41,6 +41,7 @@ struct Font {
     family: str = ""
     bold: bool = false
     italic: bool = false
+    even: bool = false
     /// The code of each character it has, once asked for.
     codes: Option<Map<u32, u32>> = .None
 }
@@ -90,6 +91,7 @@ fn File.name_font(mut f: File, d: Obj, mut t: Font) {
     t.family = family
     t.bold = bold || flags & 0x4_0000 != 0 || f.key(desc, b"FontWeight").f64_or(400.0) >= 600.0
     t.italic = italic || flags & 0x40 != 0
+    t.even = flags & 1 != 0 || desc is .Null && t.family.lower().contains("courier")
 }
 
 fn File.read_font(mut f: File, d: Obj) -> Font {
@@ -442,6 +444,8 @@ fn File.shown(f: File, i: u32, s: [u8], at: u64) -> Shown {
         if w <= -1.0 && t.kind is .Simple { w = f.advance(t.file, gid, 0.5) }
         let text = t.texts.lookup(code) ?? ""
         if text.len() == 0 && t.chars[code] != 0 { push_plain(mut text, t.chars[code]) }
+        // A glyph with a name of its own is most likely the letter that types it.
+        if text.len() == 0 && code > 32 && code < 127 && t.names.len() > code && t.names[code] != "" && t.names[code] != ".notdef" { push_plain(mut text, code) }
         return Shown { code, bytes: 1, gid, w, x: 0.0, y: 0.0, text }
     }
     let (code, bytes) = t.cmap.code(s, at)
@@ -454,6 +458,8 @@ fn File.shown(f: File, i: u32, s: [u8], at: u64) -> Shown {
     }
     let text = t.texts.lookup(code) ?? ""
     if text.len() == 0 && cp != 0 { push_plain(mut text, cp) }
+    // A code table of the file's own, and nothing that says what its codes mean.
+    if text.len() == 0 && t.cmap.meaning is .Cid && t.order.is_none() && !t.cmap.identity && code >= 32 && code < 0xd800 { push_plain(mut text, code) }
     let gid: u32 = 0
     let file: view FontFile = f.files[t.file]
     match file.face {

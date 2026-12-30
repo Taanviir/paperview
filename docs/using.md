@@ -29,7 +29,7 @@ Videos and sounds in slides have a play sign. Click one and it opens in the play
 
 Paperview colours code in about 40 languages, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
 
-GIFs play. A moving WebP or PNG shows its first picture. Blurs and soft shadows in an SVG are left out.
+Moving GIF, WebP and PNG pictures play. In an SVG, effects other than blurs and shadows are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
 
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
 
@@ -48,6 +48,8 @@ You can also drop a file or folder on the window.
 Ctrl+F searches the open file. Enter or F3 goes to the next match, and Shift+F3 to the one before.
 
 Arabic words are found with or without their vowel signs, and however their alef, yeh or teh marbuta is written. That goes for the search inside files too.
+
+In a PDF, a word that a hyphen splits over two lines is found whole, and so is a phrase that goes on in the next line, also inside files.
 
 ## Quick look from File Explorer
 
@@ -127,7 +129,7 @@ Right-click a file and pick **Open beside**, or use the button with two halves i
 
 Ctrl+D asks for a second file and suggests ones with nearly the same name. It works for documents, PDFs, slides, spreadsheets, pictures and text.
 
-The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked.
+The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked. Long PDFs show at once, and the bar at the bottom says **Comparing…** until their words have been read.
 
 Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Sheets that only the other workbook has come last. Long sheets are compared to their last row.
 
@@ -278,7 +280,7 @@ The page can use only the files in its own folder. The internet is off until you
 
 ## Reading aloud
 
-**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from what's in view. If you selected text, it starts there. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
 
 Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 

@@ -152,10 +152,13 @@ priv fn by_the_book(mode: page.Blend, b: f64, s: f64) -> f64 {
         }
         .Difference => (b - s).abs()
         .Exclusion => b + s - 2.0 * b * s
+        // On greys, which have neither hue nor saturation.
+        .Hue | .Saturation | .Color => b
+        .Luminosity => s
     }
 }
 
-priv const MODES: [page.Blend; 12] = [.Normal, .Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .HardLight, .SoftLight, .Difference, .Exclusion]
+priv const MODES: [page.Blend; 16] = [.Normal, .Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .HardLight, .SoftLight, .Difference, .Exclusion, .Hue, .Saturation, .Color, .Luminosity]
 
 test "blend modes follow the formulas" {
     for mode in MODES {
@@ -170,6 +173,21 @@ test "blend modes follow the formulas" {
                 assert mix_px(mode, dst, src) >> 24 == 255
             }
         }
+    }
+}
+
+test "hue, saturation, colour and lightness are taken from the right side" {
+    let red = svg.pack_premul_rgba(svg.rgba(255, 0, 0, 255))
+    let grey = svg.pack_premul_rgba(svg.rgba(128, 128, 128, 255))
+    let sky = svg.pack_premul_rgba(svg.rgba(100, 150, 200, 255))
+    for (mode, dst, src, want) in [
+        (page.Blend.Color, grey, red, (255u32, 74u32, 74u32)), (.Luminosity, red, grey, (255, 74, 74)), (.Saturation, sky, grey, (141, 141, 141)), (.Hue, sky, red, (211, 111, 111))
+    ] {
+        let o = mix_px(mode, dst, src)
+        for (got, k) in [(o & 255, want.0), (o >> 8 & 255, want.1), (o >> 16 & 255, want.2)] { assert (got.to_i32() - k.to_i32()).abs() <= 1 }
+        // Half there, half of it shows.
+        let half = mix_px(mode, dst, scale_px(src, 128))
+        assert ((half & 255).to_i32() - ((dst & 255) + want.0).to_i32() / 2).abs() <= 2
     }
 }
 
@@ -316,7 +334,7 @@ priv fn some_page(mut rng: u64, wild: bool) -> page.Page {
             1 => .Restore
             2 => .Concat { m: if wild { matrix(mut rng, true) } else { page.Matrix { a: 0.9, b: 0.1, c: -0.1, d: 0.9, e: 2.0, f: 1.0 } } }
             3 => .Clip { cmds: scribble(mut rng, wild), rule: .EvenOdd }
-            4 => .GroupStart { alpha: number(mut rng, wild) / 40.0, blend: MODES[next(mut rng, 12)] }
+            4 => .GroupStart { alpha: number(mut rng, wild) / 40.0, blend: MODES[next(mut rng, 16)] }
             5 => .GroupEnd
             9 => .Mask
             6 | 7 => .Image { image: next(mut rng, 4).to_u32(), m: matrix(mut rng, wild), alpha: 0.8 }

@@ -198,7 +198,7 @@ priv fn alike(s: str, signs: bool, mut at: Vec<u32>) -> str {
     for c in s.chars() {
         let here = i
         i += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
-        if !signs && is_sign(c) { continue }
+        if !signs && (is_sign(c) || c == 0xad) { continue }
         let same: u32 = match c {
             'أ' | 'إ' | 'آ' | 'ٱ' => 'ا'
             'ى' | 'ی' => 'ي'
@@ -238,21 +238,55 @@ pub fn Want.is_in(w: Want, s: str) -> bool { w.all(s, 0, 1).len() > 0 }
 
 /// Adds the places `f.query` is on page `i`, also where it runs over a line's end.
 pub fn search_page(mut f: Find, p: page.Page, i: u64) {
-    let want = wanted(f.query)
-    let text = ""
-    let starts: Vec<u64> = []
-    for k in 0..p.spans.len() {
-        if k > 0 {
-            // A cell or a paragraph and the next stay apart.
-            if p.spans[k - 1].para != p.spans[k].para { text.push("\n") } else if new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") && !goes_on(text, p.spans[k].text) { text.push(" ") }
+    for r in found_in(wanted(f.query), p.spans.view_of(), i) { if f.hits.len() < MAX_HITS { f.hits.push(r) } }
+}
+
+/// The places in the text of page `i` that say it. A line that ends in a hyphen is read both ways: the
+/// hyphen can be the word's own, as in well-known, or be there because the word was split.
+fn found_in(want: Want, spans: [page.Span], i: u64) -> Vec<Range> {
+    let out: Vec<Range> = []
+    for whole in [false, true] {
+        let text = ""
+        let starts: Vec<u64> = []
+        let splits: Vec<u64> = []
+        for k in 0..spans.len() {
+            if k > 0 {
+                // A cell or a paragraph and the next stay apart.
+                if spans[k - 1].para != spans[k].para { text.push("\n") }
+                else if new_line(spans[k - 1], spans[k]) {
+                    let cut = hyphen_of(text, spans[k].text)
+                    if cut is .Some(at) { if whole { text = text[0..at].clone(); splits.push(at) } else { text = text.trim_end_view().to_owned() } }
+                    else if !text.ends_with(" ") && !goes_on(text, spans[k].text) { text.push(" ") }
+                }
+            }
+            starts.push(text.len())
+            text.push(spans[k].text)
         }
-        starts.push(text.len())
-        text.push(p.spans[k].text)
+        if whole && splits.is_empty() { break }
+        let s: u64 = 0
+        for (from, to) in want.all(text) {
+            // The rest was found the first time.
+            while whole && s < splits.len() && splits[s] <= from { s += 1 }
+            if whole && (s == splits.len() || splits[s] >= to) { continue }
+            let r = Range { from: spot_in(starts, i, from, false), to: spot_in(starts, i, to, true) }
+            let k = out.len()
+            while whole && k > 0 && before(r.from, out[k - 1].from) { k -= 1 }
+            if k == out.len() { out.push(r) } else { let _: Option<()> = try out.insert(k, r) }
+        }
     }
-    for (from, to) in want.all(text) {
-        if f.hits.len() >= MAX_HITS { break }
-        f.hits.push(Range { from: spot_in(starts, i, from, false), to: spot_in(starts, i, to, true) })
-    }
+    out
+}
+
+/// Where the hyphen is that `a` ends in, when the word it's in goes on in `b`.
+fn hyphen_of(a: str, b: str) -> Option<u64> {
+    let t = a.trim_end_view()
+    if t.len() < 2 { return .None }
+    let at = t.floor_char_boundary(t.len() - 1)
+    let sign = std.text.decode_char(t, at).c
+    if at == 0 || sign != '-' && sign != 0x2010 && sign != 0xad { return .None }
+    let left = std.text.decode_char(t, t.floor_char_boundary(at - 1)).c
+    let next = std.text.decode_char(if b == "" { " " } else { b }, 0).c
+    if std.text.is_alphanumeric(left) && std.text.is_alphanumeric(next) { .Some(at) } else { .None }
 }
 
 /// Chinese and Japanese have no space where a line ends.

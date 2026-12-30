@@ -17,6 +17,8 @@ struct Art {
     out: page.Page = page.Page { w: 0.0, h: 0.0 }
     steps: u64 = 0
     deep: u64 = 0
+    /// Pixels blurred so far.
+    blurs: f64 = 0.0
 }
 
 /// Whether setting it takes fonts.
@@ -100,6 +102,12 @@ fn Art.draw_one(mut a: Art, n: u32, name: str, above: Look, mut book: layout.Boo
     let part = own.alpha < 1.0 && !alone
     if part { a.out.ops.push(.GroupStart { alpha: own.alpha, blend: .Normal }) }
     else if own.alpha < 1.0 { look.fill_alpha *= own.alpha; look.stroke_alpha *= own.alpha }
+    if own.filter == "" || !a.filtered(n, name, own.filter, look, mut book) { a.body(n, name, look, mut book) }
+    if part { a.out.ops.push(.GroupEnd) }
+    if saved { a.out.ops.push(.Restore) }
+}
+
+fn Art.body(mut a: Art, n: u32, name: str, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
     match name {
         "g" | "a" => a.kids(n, look, mut book)
         "svg" => a.nested(n, look, .None, mut book)
@@ -113,10 +121,8 @@ fn Art.draw_one(mut a: Art, n: u32, name: str, above: Look, mut book: layout.Boo
         "image" => a.picture(n, look)
         "text" => if !look.hidden { a.text(n, look, mut book) }
         "foreignObject" => if !look.hidden { a.web_words(n, look, mut book) }
-        _ => if shape is .Some(p) { if !look.hidden { a.shape(p, look, mut book) } }
+        _ => if shape_of(a.nodes[n.to_u64()], look) is .Some(p) { if !look.hidden { a.shape(p, look, mut book) } }
     }
-    if part { a.out.ops.push(.GroupEnd) }
-    if saved { a.out.ops.push(.Restore) }
 }
 
 priv fn len_of(n: Node, name: str, of: f64, look: Look, absent: f64) -> f64 { let v = attr_of(n, name); if v == "" { absent } else { length(v, of, look.size) ?? absent } }
@@ -190,7 +196,10 @@ fn Art.cover(a: Art, n: u32, look: Look, is_mask: bool, box: svg.BBox, mut dark:
     let l = Look { of_w: look.of_w, of_h: look.of_h }
     let own = Own {}
     if is_mask { for (name, v) in sets_of(a.nodes, a.rules, n) { take(mut l, mut own, name, v) } }
-    a.gather(n, l, m, is_mask, 0, mut out, mut dark)
+    // One that goes by what its shapes cover, whatever their colour, is as good as a clip.
+    let covers = false
+    for (name, v) in sets_of(a.nodes, a.rules, n) { if name == "mask-type" { covers = v.trim() == "alpha" } }
+    a.gather(n, l, m, is_mask && !covers, 0, mut out, mut dark)
     if out.is_empty() { out.push(.Move { x: 0.0, y: 0.0 }); out.push(.Close) }
     out
 }
