@@ -185,7 +185,7 @@ priv fn pressed(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {
         .Down { button: .Left, clicks } => .Send(.PressAt { x: x, y: y, ctrl: e.mods.cmd, shift: e.mods.shift, clicks: clicks })
         .Move => if s.press.is_some() { .Send(.PressMove { x: x, y: y }) } else { .Pass }
-        .Up { .. } => if s.press.is_some() { .Send(.PressUp) } else { .Pass }
+        .Up { .. } => if s.press.is_some() { .Send(.PressDrop { x: x, y: y }) } else { .Pass }
         // The wheel stops at what's under the mouse, so the row or card itself scrolls its list.
         .Wheel { dy, .. } => .Send(if side_shown(s) && x < side_w(s) { side_wheel(s, y, dy) } else { .CardScroll { dy: dy * WHEEL } })
         _ => .Pass
@@ -196,15 +196,16 @@ priv fn pressed(s: State, e: ui.InputEvent) -> ui.Reply<Msg> {
 priv fn side_wheel(s: State, y: f32, dy: f32) -> Msg { if y < pins_top(s) + pins_h(s) && pins_long(s) > pins_room(s) + 0.5 { .PinScroll { dy: dy * WHEEL } } else { .SideScroll { dy: dy * WHEEL } } }
 
 /// The folder something being dragged would go into.
-fn drop_on(s: State) -> str {
-    let .Some(p) = s.press else { return "" }
-    if !p.dragging || p.from is .Pin { .. } { return "" }
-    drop_dir(s, p.to_x, p.to_y) ?? ""
+fn drop_on(s: State) -> Under {
+    let .Some(p) = s.press else { return .Nothing }
+    if !p.dragging || p.from is .Pin { .. } { return .Nothing }
+    let at = under(s, p.to_x, p.to_y)
+    if match thing_at(s, at) { .Some(t) => t.1 && t.0 != p.path, .None => false } { at } else { .Nothing }
 }
 
 priv fn side_id() -> ui.Id { ui.key("win").child("root").child("body").child("side") }
 
-priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id: ui.Id, l: Look) {
+priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: Under, id: ui.Id, l: Look) {
     let current = match s.folder { .Some(f) => r.path == f.dir, .None => r.path == s.path }
     let on = s.side_focus && (if s.side_on == "" { current } else { s.side_on == r.path })
     let mark = changed_file(s, r.path)
@@ -213,12 +214,13 @@ priv fn file_row(s: State, mut v: ui.View<Msg>, i: u64, r: Row, target: str, id:
     let ink = if mark.is_some() || r.is_dir && s.git.folders.contains(r.path) { tint } else if current { l.sel_fg } else if r.hidden { l.muted } else { l.text }
     let picked = s.side_picked.contains(r.path)
     let deep = r.depth.to_f32() + 1.0
+    let aimed = target == .Row { i: i }
     let st = ui.Style {
         radius: 6.0
-        bg: if current || picked { .Some(l.sel_bg) } else if target == r.path { .Some(l.active) } else { .None }
+        bg: if current || picked || aimed { .Some(l.sel_bg) } else { .None }
         hover_bg: .Some(if current || picked { l.sel_bg } else { l.soft })
-        border: .Some(if on && !current { l.line } else { ui.Color.clear() })
-        border_w: 1.0
+        border: .Some(if aimed { l.accent } else if on && !current { l.line } else { ui.Color.clear() })
+        border_w: if aimed { 2.0 } else { 1.0 }
         opacity: if s.cut.contains(r.path) { 0.5 } else { 1.0 }
         clip_children: true
     }
@@ -280,10 +282,11 @@ pub fn first_letter(name: str) -> str {
     out.upper()
 }
 
-priv fn pin_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, target: str, l: Look) {
+priv fn pin_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, target: Under, l: Look) {
     let dir = s.pins[i]
     let on = dir == s.tree.root
-    let st = ui.Style { radius: 9.0, bg: .Some(if target == dir { l.active } else if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), opacity: if s.press is .Some(p) && p.dragging && p.from == (Under.Pin { i: i }) { 0.5 } else { 1.0 }, clip_children: true }
+    let aimed = target == .Pin { i: i }
+    let st = ui.Style { radius: 9.0, border: .Some(if aimed { l.accent } else { ui.Color.clear() }), border_w: 2.0, bg: .Some(if aimed { l.sel_bg } else if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), opacity: if s.press is .Some(p) && p.dragging && p.from == (Under.Pin { i: i }) { 0.5 } else { 1.0 }, clip_children: true }
     act_on(mut v, "pin", .Some(i), base_name(dir), .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PIN_H }, gap: 3.0, align: .Center, justify: .Center }, st, .BrowseTo { dir: dir.clone() }, true, { move e => pin_input(s, i, l, e) }) { mut v =>
         let name = if base_name(dir) == "" { dir.clone() } else { base_name(dir) }
         let sign = file_named("in ${name.lower()}")
@@ -350,13 +353,13 @@ fn thumb_across(mut v: ui.View<Msg>, room: f32, top: f32, wide: f32, at: f32, l:
 
 /// The pinned folders, then the opened folder and its files.
 /// The folder that's listed, over what's in it.
-priv fn root_row(s: State, mut v: ui.View<Msg>, target: str, l: Look) {
+priv fn root_row(s: State, mut v: ui.View<Msg>, target: Under, l: Look) {
     let root = s.tree.root
     let on = match s.folder { .Some(f) => f.dir == root, .None => false }
     let name = if base_name(root) == "" { root.clone() } else { base_name(root) }
     let only = s.git.only != ""
     let count = match repo_at(s, root) { .Some(g) => g.files.len(), .None => 0 }
-    let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: if on { .Some(l.sel_bg) } else if target != "" && target == root { .Some(l.active) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true }
+    let st = ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), border: .Some(if target == .Name { l.accent } else { ui.Color.clear() }), border_w: 2.0, bg: if on || target == .Name { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true }
     act_on(mut v, "b", .None, name, .One { on: on }, false, ui.Box { h: .Fixed { pt: row_h(s) }, gap: 6.0, align: .Center }, st, .RootFold, true, { move e => tip_or_press(s, root, l, e) }) { mut v =>
         faint(mut v, "a", SMALL, if only { "back" } else if s.root_shut { "right" } else { "chevron" }, l)
         if !only { v.row("of", ui.Box { w: .Fixed { pt: 17.0 }, h: .Hug, justify: .Center }) { mut v => file_icon(mut v, "i", folder_art(false), l) } }
@@ -714,11 +717,11 @@ priv fn card(s: State, f: Folder, i: u64, mut v: ui.View<Msg>, l: Look) {
     let c = f.cards[i]
     let on = i == f.on && !s.side_focus
     let picked = f.picked.contains(c.path)
-    let target = c.is_dir && drop_on(s) == c.path
-    let now = on || picked || c.path == s.path
+    let target = drop_on(s) == .Card { i: i }
+    let now = target || on || picked || c.path == s.path
     let edge: f32 = if now { 2.0 } else { 1.0 }
     let st = ui.Style {
-        bg: .Some(if target { l.active } else if picked { l.sel_bg } else { l.pop })
+        bg: .Some(if target || picked { l.sel_bg } else { l.pop })
         border: .Some(if now { l.accent } else { l.line })
         hover_border: .Some(l.accent)
         border_w: edge
@@ -1459,7 +1462,8 @@ priv fn ask_view(a: AskBox, s: State, mut v: ui.View<Msg>, l: Look) {
 /// Going anywhere by name or by path.
 priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
     let w = std.f32.min(SEARCH_WIDE, s.win_w - 24.0)
-    let top = snap(s, std.f32.min(s.win_h * 0.12, std.f32.max(s.win_h - 520.0, 6.0)))
+    let top = search_top(s)
+    let most = search_fits(s, PANEL_ROWS)
     v.col("panel", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { top: top }, style: v.style(ui.Style { bg: .Some(veil()) }) }) { mut v =>
         let st = v.style(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true })
         v.col("box", ui.Box { w: .Fixed { pt: w }, h: .Hug, style: st }) { mut v =>
@@ -1468,8 +1472,8 @@ priv fn panel_view(s: State, p: Panel, mut v: ui.View<Msg>, l: Look) {
             type_box(s, .Panel, "q", hint, p.text, .Fill, SEARCH_HEAD - 1.0, plain, mut v)
             v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
             v.col("list", ui.Box { h: .Hug, pad: ui.Insets.xy(SEARCH_PAD, SEARCH_PAD) }) { mut v =>
-                let from = if p.on >= PANEL_ROWS { p.on + 1 - PANEL_ROWS } else { 0u64 }
-                for i in from..std.num.min(from + PANEL_ROWS, p.rows.len()) {
+                let from = if p.on >= most { p.on + 1 - most } else { 0u64 }
+                for i in from..std.num.min(from + most, p.rows.len()) {
                     let r = p.rows[i]
                     let on = i == p.on
                     act(mut v, "", .Some(i), r.name, .One { on: on }, false, ui.Box { h: .Fixed { pt: SEARCH_ROW }, gap: 8.0, align: .Center }, pick_style(on, l), .PanelPick { index: i }) { mut v =>
