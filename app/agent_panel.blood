@@ -1,0 +1,148 @@
+/// The panel at the right for agents: the files they'd like to show, and their comments on the open
+/// file in the order of the file. A click on one goes to its place.
+namespace paperview
+
+@derive(Eq)
+pub enum AgentAsk {
+    Panel
+    Go { id: str }
+    Point { id: str }
+    Remove { id: str }
+    Open { id: u64, file: u64 }
+    Close { id: u64 }
+    Switch
+    /// Saves a copy of the PDF with the comments in it.
+    Keep
+}
+
+pub fn panel_shown(s: State) -> bool { s.agents.open && has_said(s) && !presenting(s) && !in_cinema(s) && !s.looking && !s.passive }
+
+/// Whether there's anything to have in the panel.
+pub fn has_said(s: State) -> bool { s.agents.offers.len() > 0 || said_here(s) > 0 }
+
+pub fn said_here(s: State) -> u64 { if takes_marks(s) { s.agents.items.len() } else { 0 } }
+
+/// One panel at a time, all in the same place.
+pub fn open_said(mut s: State) {
+    s.agents.open = true
+    s.agents.fresh = false
+    s.info = false
+    if std.mem.take(mut s.table) is .Some(t) { if t.row.is_some() { t.row = .None; t.said_for = .None; t.rev += 1 }; s.table = .Some(move t) }
+    settle(mut s)
+}
+
+pub fn close_said(mut s: State) { s.agents.open = false; s.agents.active = ""; settle(mut s) }
+
+pub fn on_agents(mut s: State, ask: AgentAsk) {
+    match ask {
+        .Panel => if panel_shown(s) { close_said(mut s) } else { open_said(mut s) }
+        .Go { id } => { s.agents.passing = .None; go_to_remark(mut s, id) }
+        .Point { id } => s.agents.pointed = id.clone()
+        .Remove { id } => drop_comments(mut s, [id.clone()])
+        .Open { id, file } => open_offer(mut s, id, file)
+        .Close { id } => { s.agents.offers.retain({ o => o.id != id }); settle(mut s) }
+        .Keep => { if can_keep_said(s) { s.todo.push(.KeepSaid) } }
+        .Switch => { if !s.agents.busy { s.todo.push(.SwitchAgents) } }
+    }
+}
+
+fn point_agents(mut s: State, x: f32, y: f32) { let id = remark_at(s, x, y); if id != s.agents.pointed { s.agents.pointed = id } }
+
+/// A click on a cell with a comment opens it.
+fn click_agents(mut s: State) {
+    s.agents.passing = .None
+    if s.agents.pointed != "" { s.agents.active = s.agents.pointed.clone(); open_said(mut s) }
+}
+
+/// An agent's mark, or its first letter on its colour.
+pub fn agent_mark(mut v: ui.View<Msg>, key: str, by: By, side: f32, l: Look) {
+    let art = file_named("agent ${by.key}")
+    let known = by.key != "" && art + 1 < FILE_ARTS
+    let ink = ui.Color.from_rgb(agent_rgb(by), 1.0)
+    let face = side > 20.0
+    let st = ui.Style { radius: if face { 8.0 } else { side / 2.0 }, bg: if known { if face { .Some(ui.Color.with_alpha(ink, 0.14)) } else { .None } } else { .Some(ink) } }
+    v.row(key, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: v.style(st) }) { mut v =>
+        if known { file_icon(mut v, "i", art, l) } else { v.text("n", first_letter(by.name), strong_of(mut v, if face { 13.0 } else { 10.0 }, ui.Color.from_rgb(0xffffff, 1.0))) }
+    }
+}
+
+priv fn plain_words(s: str) -> str { s.replace("`", "") }
+
+pub fn agents_panel(s: State, mut v: ui.View<Msg>, l: Look) {
+    let w = info_w(s)
+    v.row("agents", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, w) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
+        v.col("all", ui.Box { w: .Fixed { pt: w - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Agents", strong_of(mut v, 14.0, l.text)); v.space(); icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Esc)", false, l, .Agents { ask: .Panel }) }
+            v.scroll("in", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 7.0, right: 7.0, bottom: 20.0 } }) }) { mut v =>
+                for k in 0..s.agents.offers.len() { offer_view(s, s.agents.offers[k], k, mut v, l) }
+                if said_here(s) == 0 { return }
+                if s.agents.offers.len() > 0 { v.row("on", ui.Box { h: .Fixed { pt: 32.0 }, align: .End, pad: ui.Insets { left: 8.0, bottom: 4.0 } }) { mut v => v.text("t", "On this file", strong_of(mut v, 12.0, l.muted)) } }
+                for i in 0..std.num.min(s.agents.items.len(), 300) { said_view(s, s.agents.items[i], i, mut v, l) }
+            }
+        }
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+}
+
+priv fn offer_view(s: State, o: Showing, k: u64, mut v: ui.View<Msg>, l: Look) {
+    v.col_at("offer", k, ui.Box { h: .Hug, pad: ui.Insets { bottom: 8.0 } }) { mut v =>
+        if k > 0 { v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.rule) }) }) }
+        v.row("who", ui.Box { h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, pad: ui.Insets { left: 8.0, right: 2.0 } }) { mut v =>
+            agent_mark(mut v, "m", o.by, 16.0, l)
+            v.text("n", o.by.name, strong_of(mut v, 13.0, l.text))
+            v.space()
+            icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(5.0, 5.0), "Close", false, l, .Agents { ask: .Close { id: o.id } })
+        }
+        if o.message != "" { v.row("say", ui.Box { h: .Hug, pad: ui.Insets { left: 8.0, right: 8.0, bottom: 6.0 } }) { mut v => v.text_box("t", plain_words(o.message), .Fill, .Hug, text_of_size(mut v, 13.0, l.text)) } }
+        for i in 0..o.files.len() {
+            let path = o.files[i]
+            let here = same_file(path, s.path) && s.folder.is_none()
+            act(mut v, "f", .Some(i), base_name(path), .One { on: here }, false, ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 0.0), bg: if here { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if here { l.sel_bg } else { l.soft }), clip_children: true }, .Agents { ask: .Open { id: o.id, file: i } }) { mut v =>
+                file_icon(mut v, "i", file_art(path), l)
+                v.text("n", shorten(base_name(path), 32), text_of_size(mut v, 13.0, if here { l.sel_fg } else { l.text }))
+                v.space()
+                if o.looked.contains(path) { icon(mut v, "seen", 14.0, l.art, .Tools, tool_at("tick")) }
+            }
+        }
+    }
+}
+
+priv fn said_view(s: State, r: Remark, i: u64, mut v: ui.View<Msg>, l: Look) {
+    let c = r.about.clone()
+    let on = c.id == s.agents.active
+    let under = c.id == s.agents.pointed
+    let tint = ui.Color.from_rgb(0xffcd28, 0.2)
+    v.stack_at("said", i, ui.Box { h: .Hug }) { mut v =>
+        act(mut v, "go", .None, "${c.by.name}: ${c.text}", .One { on: on }, false, ui.Box { h: .Hug, gap: 9.0 }, ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 8.0), bg: if on { .Some(tint) } else if under { .Some(l.soft) } else { .None }, hover_bg: .Some(if on { tint } else { l.soft }) }, .Agents { ask: .Go { id: c.id.clone() } }) { mut v =>
+            agent_mark(mut v, "m", c.by, 28.0, l)
+            v.col("t", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+                v.text("n", c.by.name, strong_of(mut v, 13.0, l.text))
+                v.text_box("s", plain_words(c.text), .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
+                if r.lost {
+                    let what = if c.anchor.words != "" { c.anchor.words.clone() } else if c.anchor.cell != "" { c.anchor.cell.clone() } else if c.anchor.sheet != "" { c.anchor.sheet.clone() } else { std.text.join(c.anchor.quote, " ").trim() }
+                    v.text_box("lost", "Not found in the file: ${cut(what, 120)}", .Fill, .Hug, text_of_size(mut v, 12.0, l.muted))
+                }
+            }
+        }
+        if under { v.row("bin", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(4.0, 4.0) }) { mut v => icon_button(mut v, "x", "bin", FINE, ui.Insets.xy(5.0, 5.0), "Remove", false, l, .Agents { ask: .Remove { id: c.id.clone() } }) } }
+        v.on_input { move e => match e.kind { .Move => if under { .Pass } else { .Send(.Agents { ask: .Point { id: c.id.clone() } }) }, .Leave => .Send(.Agents { ask: .Point { id: "" } }), _ => .Pass } }
+    }
+}
+
+/// The comments' places on a page, over its picture. What a picture was marked with already is left out.
+fn said_marks(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
+    let done = s.leaves[i].lit != 0 && s.leaves[i].lit == lit_on(s, i)
+    let n: u64 = 0
+    for (m, on, area, band) in marks_on(s, i) {
+        if n > 700 { break }
+        n += 1
+        if area {
+            let edge = v.style(ui.Style { border: .Some(ui.Color.from_rgb(0xe89600, 1.0)), border_w: 2.0, radius: 6.0, bg: if on { .Some(ui.Color.from_rgb(0xffcd28, 0.12)) } else { .None } })
+            v.row_at("box", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(m.x.to_f32() * unit, 0.0), top: std.f32.max(m.y.to_f32() * unit, 0.0) } }) { mut v => v.rect("m", ui.Box { w: .Fixed { pt: m.w.to_f32() * unit }, h: .Fixed { pt: m.h.to_f32() * unit }, style: edge }) }
+        } else if band { mark(mut v, "said", n, m, unit, ui.Color.from_rgb(0xffcd28, if on { 0.34 } else { 0.17 })) }
+        else if !done { mark(mut v, "said", n, m, unit, ui.Color.from_rgb(0xffcd28, if on { 0.5 } else { 0.34 })) }
+    }
+    if s.agents.pointed == "" || !takes_marks(s) { return }
+    for r in s.agents.items { if r.about.id == s.agents.pointed && !r.area { for (k, m) in r.spots { if k == i { mark(mut v, "lit", n, m, unit, ui.Color.from_rgb(0xffb400, 0.2)); n += 1 } } } }
+}

@@ -61,13 +61,13 @@ pub fn Desk.clear(mut d: Desk) {
 }
 
 /// Takes the book out to set text with, fonts and all. `book_in` puts it back.
-priv fn Desk.book_out(mut d: Desk) -> Option<layout.Book> {
+fn Desk.book_out(mut d: Desk) -> Option<layout.Book> {
     let .Some(b) = std.mem.take(mut d.book) else { return .None }
     std.mem.swap(mut b.painter, mut d.faces)
     .Some(move b)
 }
 
-priv fn Desk.book_in(mut d: Desk, move b: layout.Book) {
+fn Desk.book_in(mut d: Desk, move b: layout.Book) {
     std.mem.swap(mut b.painter, mut d.faces)
     d.book = .Some(move b)
 }
@@ -341,7 +341,8 @@ pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> nee
     d.fit_rows(mut s)
     let .Some(info) = s.table else { return .None }
     let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
-    let shot = TableShot { x: info.x, y: info.y, w: viewer_w(s), h: table_h(s), sharp: shown_zoom(s) * s.scale, dark: s.dark, active: info.active, sel: info.sel, reading: info.row.is_some(), rev: info.rev, lit: info.lit.len() }
+    let said = marked_cells(s)
+    let shot = TableShot { x: info.x, y: info.y, w: viewer_w(s), h: table_h(s), sharp: shown_zoom(s) * s.scale, dark: s.dark, active: info.active, sel: info.sel, reading: info.row.is_some(), rev: info.rev, lit: info.lit.len(), said: said_code(said) }
     if info.drawn == .Some(shot) || shot.w < 1.0 || shot.h < 1.0 { return .None }
     let .Some(book) = d.book_out() else { return .None }
     let out: Option<paint.Bitmap> = .None
@@ -349,6 +350,7 @@ pub fn Desk.table_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> nee
         k.sel = info.sel
         k.reading = info.row.is_some()
         k.lit = info.lit.clone()
+        k.said = said.clone()
         d.table = .Some(move k)
     }
     let made: Option<page.Page> = .None
@@ -646,6 +648,7 @@ pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, st
 
 /// Whether the crew has to be asked for the words of the pages still to search.
 pub fn Desk.wants_words(d: Desk, s: State) -> bool {
+    if s.agents.reading && d.is_away && !d.wording && s.what != .Slides && d.worded.contains(false) { return true }
     let .Some(f) = s.find else { return false }
     d.is_away && !d.wording && s.what != .Slides && f.query != "" && f.read < d.worded.len() && !d.worded[f.read]
 }

@@ -1,0 +1,370 @@
+/// Finds where in the open file each comment belongs, goes to it, and marks it. The marks lie over
+/// the file and aren't part of it.
+namespace paperview
+
+/// Whether the open file is shown so that places in it can be marked.
+pub fn takes_marks(s: State) -> bool {
+    s.path != "" && s.folder.is_none() && s.edit.is_none() && s.compare.is_none() && s.arrange.is_none() && !presenting(s) && !s.pdf.on && s.web.is_none() && (s.doc.pages.len() > 0 && s.leaves.len() > 0 || s.table.is_some())
+}
+
+/// What the places found depend on.
+priv fn placing_of(s: State) -> str { "${s.path} ${s.seen} ${s.agents.rev} ${s.leaves.len()} ${s.turn} ${s.code_w} ${s.diff.is_some()} ${match s.diff { .Some(d) => d.unfolded.len(), .None => 0 }} ${match s.table { .Some(t) => t.active, .None => 0 }}" }
+
+/// The comments on the open file have their places, or it's one that takes none.
+pub fn is_placed(s: State) -> bool { !takes_marks(s) || comments_on(s, s.path).is_empty() || s.agents.placed == placing_of(s) }
+
+/// The lines in view, first and last, counted from 1.
+pub fn Desk.lines_in_view(mut d: Desk, s: State) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    if !d.whole_lines || s.leaves.is_empty() { return .None }
+    let from = match d.line_in_view(s) { .Some(l) => l.0 + 1, .None => 1 }
+    let low = s.scroll + viewer_h(s)
+    let last = s.leaves.len() - 1
+    for i in 0..s.leaves.len() { if top_of(s, i) < low { last = i } }
+    .Some((from, std.num.max(d.line_at(last, ((low - top_of(s, last)) / shown_zoom(s) * 0.75).to_f64()), from)))
+}
+
+/// The line at a height of a page, counted from 1.
+priv fn Desk.line_at(mut d: Desk, i: u64, y: f64) -> u64 needs { std.sys.Fs } {
+    let .Some(p) = d.plain else { return 1 }
+    let .Some(book) = d.book_out() else { return 1 }
+    let at = provide { DiskFonts } { p.line_at(i, std.f64.min(std.f64.max(y, 0.0), p.size(i).1 - 0.5), mut book) }
+    d.book_in(move book)
+    at.0 + 1
+}
+
+pub fn Desk.lines_picked(mut d: Desk, s: State, r: Range) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    if !d.whole_lines { return .None }
+    let ends: Vec<u64> = []
+    for at in [r.from, r.to] {
+        let page = std.num.min(at.page, s.doc.pages.len() - 1)
+        let spans = s.doc.pages[page].spans.len()
+        if spans == 0 { return .None }
+        let p = s.doc.pages[page].spans[if at.page > page { spans - 1 } else { std.num.min(at.span, spans - 1) }]
+        ends.push(d.line_at(page, p.y + p.h / 2.0))
+    }
+    .Some((ends[0], std.num.max(ends[0], ends[1])))
+}
+
+/// Where whole lines are on the pages, or nothing where the file doesn't show by lines.
+priv fn Desk.band_of(mut d: Desk, s: State, from: u64, to: u64) -> Vec<(u64, Mark)> needs { std.sys.Fs } {
+    let out: Vec<(u64, Mark)> = []
+    let .Some(book) = d.book_out() else { return out }
+    if d.changes is .Some(c) {
+        for n in from..=std.num.min(to, from + 5000) {
+            let .Some((i, x, y, w, h)) = provide { DiskFonts } { c.place_of(n - 1, mut book) } else { continue }
+            let k = out.len()
+            if k > 0 && out[k - 1].0 == i { let m = out[k - 1].1; if y > m.y { out[k - 1] = (i, Mark { h: y + h - m.y, ..m }) } } else { out.push((i, Mark { x: x, y: y, w: w, h: h })) }
+        }
+    } else if d.plain is .Some(p) {
+        let (a, top, b, low) = provide { DiskFonts } { p.band(from - 1, to - 1, mut book) }
+        for i in a..=b {
+            if i >= s.doc.pages.len() { break }
+            let y = if i == a { top } else { 0.0 }
+            let end = if i == b { low } else { p.size(i).1 }
+            if end > y { out.push((i, Mark { x: 0.0, y: y, w: s.doc.pages[i].w, h: end - y })) }
+        }
+    }
+    d.book_in(move book)
+    out
+}
+
+/// The open file's own lines.
+priv fn file_lines(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(b) = bytes else { return [] }
+    let out = letters.decode(b.view_of()).replace("\r\n", "\n").split("\n")
+    if out.len() > 1 && out[out.len() - 1] == "" { let _ = out.try_pop() }
+    out
+}
+
+/// The words of the open file, page by page or cell by cell.
+priv fn Desk.hay_of(mut d: Desk, s: State) -> Hay {
+    let h = Hay {}
+    if d.table is .Some(t) {
+        for r in 0..t.sheet.rows { for c in t.sheet.row(r) { if c.text != "" { h.add(c.text, r, c.col.to_u64()) } } }
+        return h
+    }
+    for i in 0..s.doc.pages.len() { let spans: view Vec<page.Span> = s.doc.pages[i].spans; for k in 0..spans.len() { if spans[k].text != "" { h.add(spans[k].text, i, k) } } }
+    h
+}
+
+/// The boxes of what's from one byte of the document's words to another.
+priv fn spots_of(s: State, h: Hay, from: u64, to: u64) -> Vec<(u64, Mark)> {
+    let out: Vec<(u64, Mark)> = []
+    let (a, a_at) = h.piece(from)
+    let (b, b_at) = h.piece(to - 1)
+    let last = h.places[b].1
+    let end = std.num.min(b_at + 1, s.doc.pages[h.places[b].0].spans[last].text.len())
+    let r = Range { from: Spot { page: h.places[a].0, span: h.places[a].1, at: a_at }, to: Spot { page: h.places[b].0, span: last, at: end } }
+    for i in r.from.page..=r.to.page { for m in joined_marks(marks(s.doc.pages[i], i, r)) { out.push((i, m)) } }
+    out
+}
+
+/// What's read once for all the comments of a file, when one needs it.
+priv struct Gleaned { lines: Option<Vec<str>> = .None, hay: Option<Hay> = .None }
+
+priv fn Desk.find_place(mut d: Desk, mut s: State, move c: Comment, mut read: Gleaned) -> Remark needs { std.sys.Fs } {
+    let a = c.anchor.clone()
+    let out = Remark { about: c.clone() }
+    if s.table is .Some(t) {
+        if a.sheet != "" {
+            let on: Option<u64> = .None
+            for i in 0..t.names.len() { if t.names[i].lower() == a.sheet.lower() { on = .Some(i) } }
+            let .Some(i) = on else { out.lost = true; return out }
+            if i != t.active { out.sheet = .Some(i); return out }
+        } else if (a.cell != "" || a.line > 0) && t.active != 0 { out.sheet = .Some(0); return out }
+        let (last_row, last_col) = (std.num.max(t.ys.len(), 2) - 2, std.num.max(t.xs.len(), 2) - 2)
+        let ref = if a.cell != "" { a.cell } else if a.line > 0 { "A${a.line}" } else if a.words == "" { "A1" } else { "" }
+        if cells_named(ref) is .Some(b) {
+            if b.0 > last_row || b.1 > last_col { out.lost = true } else { out.cells = .Some((b.0, b.1, std.num.min(b.2, last_row), std.num.min(b.3, last_col))) }
+            return out
+        }
+        if read.hay.is_none() { read.hay = .Some(d.hay_of(s)) }
+        if std.mem.take(mut read.hay) is .Some(h) {
+            match h.find(a.words, a.until, 0) { .Some(f) => { let (row, col) = h.places[h.piece(f.0).0]; out.cells = .Some((row, col, row, col)) }, .None => out.lost = true }
+            read.hay = .Some(move h)
+        }
+        return out
+    }
+    let by_line = d.plain.is_some() && d.whole_lines || d.changes.is_some()
+    let words = a.words.clone()
+    if (by_line && (a.line > 0 || a.words != "")) || a.words == "" && a.line > 0 && s.what == .Text {
+        if read.lines.is_none() { read.lines = .Some(file_lines(s.path)) }
+        let lines = (read.lines ?? []).clone()
+        if a.line == 0 {
+            let h = Hay {}
+            for i in 0..lines.len() { h.add("${lines[i]}\n", i, 0) }
+            let .Some(f) = (if lines.is_empty() { Option<(u64, u64)>.None } else { h.find(a.words, a.until, 0) }) else { out.lost = true; return out }
+            a.line = h.piece(f.0).0 + 1
+            a.end_line = h.piece(f.1 - 1).0 + 1
+        }
+        if a.quote.is_empty() {
+            a = anchor_on(lines, a)
+            for i in 0..s.agents.all.len() { if s.agents.all[i].id == c.id { s.agents.all[i].anchor = a.clone(); s.agents.unsaved = true } }
+            out.about.anchor = a.clone()
+        }
+        let .Some((from, to)) = lines_now(lines, a) else { out.lost = true; return out }
+        if by_line {
+            out.spots = d.band_of(s, from, to)
+            out.band = true
+            if a.boxed { out.area = true; out.spots = one_box(s, out.spots) }
+            return out
+        }
+        words = plain_markdown(lines[from - 1])
+    }
+    let pages = s.doc.pages.len()
+    out.page = std.num.min(std.num.max(a.page, 1), pages) - 1
+    if a.area is .Some(r) {
+        let m = turned_area(r, s.turn)
+        let p: view page.Page = s.doc.pages[out.page]
+        out.area = true
+        out.spots.push((out.page, Mark { x: m.x / 100.0 * p.w, y: m.y / 100.0 * p.h, w: m.w / 100.0 * p.w, h: m.h / 100.0 * p.h }))
+        return out
+    }
+    if words != "" {
+        if read.hay.is_none() { read.hay = .Some(d.hay_of(s)) }
+        if std.mem.take(mut read.hay) is .Some(h) {
+            if h.find(words, a.until, a.page) is .Some(f) { out.spots = spots_of(s, h, f.0, f.1) }
+            read.hay = .Some(move h)
+        }
+        if out.spots.len() > 0 { out.page = out.spots[0].0; if a.boxed { out.area = true; out.spots = one_box(s, out.spots) }; return out }
+        if a.words != "" { out.lost = true; return out }
+    }
+    if a.page > pages { out.lost = true }
+    out
+}
+
+/// One box on each page, around all that's marked there.
+priv fn one_box(s: State, spots: Vec<(u64, Mark)>) -> Vec<(u64, Mark)> {
+    let out: Vec<(u64, Mark)> = []
+    let k: u64 = 0
+    while k < spots.len() {
+        let i = spots[k].0
+        let here: Vec<Mark> = []
+        while k < spots.len() && spots[k].0 == i { here.push(spots[k].1); k += 1 }
+        if around_all(here, s.doc.pages[i].w) is .Some(m) { out.push((i, m)) }
+    }
+    out
+}
+
+/// Whether `a` comes after `b` in the file.
+priv fn is_after(s: State, a: Remark, b: Remark) -> bool {
+    if a.lost != b.lost { return a.lost }
+    let here = match s.table { .Some(t) => t.active, .None => 0 }
+    let (x, y) = (a.sheet ?? here, b.sheet ?? here)
+    if x != y { return x > y }
+    if a.cells is .Some(c) { if b.cells is .Some(e) { return c.0 > e.0 || c.0 == e.0 && c.1 > e.1 } }
+    if a.page != b.page { return a.page > b.page }
+    if a.spots.is_empty() || b.spots.is_empty() { return a.spots.len() > b.spots.len() }
+    let (m, n) = (a.spots[0].1, b.spots[0].1)
+    if (m.y - n.y).abs() > 1.0 { m.y > n.y } else { m.x > n.x }
+}
+
+/// Gives each comment on the open file its place, once its words have been read, and goes where it's
+/// asked to. True when something changed that shows.
+pub fn Desk.place_remarks(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+    if s.agents.known_for != s.path { s.agents.items.clear(); s.agents.passing = .None; s.agents.active = ""; s.agents.placed = ""; s.agents.reading = false }
+    // The file that was to be gone to isn't the one that's open now.
+    if s.agents.opening.is_none() && s.todo.is_empty() && s.coming.is_none() && match s.agents.go { .Some(g) => !same_file(g.path, s.path), .None => false } { s.agents.go = .None }
+    if !takes_marks(s) { return false }
+    let mine = comments_on(s, s.path)
+    let had = s.agents.items.len()
+    if mine.is_empty() && s.agents.go.is_none() {
+        s.agents.items.clear()
+        s.agents.known.clear()
+        s.agents.known_for = s.path.clone()
+        s.agents.placed = ""
+        return had > 0
+    }
+    let now = placing_of(s)
+    let place: Option<Anchor> = match s.agents.go { .Some(g) => g.place.clone(), .None => .None }
+    let stale = s.agents.placed != now
+    if !stale && s.agents.go.is_none() { return false }
+    let words = match place { .Some(p) => p.words != "" || p.line > 0, .None => false }
+    if stale { for c in mine { if c.anchor.words != "" || c.anchor.line > 0 { words = true } } }
+    if words && s.table.is_none() && !(d.whole_lines && d.plain.is_some()) && d.changes.is_none() && !d.read_words(mut s) { return false }
+    let read = Gleaned {}
+    if stale {
+        let items: Vec<Remark> = []
+        for c in mine {
+            let x = d.find_place(mut s, c.clone(), mut read)
+            let k = items.len()
+            while k > 0 && is_after(s, items[k - 1], x) { k -= 1 }
+            if k == items.len() { items.push(move x) } else { let _: Option<()> = try items.insert(k, move x) }
+        }
+        // An agent that says something about the open file brings the panel up.
+        let seen = s.agents.known_for == s.path
+        for x in items { if seen && !x.lost && !s.agents.known.contains(x.about.id) { open_said(mut s) } }
+        s.agents.known = [x.about.id.clone() for x in items]
+        s.agents.known_for = s.path.clone()
+        s.agents.items = move items
+        s.agents.placed = placing_of(s)
+    }
+    if std.mem.take(mut s.agents.go) is .Some(g) {
+        if g.comment != "" { go_to_remark(mut s, g.comment) }
+        else if g.place is .Some(p) {
+            let x = d.find_place(mut s, Comment { path: s.path.clone(), anchor: p.clone() }, mut read)
+            if x.sheet is .Some(i) { s.todo.push(.Tab { index: i }); s.agents.go = .Some(move g) }
+            else if !x.lost { bring_remark(mut s, x); s.agents.passing = .Some(move x) }
+        }
+    }
+    true
+}
+
+/// Reads the words of the pages that have none yet. True once all of them have.
+priv fn Desk.read_words(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, std.sys.Fs } {
+    s.agents.reading = true
+    let some: u64 = 0
+    for i in 0..s.doc.pages.len() {
+        if d.is_away { if i >= d.worded.len() || d.worded[i] { continue }; if s.what != .Slides { return false } } else if i < d.made.len() && d.made[i] { continue }
+        if some == 8 { return false }
+        d.words(mut s, i)
+        some += 1
+    }
+    s.agents.reading = false
+    true
+}
+
+/// Goes to a comment's place, which then stands out.
+pub fn go_to_remark(mut s: State, id: str) {
+    open_said(mut s)
+    s.agents.active = id.clone()
+    let k: Option<u64> = .None
+    for i in 0..s.agents.items.len() { if s.agents.items[i].about.id == id { k = .Some(i) } }
+    let .Some(i) = k else { return }
+    if s.agents.items[i].sheet is .Some(n) { s.todo.push(.Tab { index: n }); s.agents.go = .Some(GoTo { path: s.path.clone(), comment: id.clone() }); return }
+    if s.agents.items[i].lost { return }
+    let x = std.mem.replace(mut s.agents.items[i], Remark { about: Comment {} })
+    bring_remark(mut s, x)
+    s.agents.items[i] = move x
+}
+
+/// Scrolls a place into view.
+priv fn bring_remark(mut s: State, x: Remark) {
+    if x.cells is .Some(b) { bring_cells(mut s, b.0, b.1); return }
+    if x.page >= s.leaves.len() && x.spots.is_empty() { return }
+    if x.spots.is_empty() { s.scroll = top_of(s, x.page) - rim(s); settle(mut s); return }
+    let (i, m) = x.spots[0]
+    let unit = shown_zoom(s) * 4.0 / 3.0
+    let y = top_of(s, i) + m.y.to_f32() * unit
+    if y < s.scroll + 40.0 || std.f32.min(y + m.h.to_f32() * unit, y + 80.0) > s.scroll + viewer_h(s) - 40.0 { s.scroll = y - viewer_h(s) / 3.0 }
+    let left = page_left(s, i) + m.x.to_f32() * unit
+    if !x.band && (left > viewer_w(s) - 40.0 || left + m.w.to_f32() * unit < 40.0) { s.scroll_x += left - 40.0 }
+    settle(mut s)
+}
+
+/// The comment whose mark is under a point of the viewer.
+pub fn remark_at(s: State, x: f32, y: f32) -> str {
+    if s.agents.items.is_empty() || !takes_marks(s) { return "" }
+    if s.table is .Some(t) {
+        let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+        if !t.on_cells(x.to_f64() / unit, y.to_f64() / unit) { return "" }
+        let (row, col) = cell_under(t, x.to_f64() / unit, y.to_f64() / unit)
+        for r in s.agents.items { if r.cells is .Some(b) { if row >= b.0 && row <= b.2 && col >= b.1 && col <= b.3 { return r.about.id.clone() } } }
+        return ""
+    }
+    let .Some((i, px, py)) = page_under(s, x, y) else { return "" }
+    for r in s.agents.items { for (k, m) in r.spots { if k == i && px >= m.x && px <= m.x + m.w && py >= m.y && py <= m.y + m.h { return r.about.id.clone() } } }
+    ""
+}
+
+/// What of the comments shows on page `i`: where, whether it stands out, and whether it's a line around it.
+fn marks_on(s: State, i: u64) -> Vec<(Mark, bool, bool, bool)> {
+    let out: Vec<(Mark, bool, bool, bool)> = []
+    if !takes_marks(s) { return out }
+    for r in s.agents.items { for (k, m) in r.spots { if k == i { out.push((m, r.about.id == s.agents.active, r.area, r.band)) } } }
+    if s.agents.passing is .Some(r) { for (k, m) in r.spots { if k == i { out.push((m, true, r.area, r.band)) } } }
+    out
+}
+
+/// The cells with a comment, for the sheet: which, whether they stand out, and whether it's a line around them.
+pub fn marked_cells(s: State) -> Vec<((u64, u64, u64, u64), bool, bool)> {
+    let out: Vec<((u64, u64, u64, u64), bool, bool)> = []
+    if !takes_marks(s) { return out }
+    for r in s.agents.items { if r.cells is .Some(b) { out.push((b, r.about.id == s.agents.active || r.about.id == s.agents.pointed, r.about.anchor.boxed)) } }
+    if s.agents.passing is .Some(r) { if r.cells is .Some(b) { out.push((b, true, r.about.anchor.boxed)) } }
+    out
+}
+
+/// A number for them, to see that they've changed.
+pub fn said_code(all: Vec<((u64, u64, u64, u64), bool, bool)>) -> u64 {
+    let out: u64 = 14695981039346656037
+    for (b, on, line) in all { for n in [b.0, b.1, b.2, b.3, if on { 1 } else { 0 }, if line { 1 } else { 0 }] { out = (out ^ n).wrapping_mul(1099511628211) } }
+    out
+}
+
+/// The comments on a PDF as notes of its own, for a copy that has them.
+pub fn said_stamps(s: State) -> Vec<Stamp> {
+    let out: Vec<Stamp> = []
+    let nothing = Mark { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let down: f64 = 12.0
+    let last: u64 = 0
+    for r in s.agents.items {
+        if r.lost { continue }
+        let text = "${r.about.by.name}: ${r.about.text}"
+        let rgb = agent_rgb(r.about.by)
+        if r.spots.is_empty() {
+            // Under each other, those on a page as a whole.
+            if r.page != last { down = 12.0; last = r.page }
+            out.push(Stamp { kind: .Note { text: text }, page: r.page, x: s.doc.pages[r.page].w - 30.0, y: down, w: 20.0, h: 20.0 })
+            down += 21.0
+            continue
+        }
+        let k: u64 = 0
+        while k < r.spots.len() {
+            let (first, i) = (k, r.spots[k].0)
+            let boxes: Vec<Mark> = []
+            while k < r.spots.len() && r.spots[k].0 == i { boxes.push(r.spots[k].1); k += 1 }
+            let m = boxes[0]
+            let note = if first == 0 { text.clone() } else { "" }
+            if r.area {
+                out.push(Stamp { kind: .Shape { form: .Box, look: Stroke { rgb: rgb, thick: 1.5 } }, page: i, x: m.x, y: m.y, w: m.w, h: m.h })
+                if note != "" { out.push(Stamp { kind: .Note { text: note }, page: i, x: std.f64.min(m.x + m.w, s.doc.pages[i].w - 22.0), y: std.f64.max(m.y - 10.0, 0.0), w: 20.0, h: 20.0 }) }
+            } else { out.push(Stamp { kind: .Highlight { how: .Highlight, boxes: boxes, rgb: 0xffcd28, text: note }, page: i, x: nothing.x, y: nothing.y, w: 0.0, h: 0.0 }) }
+        }
+    }
+    out
+}
+
+/// Whether the open file can have its comments in a copy.
+pub fn can_keep_said(s: State) -> bool { kind_of(s.path) == .Pdf && s.edit.is_none() && takes_marks(s) && s.agents.items.any({ r => !r.lost }) }

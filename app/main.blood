@@ -396,7 +396,7 @@ priv fn floating(s: State) -> Vec<(f32, f32, f32, f32)> {
     if s.quick is .Some(q) { floats.push(search_box(s, q)) }
     if toast_of(s) != "" { floats.push(toast_box(s)) }
     if s.tip is .Some(tip) { if tip.shown { floats.push(tip_box(s, tip)) } }
-    if info_shown(s) && info_room(s) == 0.0 { { let top = bar_h(s) + tools_h(s); floats.push((side_room(s) + pane_w(s) - info_w(s), top, info_w(s), s.win_h - top)) } }
+    if (info_shown(s) || panel_shown(s)) && info_room(s) == 0.0 { { let top = bar_h(s) + tools_h(s); floats.push((side_room(s) + pane_w(s) - info_w(s), top, info_w(s), s.win_h - top)) } }
     if side_shown(s) && is_narrow(s) { floats.push((0.0, bar_h(s), side_w(s), s.win_h - bar_h(s))) }
     floats
 }
@@ -1397,9 +1397,9 @@ priv fn ask_file(mut s: State, what: Asking) needs { winshell.Host } {
             open_save(mut s, what.clone(), "Save as", dir, name)
             return
         }
-        .Pdf { .. } => {
+        .Pdf { said, .. } => {
             let dir = save_dir(s)
-            let name = copy_name(s.path, if s.stamps.len() + s.pdf.fills.len() > 0 { copy_word(s) } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf")
+            let name = copy_name(s.path, if said { "(comments)" } else if s.stamps.len() + s.pdf.fills.len() > 0 { copy_word(s) } else if ext_of(s.path) == "pdf" { "(copy)" } else { "" }, "pdf")
             open_save(mut s, what.clone(), "Save as", dir, name)
             return
         }
@@ -1446,9 +1446,16 @@ priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Aski
             if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
             write_away(mut s, desk, jobs, path, false, .Some(take_leave(mut s) ?? .Open { path: path.clone() }))
         }
-        .Pdf { of } => {
+        .Pdf { of, said } => {
             if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
             if s.web.is_some() { web_pdf(mut s, path, false); return }
+            if said {
+                let own = s.stamps.clone()
+                for t in said_stamps(s) { s.stamps.push(t.clone()) }
+                write_away(mut s, desk, jobs, path, true, .None)
+                s.stamps = move own
+                return
+            }
             write_away(mut s, desk, jobs, path, true, if (s.what == .Slides) { take_leave(mut s) } else { .None })
         }
         .Print { .. } => {}
@@ -1838,6 +1845,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.git.exe = find_git()
     s.git.user = std.sys.Env.var("USERPROFILE") ?? ""
     if !looking { s.drafts = read_drafts() }
+    if !looking { s.agents.all = read_comments() }
     if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
     let here: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
     if here is .Some(t) {
@@ -2099,6 +2107,12 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if std.mem.take(mut crew.compared) is .Some(x) { take_compared(mut s, mut desk, move x); r.invalidate(.Main) }
         if desk.search(mut s) { r.wake_now() }
+        if !looking {
+            if desk.place_remarks(mut s) { r.invalidate(.Main) }
+            if s.agents.reading { r.wake_now() }
+            follow_agents(mut s, crew.opening == "", std.sys.Clock.wall().ns)
+            write_comments(mut s)
+        }
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
         if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files) } else { draw_pages(mut s, mut r, mut desk) }
@@ -2410,6 +2424,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "What it was before couldn't be read." }
                 }
                 .UndoMove => undo_move(mut s)
+                .SwitchAgents => {}
+                .KeepSaid => ask_file(mut s, .Pdf { of: s.path.clone(), said: true })
                 .Unmark => { if s.compare.is_none() { desk.unmark(); redraw_cells(mut s) } }
                 .PackOpen { row } => {
                     if looking { continue }

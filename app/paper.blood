@@ -68,10 +68,15 @@ pub fn next_page(s: State, asked: Vec<(u64, f32)>) -> Option<(u64, f32)> {
 
 /// A number for what's found on page `i`, or 0 when nothing is. White on dark can't be marked by darkening it.
 pub fn lit_on(s: State, i: u64) -> u64 {
-    let .Some(f) = s.find else { return 0 }
     if s.what == .Text && s.dark || s.what == .Picture || s.table.is_some() { return 0 }
     let out: u64 = 14695981039346656037
     let any = false
+    for (m, on, area, band) in marks_on(s, i) {
+        if area || band { continue }
+        any = true
+        for n in [(m.x * 10.0).to_u64(), (m.y * 10.0).to_u64(), (m.w * 10.0).to_u64(), if on { 1 } else { 0 }] { out = (out ^ n).wrapping_mul(1099511628211) }
+    }
+    let .Some(f) = s.find else { return if any { out } else { 0 } }
     for k in 0..f.hits.len() {
         let h = f.hits[k]
         if h.from.page > i { break }
@@ -82,25 +87,28 @@ pub fn lit_on(s: State, i: u64) -> u64 {
     if any { out } else { 0 }
 }
 
-/// Marks what's found on page `i` in its picture, as a pen would: the letters stay as dark as they were.
+/// Marks what's found on page `i` in its picture, and what agents say something about, as a pen would:
+/// the letters stay as dark as they were.
 pub fn light_up(s: State, i: u64, mut rgba: Vec<u8>, w: u64, h: u64) {
-    let .Some(f) = s.find else { return }
     if lit_on(s, i) == 0 || i >= s.doc.pages.len() { return }
+    for (m, on, area, band) in marks_on(s, i) { if !area && !band { marker(mut rgba, w, h, w.to_f64() / s.doc.pages[i].w, m, if on { [255, 219, 100] } else { [255, 238, 182] }) } }
+    let .Some(f) = s.find else { return }
     let p = s.doc.pages[i]
     let unit = w.to_f64() / p.w
     for k in 0..f.hits.len() {
         if f.hits[k].from.page > i { break }
         if f.hits[k].to.page < i { continue }
-        let ink: [u64; 3] = if k == f.now { [255, 169, 64] } else { [255, 237, 140] }
-        for m in marks(p, i, f.hits[k]) {
-            let x0 = (std.f64.max(m.x, 0.0) * unit).to_u64()
-            let x1 = std.num.min((std.f64.max(m.x + m.w, 0.0) * unit).ceil().to_u64(), w)
-            let y0 = (std.f64.max(m.y, 0.0) * unit).to_u64()
-            let y1 = std.num.min((std.f64.max(m.y + m.h, 0.0) * unit).ceil().to_u64(), h)
-            for y in y0..y1 { for x in x0..x1 { for c in 0..3u64 {
-                let at = (y * w + x) * 4 + c
-                rgba[at] = (rgba[at].to_u64() * ink[c] / 255).to_u8()
-            } } }
-        }
+        for m in marks(p, i, f.hits[k]) { marker(mut rgba, w, h, unit, m, if k == f.now { [255, 169, 64] } else { [255, 237, 140] }) }
     }
+}
+
+priv fn marker(mut rgba: Vec<u8>, w: u64, h: u64, unit: f64, m: Mark, ink: [u64; 3]) {
+    let x0 = (std.f64.max(m.x, 0.0) * unit).to_u64()
+    let x1 = std.num.min((std.f64.max(m.x + m.w, 0.0) * unit).ceil().to_u64(), w)
+    let y0 = (std.f64.max(m.y, 0.0) * unit).to_u64()
+    let y1 = std.num.min((std.f64.max(m.y + m.h, 0.0) * unit).ceil().to_u64(), h)
+    for y in y0..y1 { for x in x0..x1 { for c in 0..3u64 {
+        let at = (y * w + x) * 4 + c
+        rgba[at] = (rgba[at].to_u64() * ink[c] / 255).to_u8()
+    } } }
 }

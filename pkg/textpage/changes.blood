@@ -145,6 +145,25 @@ pub fn Changes.open(before: str, now: str, name: str, look: Look, width: f64, op
 pub fn Changes.count(c: Changes) -> u64 { c.starts.len() }
 pub fn Changes.size(c: Changes, i: u64) -> (f64, f64) { (c.width, if i < c.starts.len() { c.starts[i].1 } else { 0.0 }) }
 
+/// Where a line of the new version stands, counted from 0: its page, and its box there. A line that's
+/// folded away is where it's folded.
+pub fn Changes.place_of(c: Changes, line: u64, mut book: layout.Book) -> Option<(u64, f64, f64, f64, f64)> needs { layout.FontFiles } {
+    let page: u64 = 0
+    let y = CODE_TOP
+    let fold: Option<(u64, f64, f64)> = .None
+    for k in 0..c.rows.len() {
+        if page + 1 < c.starts.len() && c.starts[page + 1].0 == k { page += 1; y = 0.0 }
+        let h = c.height_of(k, mut book)
+        if c.rows[k] is .More { .. } { fold = .Some((page, y, h)) }
+        if c.rows[k] is .Lines { b: .Some(n), .. } {
+            if n == line { return .Some((page, c.width - c.half, y, c.half, h)) }
+            if n > line { break }
+        }
+        y += h
+    }
+    if fold is .Some(f) { .Some((f.0, 0.0, f.1, c.width, f.2)) } else { .None }
+}
+
 priv fn Changes.inner(c: Changes) -> f64 { std.f64.max(c.half - c.gutter - c.em, 8.0 * c.em) }
 
 /// A line as it's shown. The rest of one that's far too long is left out.

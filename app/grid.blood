@@ -29,6 +29,8 @@ pub struct Table {
     pub reading: bool = false
     /// What a formula reads.
     pub lit: Vec<(u64, u64, u64, u64)> = []
+    /// Those agents say something about, whether they stand out, and whether it's only a line around them.
+    pub said: Vec<((u64, u64, u64, u64), bool, bool)> = []
     /// Cells that differ from the other workbook's, by row and column, in `differ_rgb`.
     pub differs: Set<(u64, u64)> = Set.new()
     pub differ_rgb: u32 = 0
@@ -94,7 +96,7 @@ pub struct TableInfo {
 pub enum TableGrip { None, Cells { row: u64, col: u64 }, Cols { col: u64 }, Rows { row: u64 }, Edge { col: u64 } }
 
 @derive(Copy, Eq)
-pub struct TableShot { pub sel: Option<(u64, u64, u64, u64)>, pub reading: bool, pub rev: u64, pub x: f64, pub y: f64, pub w: f32, pub h: f32, pub sharp: f32, pub dark: bool, pub active: u64, pub lit: u64 }
+pub struct TableShot { pub sel: Option<(u64, u64, u64, u64)>, pub reading: bool, pub rev: u64, pub x: f64, pub y: f64, pub w: f32, pub h: f32, pub sharp: f32, pub dark: bool, pub active: u64, pub lit: u64, pub said: u64 }
 
 /// How high the column letters are.
 pub const HEAD_H: f64 = 16.875
@@ -652,6 +654,10 @@ priv fn pane(mut p: page.Page, t: Table, k: Inks, n: Pane, mut book: layout.Book
     if t.differs.len() > 0 {
         for r in n.r0..n.r1 { for c in n.c0..n.c1 { if t.differs.contains((r, c)) { tint_cells(mut p, t, n, (r, c, r, c), tone(t.differ_rgb, 70), tone(0), 0.0) } } }
     }
+    for (b, on, line) in t.said {
+        tint_cells(mut p, t, n, b, tone(0xffcd28, if line { 0 } else if on { 107 } else { 51 }), tone(0xe89600), if line || on { 1.5 } else { 0.0 })
+        if !line { corner(mut p, t, n, b, tone(0xe89600)) }
+    }
     for b in t.lit { tint_cells(mut p, t, n, b, tone(0xe8b030, 61), tone(0xd99a1c), 1.125) }
     if t.sel is .Some(s) {
         let b = t.whole(s)
@@ -666,6 +672,13 @@ priv fn Table.whole(t: Table, b: (u64, u64, u64, u64)) -> (u64, u64, u64, u64) {
     let .Some(i) = t.merge_at(b.0, b.1) else { return b }
     let m = t.sheet.merges[i]
     (m.row.to_u64(), m.col.to_u64(), (m.row + m.rows).to_u64() - 1, (m.col + m.cols).to_u64() - 1)
+}
+
+/// The small corner a cell with a comment has.
+priv fn corner(mut p: page.Page, t: Table, n: Pane, b: (u64, u64, u64, u64), ink: svg.Rgba8) {
+    let right = t.xs[std.num.min(b.3 + 1, t.xs.len() - 1)] + n.dx
+    let y = t.ys[std.num.min(b.0, t.ys.len() - 1)] + n.dy
+    for k in 0..5u64 { fill(mut p, right - 5.25 + k.to_f64() * 1.05, y + k.to_f64() * 1.05, 5.25 - k.to_f64() * 1.05, 1.06, ink) }
 }
 
 /// Colours a run of cells, over what's in them, with a line inside its edge.

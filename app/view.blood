@@ -429,7 +429,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                         else { .Send(.Scroll { dy: dy * WHEEL }) }
                     }
                     .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
-                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on { .Send(.Hover { x: e.x, y: e.y }) } else { .Pass }
+                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { .Pass }
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
                     .Text { .. } | .Key { .. } if is_typing(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
                     _ => .Pass
@@ -971,6 +971,7 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
             if n > 500 { break }
         }
     }
+    said_marks(s, i, unit, mut v)
     if s.differs.len() > 0 {
         let n: u64 = 0
         for r in s.differs {
@@ -1177,7 +1178,7 @@ priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
     }
 }
 
-priv fn mark(mut v: ui.View<Msg>, name: str, n: u64, m: Mark, unit: f32, ink: ui.Color) {
+fn mark(mut v: ui.View<Msg>, name: str, n: u64, m: Mark, unit: f32, ink: ui.Color) {
     let x = m.x.to_f32() * unit
     let y = m.y.to_f32() * unit
     if x < 0.0 || y < 0.0 { return }
@@ -1438,6 +1439,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         // In the list's margin, clear of its rows.
         if side_room(s) > 0.0 && !presenting(s) && !in_cinema(s) { thumb(mut v, .Side, side_w(s) - 1.0, list_top(s), list_h(s), s.tree.rows.len().to_f32() * row_h(s), s.side_scroll, l) }
         if info_shown(s) && info_room(s) == 0.0 && !in_cinema(s) { v.row("details", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => info_panel(s, mut v, l) } }
+        if panel_shown(s) && info_room(s) == 0.0 { v.row("agentsover", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: side_room(s) + pane_w(s) - info_w(s), top: bar_h(s) + tools_h(s) } }) { mut v => agents_panel(s, mut v, l) } }
         dock_view(s, mut v, l)
         if s.tool is .Sign(p) { signature_pad(s, p, mut v, l) }
         if s.sheet is .Settings { .. } { settings_view(s, mut v, l) } else if s.sheet is .Keys { .. } { keys_view(s, mut v, l) }
@@ -1665,7 +1667,7 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
                         if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
                         content(s, mut v, l)
                     }
-                    if info_room(s) > 0.0 { info_panel(s, mut v, l) }
+                    if info_room(s) > 0.0 { if panel_shown(s) { agents_panel(s, mut v, l) } else { info_panel(s, mut v, l) } }
                 }
             }
             aside_view(s, mut v, l)
