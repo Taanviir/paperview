@@ -287,19 +287,16 @@ priv fn pin_tile(s: State, mut v: ui.View<Msg>, i: u64, w: f32, target: Under, l
     let on = dir == s.tree.root
     let aimed = target == .Pin { i: i }
     let st = ui.Style { radius: 9.0, border: .Some(if aimed { l.accent } else { ui.Color.clear() }), border_w: 2.0, bg: .Some(if aimed { l.sel_bg } else if on { l.sel_bg } else { l.hover }), hover_bg: .Some(if on { l.sel_bg } else { l.active }), opacity: if s.press is .Some(p) && p.dragging && p.from == (Under.Pin { i: i }) { 0.5 } else { 1.0 }, clip_children: true }
-    act_on(mut v, "pin", .Some(i), base_name(dir), .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PIN_H }, gap: 3.0, align: .Center, justify: .Center }, st, .BrowseTo { dir: dir.clone() }, true, { move e => pin_input(s, i, l, e) }) { mut v =>
+    act_on(mut v, "pin", .Some(i), base_name(dir), .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: pin_h(s) }, gap: 3.0, align: .Center, justify: .Center }, st, .BrowseTo { dir: dir.clone() }, true, { move e => pin_input(s, i, l, e) }) { mut v =>
         let name = if base_name(dir) == "" { dir.clone() } else { base_name(dir) }
         let sign = file_named("in ${name.lower()}")
         v.stack("i", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 } }) { mut v =>
             icon(mut v, "f", 26.0, l.art, .Large, if sign + 1 < FILE_ARTS { sign } else { 0 })
             if sign + 1 == FILE_ARTS { v.row("l", ui.Box { h: .Fill, align: .End, justify: .Center, pad: ui.Insets { bottom: 5.0 } }) { mut v => v.text("n", first_letter(name), v.style(ui.Style { font: ui.Font.sized(10.0, STRONG), color: .Some(ui.Color.from_rgb(0x6b430b, 1.0)) })) } }
         }
-        let twins = 0u64
-        for p in s.pins { if base_name(p).lower() == base_name(dir).lower() { twins += 1 } }
         let most = ((w - 8.0) / 6.7).to_u64()
-        // Two with the same name say where they are.
-        let shown = if twins > 1 && base_name(dir_name(dir)) != "" { "${shorten(name, 3)} ${shorten(base_name(dir_name(dir)), if most > 6 { most - 4 } else { 2 })}" } else { shorten(name, most) }
-        v.text("n", shown, text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.text }))
+        v.text("n", shorten(name, most), text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.text }))
+        if has_twin(s, i) { v.text("w", shorten(folder_name(dir_name(dir)), most), text_of_size(mut v, 11.0, l.muted)) }
     }
 }
 
@@ -379,7 +376,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>, l: Look) {
                 let rows = (s.pins.len() + n - 1) / n
                 let at = ui.ListAt { first: 0, end: rows, anchor: 0, top: snap(s, 0.0 - s.pins_scroll), sticky: .None, count: rows }
                 v.list("all", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
-                    for r in 0..rows { v.row_ix(r, ui.Box { h: .Fixed { pt: PIN_H + PIN_GAP }, gap: PIN_GAP, pad: ui.Insets { left: PIN_PAD - SIDE_PAD } }) { mut v => for i in r * n..std.num.min((r + 1) * n, s.pins.len()) { pin_tile(s, mut v, i, w, target, l) } } }
+                    for r in 0..rows { v.row_ix(r, ui.Box { h: .Fixed { pt: pin_h(s) + PIN_GAP }, gap: PIN_GAP, pad: ui.Insets { left: PIN_PAD - SIDE_PAD } }) { mut v => for i in r * n..std.num.min((r + 1) * n, s.pins.len()) { pin_tile(s, mut v, i, w, target, l) } } }
                 }
             }
         }

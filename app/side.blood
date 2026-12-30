@@ -12,7 +12,9 @@ pub fn row_h(s: State) -> f32 { snap(s, 28.0) }
 /// The opened folder's own row, over its files.
 pub fn name_h(s: State) -> f32 { snap(s, 6.0) + row_h(s) }
 
-pub const PIN_H: f32 = 61.0
+/// How high each is: two with the same name have a line more, for where they are.
+pub fn pin_h(s: State) -> f32 { for i in 0..s.pins.len() { if has_twin(s, i) { return 76.0 } }; 61.0 }
+pub fn has_twin(s: State, i: u64) -> bool { for k in 0..s.pins.len() { if k != i && folder_name(s.pins[k]).lower() == folder_name(s.pins[i]).lower() { return true } }; false }
 /// The word over them.
 pub const PINS_NAME: f32 = 30.0
 pub const PIN_GAP: f32 = 6.0
@@ -26,11 +28,11 @@ pub fn pins_across(s: State) -> (u64, f32) {
 
 pub fn pins_h(s: State) -> f32 {
     if s.pins.is_empty() { return 0.0 }
-    snap(s, std.f32.min(pins_long(s) + PINS_NAME + 5.0, std.f32.max((s.win_h - bar_h(s)) * 0.4, PINS_NAME + 5.0 + PIN_H + PIN_GAP)))
+    snap(s, std.f32.min(pins_long(s) + PINS_NAME + 5.0, std.f32.max((s.win_h - bar_h(s)) * 0.4, PINS_NAME + 5.0 + pin_h(s) + PIN_GAP)))
 }
 
 /// How long all rows of them are, and how much of that shows. The files keep most of the sidebar.
-pub fn pins_long(s: State) -> f32 { let n = pins_across(s).0; ((s.pins.len() + n - 1) / n).to_f32() * (PIN_H + PIN_GAP) }
+pub fn pins_long(s: State) -> f32 { let n = pins_across(s).0; ((s.pins.len() + n - 1) / n).to_f32() * (pin_h(s) + PIN_GAP) }
 pub fn pins_room(s: State) -> f32 { pins_h(s) - PINS_NAME - 5.0 }
 
 pub fn pins_top(s: State) -> f32 { bar_h(s) }
@@ -108,7 +110,7 @@ pub fn under(s: State, x: f32, y: f32) -> Under {
         if y < top + pins_h(s) {
             let (n, w) = pins_across(s)
             let col = ((x - PIN_PAD) / (w + PIN_GAP)).to_u64()
-            let i = ((y - top - PINS_NAME + s.pins_scroll) / (PIN_H + PIN_GAP)).to_u64() * n + col
+            let i = ((y - top - PINS_NAME + s.pins_scroll) / (pin_h(s) + PIN_GAP)).to_u64() * n + col
             return if y < top + PINS_NAME || x < PIN_PAD || col >= n { .Nothing } else if i < s.pins.len() { .Pin { i: i } } else { .Nothing }
         }
         if y < list_top(s) { return .Name }
