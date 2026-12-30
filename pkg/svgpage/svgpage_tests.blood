@@ -1,0 +1,69 @@
+namespace svgpage
+
+/// The colour in the middle of a picture's `x`, `y`.
+priv fn seen(body: str, x: u64, y: u64) -> (u8, u8, u8) fails { svg.Error, Error, paint.Error } {
+    let book = layout.Book.new(font.Library.new())
+    let d = provide { layout.FontFiles.None } { open(std.bytes.of_str("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='100' height='100'>$body</svg>").view_of(), mut book)? }
+    let b = paint.render(d.doc.pages[0], d.doc, mut book.painter, 1.0, 0, .None)?
+    let at = (y * 100 + x) * 4
+    (b.rgba[at], b.rgba[at + 1], b.rgba[at + 2])
+}
+
+priv const RED: (u8, u8, u8) = (255, 0, 0)
+priv const WHITE: (u8, u8, u8) = (255, 255, 255)
+
+test "a style block colours what its selectors pick, and the element's own style wins" {
+    let css = "<style>/* a */ @import url(x.css); .a, .b{fill:blue} g > .b{fill:var(--c, lime)} g .far{fill:red} :root{--c:red}</style>"
+    assert seen("$css<rect class='a' width='100' height='100'/>", 50, 50)? == (0, 0, 255)
+    assert seen("$css<g><rect class='b' width='100' height='100'/></g>", 50, 50)? == RED
+    assert seen("$css<g><a><rect class='b' width='100' height='100'/></a></g>", 50, 50)? == (0, 0, 255)
+    assert seen("$css<g><a><rect class='far' width='100' height='100'/></a></g>", 50, 50)? == RED
+    assert seen("$css<rect class='a' style='fill:red' width='100' height='100'/>", 50, 50)? == RED
+}
+
+test "clips and masks let through only their shapes" {
+    let all = "<rect width='100' height='100' fill='red'"
+    let clip = "<clipPath id='c'><rect width='50' height='100'/></clipPath>$all clip-path='url(#c)'/>"
+    assert seen(clip, 25, 50)? == RED && seen(clip, 75, 50)? == WHITE
+    let mask = "<mask id='m'><rect width='100' height='100' fill='white'/><path d='M20 50H80' stroke='black' stroke-width='20'/></mask>$all mask='url(#m)'/>"
+    let under = "<mask id='m'><rect width='100' height='100'/><rect width='50' height='100' fill='white'/></mask>$all mask='url(#m)'/>"
+    assert seen(under, 25, 50)? == RED && seen(under, 75, 50)? == WHITE
+    assert seen(mask, 50, 20)? == RED && seen(mask, 50, 50)? == WHITE && seen(mask, 5, 50)? == RED
+}
+
+test "patterns repeat, and arrowheads stand at the end of a line" {
+    let tile = "<pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'><rect width='5' height='10' fill='red'/></pattern><rect width='100' height='100' fill='url(#p)'/>"
+    assert seen(tile, 42, 50)? == RED && seen(tile, 47, 50)? == WHITE
+    let head = "<marker id='a' markerWidth='10' markerHeight='10' refX='5' refY='5' markerUnits='userSpaceOnUse' orient='auto'><rect width='10' height='10' fill='red'/></marker><path d='M10 50H80' stroke='black' marker-end='url(#a)'/>"
+    assert seen(head, 80, 53)? == RED && seen(head, 40, 53)? == WHITE
+}
+
+test "colours can be written as hsl, for light and dark, and as an entity" {
+    assert seen("<rect width='100' height='100' fill='hsl(0,100%,50%)'/>", 50, 50)? == RED
+    assert seen("<rect width='100' height='100' style='fill:light-dark(rgb(255, 0, 0), blue)'/>", 50, 50)? == RED
+    assert with_entities("<!DOCTYPE svg [<!ENTITY c \"red\">]><svg fill='&c;'/>").ends_with("fill='red'/>")
+}
+
+test "words of a label come from the plain text beside its web page, or from the page" {
+    assert has_words(b"<svg><text>a</text></svg>") && !has_words(b"<svg><rect/></svg>")
+    let a = Art {}
+    a.nodes = read_nodes(b"<svg><text x='5 9'>ab<tspan dy='3'> c  d</tspan></text></svg>")
+    let bits: Vec<Bit> = []
+    a.bits(2, Look {}, 0, mut bits)
+    assert bits.len() == 3 && bits[0].x == .Some(5.0) && bits[1].words == "b" && bits[1].x == .Some(9.0)
+    assert bits[2].words == " c d" && bits[2].dy == 3.0
+}
+
+test "something that draws itself comes to an end" {
+    let _ = seen("<g id='g'><use xlink:href='#g'/><use xlink:href='#g'/></g>", 1, 1)?
+    let _ = seen("<pattern id='p' width='9' height='9'><rect width='9' height='9' fill='url(#p)'/></pattern><rect width='90' height='90' fill='url(#p)'/>", 1, 1)?
+}
+
+test "damaged pictures don't stop the app" {
+    let good = "<svg width='40' height='40' viewBox='0 0 9 9'><style>.a{fill:url(#g)}</style><g transform='rotate(3)' mask='url(#g)'><path class='a' stroke-dasharray='1,2' stroke='red' d='M0 0L9 9'/><text x='1'>hi</text></g></svg>"
+    for cut in 0..good.len() {
+        let bad = "${good[0..cut]}${good[std.num.min(cut + 3, good.len())..good.len()]}"
+        let book = layout.Book.new(font.Library.new())
+        provide { layout.FontFiles.None } { let _: Option<Drawing> = try open(std.bytes.of_str(bad).view_of(), mut book) }
+    }
+}

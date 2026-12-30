@@ -236,3 +236,69 @@ test "one undo takes back a replace-all in a file with thousands of lines" {
     e.step_back()
     assert e.text() == "price 1\n".repeat(5000) && !e.is_changed()
 }
+
+priv fn code(text: str) -> Editor {
+    let e = edit(text)
+    know_code(mut e, "/a/b.py")
+    e
+}
+
+priv fn strike(mut e: Editor, keys: str) {
+    for i in 0..keys.len() { e.typed(keys[i..i + 1].clone()) }
+}
+
+test "in code a line after an opening bracket or a colon goes further in" {
+    let e = code("  if x:")
+    e.go(.Bottom, false)
+    e.enter()
+    assert e.text() == "  if x:\n  ${e.unit}"
+    let f = code("")
+    strike(mut f, "f(")
+    f.enter()
+    assert f.text() == "f(\n${f.unit}\n)" && f.caret == Pos { line: 1, at: f.unit.len() }
+    f.step_back()
+    assert !f.text().contains("\n")
+    let plain = edit("Shopping:")
+    plain.go(.Bottom, false)
+    plain.enter()
+    strike(mut plain, "(")
+    assert plain.text() == "Shopping:\n("
+}
+
+test "in code brackets and quotes come in pairs, and are typed over" {
+    let e = code("")
+    strike(mut e, "f(\"a\", [1])")
+    assert e.text() == "f(\"a\", [1])" && e.caret.at == e.text().len()
+    let f = code("word")
+    strike(mut f, "(")
+    assert f.text() == "(word"
+    let g = code("")
+    strike(mut g, "don't")
+    assert g.text() == "don't"
+    let h = code("")
+    strike(mut h, "\"\"\"")
+    assert h.text() == "\"\"\""
+}
+
+test "deleting an opening bracket takes the closing one that came with it" {
+    let e = code("")
+    strike(mut e, "f(")
+    e.delete(.Left)
+    assert e.text() == "f"
+    let f = code("f()")
+    f.put(Pos { line: 0, at: 2 }, false)
+    f.delete(.Left)
+    assert f.text() == "f)"
+}
+
+test "a bracket goes around what's selected, and a closing one on its own line goes back out" {
+    let e = code("a b")
+    e.put(Pos { line: 0, at: 2 }, false)
+    e.put(Pos { line: 0, at: 3 }, true)
+    strike(mut e, "(")
+    assert e.text() == "a (b)" && e.selected() == "b"
+    let f = code("{\n    ")
+    f.go(.Bottom, false)
+    strike(mut f, "}")
+    assert f.text() == "{\n}"
+}

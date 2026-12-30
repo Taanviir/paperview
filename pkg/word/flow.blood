@@ -12,6 +12,8 @@ pub struct Doc {
     pub pages: page.Doc = page.Doc {}
     pub headings: Vec<Heading> = []
     pub starts: Vec<Start> = []
+    /// Where links inside the document lead: a name, its page and how far down that.
+    pub places: Vec<(str, u32, f64)> = []
     /// A web page or another file is part of the text, which isn't shown.
     pub left_out: bool = false
     pub pictures: Pictures = Pictures {}
@@ -157,8 +159,29 @@ pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.Fon
         job = lay(move job.src, found, move counts, mut book)
     }
     job.doc.left_out = left_out
+    job.doc.places = places_of(job.src, job.doc.starts)
     job.doc.pictures = Pictures { files: .Some(move job.src.files), parts: move job.shelf.parts }
     move job.doc
+}
+
+/// Each bookmark, at the start of its paragraph or the next one.
+priv fn places_of(s: Source, starts: Vec<Start>) -> Vec<(str, u32, f64)> {
+    let at: Map<u32, (u32, f64)> = Map.new()
+    for x in starts { if !x.tail && !at.contains(x.para) { at.insert(x.para, (x.page, x.y)) } }
+    let out: Vec<(str, u32, f64)> = []
+    let t: view Tree = s.main.tree
+    for i in 1..t.nodes.len() {
+        let id = i.to_u32()
+        if !t.is(id, "bookmarkStart") { continue }
+        let up = id
+        while up != 0 && !t.is(up, "p") { up = t.at(up).parent }
+        let from = if up != 0 { up } else { id }
+        let k = s.paras.view_of().partition_point { p => p < from }
+        // A paragraph that isn't drawn has no place of its own.
+        while k < s.paras.len() && !at.contains(k.to_u32()) { k += 1 }
+        if at.lookup(k.to_u32()) is .Some(p) { out.push((t.attr(id, "name"), p.0, p.1)) }
+    }
+    out
 }
 
 /// `total` and `sizes` are the pages text says the document and each section have.

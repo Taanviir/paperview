@@ -39,6 +39,7 @@ priv fn follow_preview(mut s: State) {
 priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { ui.WindowHost, media.Player, webview.Host } {
     if s.playing is .Some(p) { let _: Option<()> = try media.Player.close(p.handle) }
     s.playing = .None
+    s.moving = .None
     s.paging = .None
     if in_cinema(s) { s.screen = .Window }
     if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
@@ -332,14 +333,40 @@ priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>)
     s.playing = .Some(p)
 }
 
+/// Whether the open GIF is on show.
+priv fn moves(s: State) -> bool { s.moving.is_some() && s.what == .Picture && s.leaves.len() > 0 && s.folder.is_none() && s.arrange.is_none() }
+
+/// Shows a GIF's next frame when it's due.
+priv fn follow_gif(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if !moves(s) { return }
+    let .Some(m) = std.mem.take(mut s.moving) else { return }
+    let start = std.perf.now_ns() / 1000000
+    if m.step(start) {
+        let turned: Option<image.Image> = if s.turn == 0 { .None } else { .Some(turn_picture(m.reader.frame(), s.turn)) }
+        let img: view image.Image = match turned { .Some(t) => t, .None => m.reader.frame() }
+        let id = s.leaves[0].image
+        let _ = r.with_window(.Main, { mut w => id = if id.is_none() { w.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()) } else { w.replace_image(id, img.pixels.view_of(), img.w.to_u64(), img.h.to_u64()) } })
+        s.leaves[0].image = id
+        s.leaves[0].px_w = img.w
+        s.leaves[0].px_h = img.h
+        r.invalidate(.Main)
+        let now = std.perf.now_ns() / 1000000
+        m.took(now, now - start)
+    }
+    s.moving = .Some(move m)
+}
+
 /// What the player shows besides the picture. The bar moves four times a second.
 priv fn clock_of(p: Playing) -> (media.State, Option<str>) { (media.State { position: (p.now.position * 4.0).floor(), ..p.now.clone() }, cue_at(p)) }
 
 /// What reading aloud shows.
 priv fn said_now(s: State) -> Option<(u64, u64, Phase, Option<Range>)> { if s.aloud is .Some(a) { .Some((a.page, a.at, a.phase, a.word)) } else { .None } }
 
+/// The most pixels across the open picture can be had at.
+priv fn most_across(s: State) -> f32 { let l = s.leaves[0]; l.w * most_share(s.path, l.w.to_u32(), l.h.to_u32()) }
+
 /// How long the window can leave a page or a player alone.
-priv fn player_wait(s: State) -> u64 { if s.playing is .Some(p) { if p.now.playing && p.now.has_video { 8 } else { 50 } } else if s.web.is_some() { 50 } else { 250 } }
+priv fn player_wait(s: State) -> u64 { if s.moving is .Some(m) { if moves(s) { return std.num.clamp(m.wait, 1, 250) } }; if s.playing is .Some(p) { if p.now.playing && p.now.has_video { 8 } else { 50 } } else if s.web.is_some() { 50 } else { 250 } }
 
 /// What floats over the pages now: left, top, width and height of each.
 priv fn floating(s: State) -> Vec<(f32, f32, f32, f32)> {
@@ -573,7 +600,7 @@ priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: De
         .Slides => try second.open_slides(mut o, b.into_vec())
         .Sheet => try second.open_sheet(mut o, b.into_vec(), ext_of(path))
         .Image => {
-            let got = read_fitting(path, stand_in(s, path), 0)
+            let got = read_fitting(path, second.places, stand_in(s, path), 0)
             if got is .Some(f) {
                 let id = ui.ImageId.none()
                 let _ = r.with_window(.Main, { mut w => id = w.upload_image(f.img.pixels.view_of(), f.img.w.to_u64(), f.img.h.to_u64()) })
@@ -1186,8 +1213,8 @@ priv fn clip_typing(mut s: State, act: EditAct) needs { winshell.Host } {
 }
 
 /// Puts a picture from a file on the page, at most half as large as it.
-priv fn add_photo(mut s: State, path: str) needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
-    let got: Option<image.Image> = any_picture(path)
+priv fn add_photo(mut s: State, places: Places, path: str) needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let got: Option<image.Image> = any_picture(path, places)
     let .Some(whole) = got else { s.toast = "${base_name(path)} couldn't be read."; return }
     let most = 1800.0f64
     let z = std.f64.min(most / std.f64.max(whole.w.to_f64(), whole.h.to_f64()), 1.0)
@@ -1308,7 +1335,7 @@ priv fn read_kept() -> Vec<KeptInk> needs { std.tasks.Tasks, std.sys.Env, std.sy
     for n in names {
         if out.len() >= MOST_KEPT { break }
         let file = join(kept_dir(), n)
-        let img: Option<image.Image> = try load_image(file)
+        let img: Option<image.Image> = try load_image(file, Places {})
         if img is .Some(i) { out.push(KeptInk { file: file, picture: page.Picture { w: i.w, h: i.h, rgba: i.pixels.clone() } }) }
     }
     out
@@ -1377,7 +1404,7 @@ priv fn chosen(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, what: Aski
         .Open { .. } => s.todo.push(.OpenPath { path: path.clone() })
         .SaveIn => save_in(mut s, path)
         .Signature => load_signature(mut s, path)
-        .Photo => add_photo(mut s, path)
+        .Photo => add_photo(mut s, desk.places, path)
         .Copy { of } => {
             if of != s.path { s.toast = "Another file is open now, so nothing was saved."; return }
             write_away(mut s, desk, jobs, path, false, .Some(take_leave(mut s) ?? .Open { path: path.clone() }))
@@ -1424,7 +1451,7 @@ priv fn write_pages(mut s: State, jobs: std.sync.Channel<Job>, to: str, some: bo
 
 /// Uses a scan or a photo of a signature.
 priv fn load_signature(mut s: State, path: str) needs { std.tasks.Tasks, std.sys.Fs } {
-    let img: Option<image.Image> = try load_image(path)
+    let img: Option<image.Image> = try load_image(path, Places {})
     let .Some(i) = img else { s.toast = "${base_name(path)} isn't a picture Paperview can read."; return }
     // More detail than this is lost on a page.
     let z = 1200.0f64 / std.num.max(i.w, i.h).to_f64()
@@ -1518,6 +1545,27 @@ priv fn save(mut s: State) needs { winshell.Host } {
     ask_file(mut s, .Copy { of: s.path.clone() })
 }
 
+/// Saves what's open, and goes on to what was asked for when it was still unsaved.
+priv fn save_all(mut s: State) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    let quit = leaving(s) == .Some(.Quit)
+    if s.edit.is_none() && !(quit && !s.changed && s.drafts.len() > 0) { save(mut s); return }
+    // What went wrong is behind the question, so that goes either way.
+    let good = (s.edit.is_none() || save_edit(mut s, false)) && (!quit || save_drafts(mut s))
+    if take_leave(mut s) is .Some(next) { if good { s.todo.push(next.todo()) } }
+}
+
+/// Closes the open file and shows the folder it's in.
+priv fn shut_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { ui.WindowHost, media.Player, webview.Host } {
+    leave_screen(mut s)
+    keep_spot(mut s)
+    let from = s.path.clone()
+    close_file(mut s, mut r, mut desk)
+    note_opened(mut s, from, "", false)
+    let _ = s.recent.try_remove(0)
+    s.path = ""
+    if from != "" { s.todo.push(.Browse { dir: dir_name(from) }) }
+}
+
 /// Has the crew write a copy. What was added counts as saved from here, and comes back as unsaved if
 /// that fails.
 priv fn write_away(mut s: State, desk: Desk, jobs: std.sync.Channel<Job>, to: str, pdf: bool, then: Option<Next>, print: bool = false) needs { std.sys.Clock, std.sys.Fs, winshell.Host } {
@@ -1557,7 +1605,7 @@ priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u
     if s.what != .Picture { desk.turn_pages(mut s, by); s.fit = true; settle(mut s); return }
     let bare = stand_in(s, s.path)
     bare.spots.clear()
-    let .Some(f) = read_fitting(s.path, bare, s.turn) else { s.toast = "${base_name(s.path)} couldn't be read."; return }
+    let .Some(f) = read_fitting(s.path, desk.places, bare, s.turn) else { s.toast = "${base_name(s.path)} couldn't be read."; return }
     let img: view image.Image = f.img
     s.whole = false
     let id = ui.ImageId.none()
@@ -1785,7 +1833,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     if slanted() is .Some(file) { r.font(SLANTED, file) }
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         let caret: Option<(ui.Id, u64)> = .None
@@ -1961,12 +2009,12 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         for x in move std.mem.take(mut crew.said) { reader.hear(x) }
         // Zoomed in past what a shrunk picture has to show, it's got whole.
-        if (s.what == .Picture) && !s.whole && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < s.leaves[0].w && shown_zoom(s) * s.scale * s.leaves[0].w > s.leaves[0].px_w.to_f32() * 1.04 {
+        if (s.what == .Picture) && !s.whole && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s) && shown_zoom(s) * s.scale * s.leaves[0].w > s.leaves[0].px_w.to_f32() * 1.04 {
             s.whole = true
-            let _ = files.try_send(.Whole { path: s.path.clone(), turn: s.turn, share: share_wanted(s.leaves[0], shown_zoom(s) * s.scale * s.leaves[0].w) })
+            let _ = files.try_send(.Whole { path: s.path.clone(), turn: s.turn, share: share_wanted(s.path, s.leaves[0], shown_zoom(s) * s.scale * s.leaves[0].w) })
         }
         if std.mem.take(mut crew.whole) is .Some(got) {
-            if (s.what == .Picture) && got.0 == s.path && got.1 == s.turn && got.2.w <= s.leaves[0].px_w { s.leaves[0].px_w = s.leaves[0].w.to_u32() }
+            if (s.what == .Picture) && got.0 == s.path && got.1 == s.turn && got.2.w <= s.leaves[0].px_w { s.leaves[0].px_w = most_across(s).ceil().to_u32() }
             else if (s.what == .Picture) && got.0 == s.path && got.1 == s.turn {
                 s.whole = false
                 if !s.leaves[0].image.is_none() { s.loose.push(s.leaves[0].image) }
@@ -2115,6 +2163,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if s.auto_update || !(s.update is .Unknown) { updater.step(mut s, std.sys.Clock.wall().ns / 1000000000, reader.is_fetching()) }
         if s.playing.is_some() { follow(mut s, mut r, mut frame) }
+        follow_gif(mut s, mut r)
         follow_dialog(mut s)
         if s.todo.is_empty() {
             // The first page comes before the taskbar's icon.
@@ -2184,15 +2233,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         if how.find != "" && (s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some()) { s.find = .Some(Find { query: how.find.clone() }) }
                     }
                 }
-                .Save => {
-                    if s.edit.is_none() {
-                        if leaving(s) == .Some(.Quit) && !s.changed && s.drafts.len() > 0 { let done = save_drafts(mut s); if take_leave(mut s) is .Some(next) { if done { s.todo.push(next.todo()) } } } else { save(mut s) }
-                        continue
-                    }
-                    if save_edit(mut s, false) { if leaving(s) == .Some(.Quit) && !save_drafts(mut s) { let _ = take_leave(mut s); continue }; if take_leave(mut s) is .Some(next) { s.todo.push(next.todo()) } }
-                    // What went wrong is behind the question.
-                    else { let _ = take_leave(mut s) }
-                }
+                .Save => save_all(mut s)
                 .Browse { dir, step } => {
                     leave_screen(mut s)
                     s.alone = false
@@ -2243,16 +2284,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     let now = stamp_of(s.path)
                     if now != "" && s.seen != "" && now != s.seen { s.todo.push(.Reload) }
                 }
-                .CloseFile => {
-                    leave_screen(mut s)
-                    keep_spot(mut s)
-                    let from = s.path.clone()
-                    close_file(mut s, mut r, mut desk)
-                    note_opened(mut s, from, "", false)
-                    let _ = s.recent.try_remove(0)
-                    s.path = ""
-                    if from != "" { s.todo.push(.Browse { dir: dir_name(from) }) }
-                }
+                .CloseFile => shut_file(mut s, mut r, mut desk)
                 .Edit => {
                     leave_screen(mut s)
                     let from = desk.line_in_view(s)
@@ -2427,7 +2459,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if first != "" && s.path == "" { s.todo.push(.GoTo { dir: first }) }
                 }
                 .CopyImage { path } => {
-                    let got = any_picture(path)
+                    let got = any_picture(path, desk.places)
                     if got is .Some(i) {
                         let img = if path == s.path { turn_picture(i, s.turn) } else { i.clone() }
                         if path == s.path { let _: Option<()> = try stamp_picture(mut img, s.stamps, 0, 0.75) }

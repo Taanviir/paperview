@@ -30,6 +30,8 @@ priv const UPRIGHT: f64 = 0.02
 
 /// What shapes are built in on their way to the page. Kept between calls to spare allocations.
 priv struct Kit {
+    /// Edges and widths as they are, not moved to whole pixels.
+    exact: bool = false
     raster: Raster
     cov: Coverage
     poly: Poly
@@ -240,7 +242,7 @@ priv fn fill(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], rule: svg.FillRul
     flatten(cmds, pt.st.m, TOL, mut k.poly)
     let even_odd = rule is .EvenOdd
     let one = k.poly.subs.len() == 1
-    if (one || !even_odd) && snap_rects(mut k.poly) && one {
+    if !k.exact && (one || !even_odd) && snap_rects(mut k.poly) && one {
         let view = meet(pixels_around(bounds_of(k.poly)), pt.st.clip)
         if !is_void(view) { paint_box(mut pt, mut k, view, ink, 255) }
         return
@@ -252,7 +254,7 @@ priv fn stroke(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], style: svg.Stro
     let m = pt.st.m
     let s = std.f64.sqrt((m.a * m.d - m.b * m.c).abs())
     if !(s > 1.0e-9) || !s.is_finite() || !(style.width >= 0.0) || !style.width.is_finite() { return }
-    let wide = std.f64.max(style.width * s, 1.0)
+    let wide = if k.exact { style.width * s } else { std.f64.max(style.width * s, 1.0) }
     poly_clear(mut k.poly)
     flatten(cmds, m, TOL, mut k.poly)
     let b = bounds_of(k.poly)
@@ -264,7 +266,7 @@ priv fn stroke(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], style: svg.Stro
     let tol = TOL
     let unit = s
     let own = style
-    if wide <= 1.5 && snap_lines(mut k.poly) { own.width = 1.0 } else {
+    if !k.exact && wide <= 1.5 && snap_lines(mut k.poly) { own.width = 1.0 } else {
         through = m
         tol = TOL / s
         unit = 1.0
@@ -289,7 +291,7 @@ priv fn clip(mut pt: Painter, mut k: Kit, cmds: [svg.PathCmd], rule: svg.FillRul
         pt.st.clip.x1 = pt.st.clip.x0
         return
     }
-    let upright = k.poly.subs.len() == 1 && snap_rects(mut k.poly)
+    let upright = !k.exact && k.poly.subs.len() == 1 && snap_rects(mut k.poly)
     let area = meet(pixels_around(bounds_of(k.poly)), pt.st.clip)
     pt.st.clip = area
     if upright || is_void(area) { return }

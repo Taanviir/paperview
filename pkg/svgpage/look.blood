@@ -1,0 +1,187 @@
+/// Colours, lengths, and the look an element hands down to what's in it.
+namespace svgpage
+
+enum Ink { None, Color(svg.Rgba8), Current, Server(str, Option<svg.Rgba8>) }
+
+struct Look {
+    fill: Ink = .Color(svg.rgba_black())
+    stroke: Ink = .None
+    fill_alpha: f64 = 1.0
+    stroke_alpha: f64 = 1.0
+    rule: svg.FillRule = .NonZero
+    clip_rule: svg.FillRule = .NonZero
+    width: f64 = 1.0
+    cap: svg.LineCap = .Butt
+    join: svg.LineJoin = .Miter
+    miter: f64 = 4.0
+    dash: Vec<f64> = []
+    dash_at: f64 = 0.0
+    color: svg.Rgba8 = svg.rgba_black()
+    family: str = "serif"
+    size: f64 = 16.0
+    bold: bool = false
+    italic: bool = false
+    under: bool = false
+    struck: bool = false
+    spacing: f64 = 0.0
+    /// Where the text sits on its point: 0 starts there, 1 has its middle there and 2 ends there.
+    anchor: u8 = 0
+    base: str = ""
+    keep_blanks: bool = false
+    hidden: bool = false
+    start: str = ""
+    mid: str = ""
+    end: str = ""
+    /// The width and height that percentages are of.
+    of_w: f64 = 100.0
+    of_h: f64 = 100.0
+}
+
+/// What an element says of itself alone.
+struct Own { gone: bool = false, alpha: f64 = 1.0, clip: str = "", mask: str = "", turn: str = "", stop: svg.Rgba8 = svg.rgba_black(), stop_alpha: f64 = 1.0, middle: bool = false, back: Option<svg.Rgba8> = .None }
+
+priv fn whole(s: str) -> svg.Span { svg.Span { start: 0, end: s.len() } }
+
+priv fn number(s: str) -> Option<f64> {
+    let n: Option<f64> = try std.num.parse_f64(s.trim())
+    if n is .Some(v) { if v.is_finite() && v.abs() < 1.0e9 { return .Some(v) } }
+    .None
+}
+
+priv fn share(s: str, absent: f64) -> f64 {
+    let t = s.trim()
+    let part = t.ends_with("%")
+    let .Some(v) = number(t[0..if part { t.len() - 1 } else { t.len() }]) else { return absent }
+    std.f64.clamp(if part { v / 100.0 } else { v }, 0.0, 1.0)
+}
+
+/// A length in the drawing's own units. `of` is what a percentage is of, and `em` the size of the letters.
+priv fn length(given: str, of: f64, em: f64) -> Option<f64> {
+    let s = given.trim()
+    let n = s.len()
+    while n > 0 && !(s.byte(n - 1) >= '0' && s.byte(n - 1) <= '9') && s.byte(n - 1) != '.' { n -= 1 }
+    let .Some(v) = number(s[0..n]) else { return .None }
+    .Some(v * match s[n..s.len()].lower() { "%" => of / 100.0, "em" => em, "rem" => 16.0, "ex" | "ch" => em / 2.0, "pt" => 4.0 / 3.0, "pc" => 16.0, "mm" => 96.0 / 25.4, "cm" => 96.0 / 2.54, "in" => 96.0, _ => 1.0 })
+}
+
+priv fn numbers(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.replace(",", " ").replace("\n", " ").replace("\t", " ").split(" ") { if p != "" { out.push(p.clone()) } }
+    out
+}
+
+/// One of the three colours of an `hsl()`, `k` twelfths round.
+priv fn tone(k: f64, sat: f64, light: f64) -> u8 {
+    let at = if k >= 12.0 { k - 12.0 } else { k }
+    ((light - sat * std.f64.min(light, 1.0 - light) * std.f64.max(std.f64.min(std.f64.min(at - 3.0, 9.0 - at), 1.0), -1.0)) * 255.0).round().to_u8()
+}
+
+priv fn color_of(given: str) -> Option<svg.Rgba8> {
+    let s = given.trim().lower()
+    // The light one of a pair, as the picture stands on white.
+    if s.starts_with("light-dark(") {
+        let deep: u64 = 0
+        for i in 11..s.len() {
+            let c = s.byte(i)
+            if c == '(' { deep += 1 } else if c == ')' && deep > 0 { deep -= 1 } else if deep == 0 && (c == ',' || c == ')') { return color_of(s[11..i].clone()) }
+        }
+        return .None
+    }
+    if s.starts_with("hsl") {
+        let .Some(open) = place(s, "(") else { return .None }
+        let v = numbers(s[open + 1..s.len()].clone().replace(")", "").replace("/", " ").replace("deg", ""))
+        if v.len() < 3 { return .None }
+        let h = (number(v[0]) ?? 0.0) / 30.0
+        h -= (h / 12.0).floor() * 12.0
+        let sat = share(v[1], 0.0)
+        let light = share(v[2], 0.0)
+        return .Some(svg.rgba(tone(h, sat, light), tone(h + 8.0, sat, light), tone(h + 4.0, sat, light), (if v.len() > 3 { share(v[3], 1.0) * 255.0 } else { 255.0 }).round().to_u8()))
+    }
+    svg.parse_color(std.bytes.of_str(s).view_of(), whole(s))
+}
+
+/// The id in `url(#id)`.
+priv fn id_in(s: str) -> str {
+    let .Some(at) = place(s, "#") else { return "" }
+    let rest = s[at + 1..s.len()]
+    let end = place(rest, ")") ?? rest.len()
+    let id = rest[0..end].clone().replace("\"", "").replace("'", "")
+    id.trim().clone()
+}
+
+priv fn ink_of(given: str) -> Option<Ink> {
+    let s = given.trim()
+    let low = s.lower()
+    if low == "none" { return .Some(.None) }
+    if low == "currentcolor" { return .Some(.Current) }
+    if low.starts_with("url(") {
+        let end = place(s, ")") ?? s.len() - 1
+        return .Some(.Server(id_in(s), color_of(s[end + 1..s.len()].clone())))
+    }
+    if color_of(s) is .Some(c) { .Some(.Color(c)) } else { .None }
+}
+
+priv fn take(mut l: Look, mut o: Own, name: str, v: str) {
+    match name {
+        "fill" => if ink_of(v) is .Some(i) { l.fill = move i }
+        "stroke" => if ink_of(v) is .Some(i) { l.stroke = move i }
+        "fill-opacity" => l.fill_alpha = share(v, l.fill_alpha)
+        "stroke-opacity" => l.stroke_alpha = share(v, l.stroke_alpha)
+        "fill-rule" => l.rule = if v.trim() == "evenodd" { .EvenOdd } else { .NonZero }
+        "clip-rule" => l.clip_rule = if v.trim() == "evenodd" { .EvenOdd } else { .NonZero }
+        "stroke-width" => l.width = length(v, (l.of_w + l.of_h) / 2.0, l.size) ?? l.width
+        "stroke-linecap" => l.cap = match v.trim() { "round" => .Round, "square" => .Square, _ => .Butt }
+        "stroke-linejoin" => l.join = match v.trim() { "round" => .Round, "bevel" => .Bevel, _ => .Miter }
+        "stroke-miterlimit" => l.miter = number(v) ?? l.miter
+        "stroke-dasharray" => {
+            l.dash.clear()
+            for p in numbers(v) { if length(p, (l.of_w + l.of_h) / 2.0, l.size) is .Some(d) { if d >= 0.0 && l.dash.len() < 100 { l.dash.push(d) } } }
+            let any = false
+            for d in l.dash { if d > 0.0 { any = true } }
+            if !any { l.dash.clear() } else if l.dash.len() % 2 == 1 { let again = l.dash.clone(); for d in again { l.dash.push(d) } }
+        }
+        "stroke-dashoffset" => l.dash_at = length(v, l.of_w, l.size) ?? 0.0
+        "color" => if color_of(v) is .Some(c) { l.color = c }
+        "font-family" => l.family = v.clone()
+        "font-size" => l.size = match v.trim() { "small" => 13.0, "medium" => 16.0, "large" => 18.0, "x-large" => 24.0, "larger" => l.size * 1.2, "smaller" => l.size / 1.2, _ => length(v, l.size, l.size) ?? l.size }
+        "font-weight" => l.bold = match v.trim() { "bold" | "bolder" => true, "normal" | "lighter" => false, _ => (number(v) ?? 400.0) >= 600.0 }
+        "font-style" => l.italic = v.trim() == "italic" || v.trim() == "oblique"
+        "font" => {
+            // Such as `italic bold 12px/1.5 Arial, sans-serif`.
+            let words = v.trim().split(" ")
+            for i in 0..words.len() {
+                let w = words[i].clone()
+                if w == "bold" { l.bold = true } else if w == "italic" { l.italic = true } else if w != "" && w.byte(0) >= '0' && w.byte(0) <= '9' && !(number(w) is .Some(_)) {
+                    l.size = length(w.split("/")[0], l.size, l.size) ?? l.size
+                    let rest = ""
+                    for k in i + 1..words.len() { rest = "$rest ${words[k]}" }
+                    if rest.trim() != "" { l.family = rest.trim().clone() }
+                    break
+                }
+            }
+        }
+        "text-decoration" | "text-decoration-line" => { l.under = v.contains("underline"); l.struck = v.contains("line-through") }
+        "letter-spacing" => l.spacing = length(v, l.size, l.size) ?? 0.0
+        "text-anchor" => l.anchor = match v.trim() { "middle" => 1, "end" => 2, _ => 0 }
+        "text-align" => { l.anchor = match v.trim() { "center" => 1, "right" | "end" => 2, _ => 0 } }
+        "align-items" | "vertical-align" => { o.middle = v.trim() == "center" || v.trim() == "middle" }
+        "justify-content" => { if v.contains("center") { l.anchor = 1 } }
+        "background" | "background-color" => { o.back = color_of(v) }
+        "dominant-baseline" | "alignment-baseline" => l.base = v.trim().clone()
+        "space" => l.keep_blanks = v == "preserve"
+        "white-space" => l.keep_blanks = v.trim().starts_with("pre")
+        "visibility" => l.hidden = v.trim() != "visible"
+        "marker-start" => l.start = id_in(v)
+        "marker-mid" => l.mid = id_in(v)
+        "marker-end" => l.end = id_in(v)
+        "marker" => { l.start = id_in(v); l.mid = l.start.clone(); l.end = l.start.clone() }
+        "display" => o.gone = v.trim() == "none"
+        "opacity" => o.alpha = share(v, 1.0)
+        "clip-path" => o.clip = id_in(v)
+        "mask" => o.mask = id_in(v)
+        "transform" => o.turn = v.clone()
+        "stop-color" => o.stop = if v.trim().lower() == "currentcolor" { l.color } else { color_of(v) ?? o.stop }
+        "stop-opacity" => o.stop_alpha = share(v, 1.0)
+        _ => {}
+    }
+}

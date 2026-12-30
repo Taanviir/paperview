@@ -217,7 +217,11 @@ pub fn open(move data: Vec<u8>, ext: str) -> Book fails { Error } {
     if std.bytes.starts_with(data, b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") { return open_xls(book_stream(move data)?)? }
     if data.len() > 8 && data[0] == 9 && (data[1] == 8 || data[1] == 4 || data[1] == 2 || data[1] == 0) && data[3] == 0 { return open_xls(move data)? }
     let head = std.bytes.trim_ascii_start(data.view_of()[..std.num.min(data.len(), 512)])
-    if std.bytes.starts_with(head, b"<") && !ext_is(ext, "csv") && !ext_is(ext, "tsv") { fail .Unsupported }
+    if !ext_is(ext, "csv") && !ext_is(ext, "tsv") {
+        // Some programs name plain text .xls. Damaged workbooks have zeros in them, and UTF-16 starts with a mark.
+        let wide = std.bytes.starts_with(head, b"\xFF\xFE") || std.bytes.starts_with(head, b"\xFE\xFF")
+        if std.bytes.starts_with(head, b"<") || !wide && std.bytes.find_byte_opt(head, 0).is_some() { fail .Unsupported }
+    }
     open_text(move data, ext)
 }
 

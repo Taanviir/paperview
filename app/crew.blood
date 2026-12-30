@@ -163,7 +163,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
             .Sheet { path, i, which, sharp, turn } => { let same = match paper { .Some(q) => q.path == path, .None => false }; let p = if same { paint_page(mut paper, places, path, i, sharp, turn) } else { paint_page(mut other, places, path, i, sharp, turn) }; .Sheet { path: path.clone(), which: which, turn: turn, bits: std.mem.take(mut p.bits) } }
             .Arrange { files, takes, whole, to } => .Copied { to: to.clone(), why: put_together(files, takes, whole, to) }
-            .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, turn, share) }
+            .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, places, turn, share) }
         }
         let _ = done.try_send(move out)
     }
@@ -245,8 +245,8 @@ pub fn read_library(places: Places) -> font.Library needs { std.sys.Fs } {
     l
 }
 
-priv fn closer(path: str, turn: u64, share: f32) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
-    let .Some(f) = picture_at(path, { _w, _h => share }) else { return .None }
+priv fn closer(path: str, places: Places, turn: u64, share: f32) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let .Some(f) = picture_at(path, places, { _w, _h => share }) else { return .None }
     if turn % 4 == 0 { .Some(move f.img) } else { .Some(turn_picture(f.img, turn)) }
 }
 

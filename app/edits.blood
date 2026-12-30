@@ -100,6 +100,15 @@ fn save_trouble(e: std.sys.IoError, name: str) -> str {
 /// Files bigger than this aren't edited.
 pub const EDIT_LIMIT: u64 = 2097152
 
+/// How the editor helps with code. In other text it leaves brackets and quotes alone.
+priv fn know_code(mut e: Editor, path: str) {
+    if !is_code(path) { return }
+    let ext = " ${ext_of(path)} "
+    e.opens = if " py yaml yml ".contains(ext) { "([{:" } else { "([{" }
+    // In Rust this one also starts the name of a lifetime.
+    e.pairs = if ext == " rs " { "([{\"" } else { "([{\"'`" }
+}
+
 /// Opens the shown text file for editing, with edits left from last time if there are any.
 pub fn start_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
@@ -110,6 +119,7 @@ pub fn start_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     }
     let .Some((text, format)) = read_text(b.view_of()) else { s.toast = "This file can't be edited without damaging it."; return }
     let d = Edit { e: open_editor(text, format), base: hash_of(b.view_of()) }
+    know_code(mut d.e, s.path)
     if read_edits(s.path) is .Some(k) {
         if k.text != text {
             d.e.put(Pos {}, false)
@@ -260,6 +270,7 @@ pub fn read_drafts() -> Vec<Draft> needs { std.sys.Env, std.sys.Fs } {
         if there == .Some(false) {
             // The file is gone, but not what was written in it.
             let d = Edit { e: open_editor("", Format {}), base: k.base.clone() }
+            know_code(mut d.e, k.path)
             d.e.replace(k.text, false)
             d.e.put(Pos {}, false)
             d.e.saved = .None

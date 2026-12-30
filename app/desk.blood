@@ -87,15 +87,15 @@ pub layer DiskFonts: layout.FontFiles needs { std.sys.Fs } {
     }
 }
 
-priv const MAX_PICTURE_FILE: u64 = 100000000
+pub const MAX_PICTURE_FILE: u64 = 100000000
 priv const MAX_CARD_FILE: u64 = 20000000
 
 /// Pictures a Markdown file shows from its own folder. Nothing is fetched from the internet.
-pub layer Beside(dir: str): textpage.Pictures needs { std.sys.Fs, std.tasks.Tasks } {
+pub layer Beside(dir: str, places: Places): textpage.Pictures needs { std.sys.Fs, std.tasks.Tasks } {
     fn load(src: str) -> Option<page.Picture> {
         if src.contains(":") || src.starts_with("//") || src.starts_with("\\") { return .None }
         let path = join(dir, src)
-        let img: Option<image.Image> = try load_image(path)
+        let img: Option<image.Image> = try load_image(path, places)
         match move img { .Some(i) => .Some(page.Picture { w: i.w, h: i.h, rgba: move i.pixels }), .None => .None }
     }
 }
@@ -103,12 +103,13 @@ pub layer Beside(dir: str): textpage.Pictures needs { std.sys.Fs, std.tasks.Task
 /// Only Windows can read these.
 pub fn needs_windows(path: str) -> bool { ext_of(path) == "avif" || ext_of(path) == "ico" }
 
-pub fn any_picture(path: str) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
-    let .Some(f) = picture_at(path, { _w, _h => 1.0 }) else { return .None }
+pub fn any_picture(path: str, places: Places) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+    let .Some(f) = picture_at(path, places, { _w, _h => 1.0 }) else { return .None }
     .Some(move f.img)
 }
 
-pub fn load_image(path: str) -> image.Image needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+pub fn load_image(path: str, places: Places) -> image.Image needs { std.tasks.Tasks, std.sys.Fs } fails { std.sys.IoError, image.Error, svg.Error } {
+    if ext_of(path) == "svg" { return draw_svg(path, places, { _w, _h => 1.0 })?.img }
     let (img, tag) = load_raw(path)?
     upright(move img, tag)
 }
@@ -121,12 +122,18 @@ pub fn load_raw(path: str) -> (image.Image, u64) needs { std.tasks.Tasks, std.sy
         let .Some(p) = std.mem.take(mut got) else { fail image.Error.Unsupported }
         return (image.Image { w: p.w, h: p.h, pixels: std.mem.take(mut p.rgba) }, 1)
     }
-    if ext_of(path) == "svg" {
-        let v = svg.probe_svg_viewport(bytes.view_of(), 0, 0)?
-        let s = svg.render(bytes.view_of(), v.width, v.height)?
-        return (image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: move s.pixels }, 1)
-    }
     (image.decode(bytes.view_of(), image.Caps.default())?, tag_of(bytes.view_of()))
+}
+
+/// Draws an SVG at the share of its size that `share` gives, which can be more than 1.
+pub fn draw_svg(path: str, places: Places, share: |u32, u32| -> f32) -> Fitting needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)?
+    let book = layout.Book.new(if svgpage.has_words(bytes.view_of()) { read_library(places) } else { font.Library.new() })
+    let read: Option<svgpage.Drawing> = provide { DiskFonts } { try svgpage.open(bytes.view_of(), mut book) }
+    let .Some(d) = move read else { fail image.Error.Malformed }
+    let drawn: Option<paint.Bitmap> = try paint.render_clear(d.doc.pages[0], d.doc, mut book.painter, share(d.w, d.h).to_f64())
+    let .Some(b) = move drawn else { fail image.Error.PixelLimit { w: d.w, h: d.h } }
+    Fitting { img: image.Image { w: b.w, h: b.h, pixels: move b.rgba }, w: d.w, h: d.h }
 }
 
 /// The width of a text page, in points: 820 window units.
@@ -143,7 +150,7 @@ pub fn Desk.open_text(mut d: Desk, mut s: State, bytes: [u8], path: str) needs {
     if ext_of(path) == "json" { if textpage.lay_json(text) is .Some(t) { text = t.clone(); laid = true } }
     let look = if s.dark { textpage.dark() } else { textpage.light() }
     let ext = ext_of(path)
-    provide { DiskFonts, Beside(dir_name(path)) } {
+    provide { DiskFonts, Beside(dir_name(path), d.places) } {
         if ext == "md" || ext == "markdown" {
             let r = textpage.markdown(text, look, TEXT_W, mut book)
             for p in r.doc.pages { d.lay(mut s, p.w, p.h); d.made[d.made.len() - 1] = true }
@@ -220,6 +227,8 @@ pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { st
     for p in w.pages.pages { d.lay(mut s, p.w, p.h) }
     s.doc = move w.pages
     d.starts = move w.starts
+    for h in w.headings { s.heads.push(Lead { title: h.title.clone(), depth: std.num.max(h.depth, 1) - 1, page: h.page.to_u64(), down: h.y }) }
+    for p in w.places { s.places.push((p.0.clone(), p.1.to_u64(), p.2)) }
     d.pictures = move w.pictures
     if w.left_out { s.short = "Part of this document is a web page inside it, which isn't shown." }
     s.what = .Word
@@ -417,7 +426,7 @@ pub fn Desk.edit_picture(mut d: Desk, mut s: State) -> Option<paint.Bitmap> need
 pub fn Desk.preview(mut d: Desk, path: str, dark: bool) -> Option<image.Image> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
     match kind_of(path) {
         .Image => {
-            let .Some(f) = picture_at(path, { w, h => thumb_size(w.to_f64(), h.to_f64()).0.to_f32() / w.to_f32() }) else { return .None }
+            let .Some(f) = picture_at(path, d.places, { w, h => thumb_size(w.to_f64(), h.to_f64()).0.to_f32() / w.to_f32() }) else { return .None }
             .Some(move f.img)
         }
         .Sheet => {
@@ -1037,7 +1046,7 @@ pub fn Desk.printed(mut d: Desk, mut s: State, i: u64) -> winshell.PrintPage nee
     let img = image.Image { w: 1, h: 1, pixels: [255, 255, 255, 255] }
     let unit = 0.36f64
     if (s.what == .Picture) {
-        let got: Option<image.Image> = any_picture(s.path)
+        let got: Option<image.Image> = any_picture(s.path, d.places)
         if std.mem.take(mut got) is .Some(g) { img = turn_picture(g, s.turn) }
         unit = 0.75
     } else {
@@ -1097,7 +1106,7 @@ pub fn Desk.as_pdf(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.t
         return out
     }
     if (s.what == .Picture) {
-        let .Some(whole) = any_picture(s.path) else { fail image.Error.Unsupported }
+        let .Some(whole) = any_picture(s.path, d.places) else { fail image.Error.Unsupported }
         let img = turn_picture(whole, s.turn)
         stamp_picture(mut img, s.stamps, 0, 0.75)?
         let w = img.w.to_f64() * 0.75
@@ -1146,7 +1155,7 @@ pub fn Desk.printed_of(mut d: Desk, doc: page.Doc, i: u64) -> winshell.PrintPage
 pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } fails { std.sys.IoError, pdfsave.Error, image.Error, svg.Error, word.Error, sheet.Error } {
     if (s.what == .Word) { return word.stamp(std.sys.Fs.read(s.path)?.view_of(), d.word_items(s.stamps)?)? }
     if (s.what == .Picture) {
-        let .Some(whole) = any_picture(s.path) else { fail image.Error.Unsupported }
+        let .Some(whole) = any_picture(s.path, d.places) else { fail image.Error.Unsupported }
         let img = turn_picture(whole, s.turn)
         stamp_picture(mut img, s.stamps, 0, 0.75)?
         let e = ext_of(s.path)

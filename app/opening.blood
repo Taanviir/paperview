@@ -32,6 +32,7 @@ pub struct Opened {
     /// The picture as it's to be shown, which may be smaller than it is, and its own size.
     pub picture: Option<image.Image> = .None
     pub full_w: u32 = 0
+    pub moving: Option<Moving> = .None
     pub full_h: u32 = 0
     pub drawn: Vec<Drawn> = []
     pub pack: Option<Pack> = .None
@@ -62,9 +63,13 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
     }
     match kind_of(path) {
         .Image => {
-            if read_fitting(path, o.s, 0) is .Some(f) {
+            if read_fitting(path, o.desk.places, o.s, 0) is .Some(f) {
                 o.full_w = f.w
                 o.full_h = f.h
+                if ext_of(path) == "gif" {
+                    let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_PICTURE_FILE)
+                    if move bytes is .Some(b) { o.moving = moving_of(b.into_vec()) }
+                }
                 o.picture = .Some(image.Image { w: f.img.w, h: f.img.h, pixels: std.mem.take(mut f.img.pixels) })
             } else { o.s.refuse(path, "no picture in it", "${base_name(path)} isn't a picture Paperview can read.") }
             return o
@@ -113,9 +118,9 @@ pub fn open_file(move s: State, move desk: Desk, path: str, password: str) -> Op
 
 /// Reads a picture for the window. One much larger than it shows is made the size it shows: the
 /// graphics card would shrink it roughly, and 24 megapixels take 96 MB.
-pub fn read_fitting(path: str, s: State, turn: u64) -> Option<Fitting> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
+pub fn read_fitting(path: str, places: Places, s: State, turn: u64) -> Option<Fitting> needs { std.tasks.Tasks, std.sys.Fs, winshell.Pictures } {
     let side = turn % 2 == 1
-    let .Some(f) = picture_at(path, { w, h => if side { share_shown(s, h, w) } else { share_shown(s, w, h) } }) else { return .None }
+    let .Some(f) = picture_at(path, places, { w, h => if side { share_shown(s, h, w) } else { share_shown(s, w, h) } }) else { return .None }
     if turn % 4 == 0 { return .Some(move f) }
     .Some(Fitting { img: turn_picture(f.img, turn), w: if side { f.h } else { f.w }, h: if side { f.w } else { f.h } })
 }
@@ -129,17 +134,22 @@ priv fn share_shown(s: State, w: u32, h: u32) -> f32 {
     back_to_spot(mut o)
     let z = shown_zoom(o) * o.scale
     let roomy = w.to_u64() * h.to_u64() <= ROOMY
-    if z < 0.7 || (!roomy && z < 1.0) { z } else { most_share(w, h) }
+    if ext_of(s.path) == "svg" { return std.f32.min(z, most_share(s.path, w, h)) }
+    if z < 0.7 || (!roomy && z < 1.0) { z } else { most_share(s.path, w, h) }
 }
 
-pub fn most_share(w: u32, h: u32) -> f32 { std.f64.min(MAX_ACROSS / std.num.max(w, h).to_f64(), 1.0).to_f32() }
+/// An SVG is drawn, so it can be larger than itself.
+pub fn most_share(path: str, w: u32, h: u32) -> f32 {
+    let most = if ext_of(path) == "svg" { std.f64.min((ROOMY.to_f64() / (w.to_f64() * h.to_f64())).sqrt(), 64.0) } else { 1.0f64 }
+    std.f64.min(MAX_ACROSS / std.num.max(w, h).to_f64(), most).to_f32()
+}
 
 /// How much of its size a picture is wanted at when it's shown `across` pixels wide: as much as shows, in steps so that
 /// zooming in doesn't read it each time. The graphics card has no trouble with a small one.
-pub fn share_wanted(l: Leaf, across: f32) -> f32 {
-    let most = most_share(l.w.to_u32(), l.h.to_u32())
-    if l.w * l.h <= SMALL_PICTURE { return most }
-    for step in [0.125f32, 0.25, 0.5] { if step < most && across <= l.w * step * 1.04 { return step } }
+pub fn share_wanted(path: str, l: Leaf, across: f32) -> f32 {
+    let most = most_share(path, l.w.to_u32(), l.h.to_u32())
+    if ext_of(path) != "svg" && l.w * l.h <= SMALL_PICTURE { return most }
+    for step in [0.125f32, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0] { if step < most && across <= l.w * step * 1.04 { return step } }
     most
 }
 
@@ -226,6 +236,7 @@ pub fn Opened.give(mut o: Opened, mut s: State, mut desk: Desk) {
     s.form = std.mem.take(mut o.s.form)
     s.gone_fonts = std.mem.take(mut o.s.gone_fonts)
     s.pack = std.mem.take(mut o.pack)
+    s.moving = std.mem.take(mut o.moving)
     s.letter = std.mem.take(mut o.letter)
     std.mem.swap(mut s.doc, mut o.s.doc)
     if o.desk.library.is_empty() { o.desk.library = desk.library.clone() }

@@ -1,0 +1,455 @@
+/// From elements to what's drawn.
+namespace svgpage
+
+/// A picture of its own size. A unit of its page is a pixel, and `doc`'s fonts are in the book it was set with.
+pub struct Drawing { pub doc: page.Doc, pub w: u32, pub h: u32 }
+
+/// What a hostile file could repeat without end.
+priv const MAX_STEPS: u64 = 400000
+priv const MAX_NESTED: u64 = 64
+priv const MAX_TILE: f64 = 1024.0
+
+struct Art {
+    nodes: Vec<Node> = []
+    rules: Rules = Rules {}
+    ids: Map<str, u32> = Map.new<str, u32>()
+    doc: page.Doc = page.Doc {}
+    out: page.Page = page.Page { w: 0.0, h: 0.0 }
+    steps: u64 = 0
+    deep: u64 = 0
+}
+
+/// Whether setting it takes fonts.
+pub fn has_words(data: [u8]) -> bool { holds(data, b"<text") || holds(data, b":text") || holds(data, b"foreignObject") }
+
+priv fn holds(d: [u8], what: [u8]) -> bool { std.bytes.find(d, 0, d.len, what) < d.len }
+
+pub enum Error { NotSvg }
+
+pub fn open(data: [u8], mut book: layout.Book) -> Drawing needs { layout.FontFiles } fails { svg.Error, Error } {
+    let v = svg.probe_svg_viewport(data, 0, 0)?
+    book.painter.as_picture()
+    let a = Art {}
+    a.nodes = if holds(data, b"<!ENTITY") { read_nodes(std.bytes.of_str(with_entities(owned(data))).view_of()) } else { read_nodes(data) }
+    let root: u32 = 0
+    for i in 1..a.nodes.len() {
+        if root == 0 && a.nodes[i].name == "svg" { root = i.to_u32() }
+        if a.nodes[i].name == "style" { let css = ""; for k in a.nodes[i].kids { css.push(a.nodes[k.to_u64()].words) }; a.rules.read(css) }
+        let id = attr_of(a.nodes[i], "id")
+        if id != "" && !a.ids.contains(id) { a.ids.insert(id, i.to_u32()) }
+    }
+    if root == 0 { fail Error.NotSvg }
+    a.out = page.Page { w: v.width.to_f64(), h: v.height.to_f64() }
+    let look = Look { of_w: v.ref_w, of_h: v.ref_h }
+    let own = Own {}
+    for (k, s) in sets_of(a.nodes, a.rules, root) { take(mut look, mut own, k, s) }
+    a.out.ops.push(.Concat { m: matrix(v.root_tf) })
+    if own.back is .Some(c) { a.out.ops.push(.Fill { cmds: box_path(-v.ref_w, -v.ref_h, v.ref_w * 3.0, v.ref_h * 3.0), rule: .NonZero, paint: .Solid { color: c } }) }
+    let part = own.alpha < 1.0
+    if part { a.out.ops.push(.GroupStart { alpha: own.alpha, blend: .Normal }) }
+    a.kids(root, look, mut book)
+    if part { a.out.ops.push(.GroupEnd) }
+    a.doc.pages.push(std.mem.replace(mut a.out, page.Page { w: 0.0, h: 0.0 }))
+    Drawing { doc: std.mem.replace(mut a.doc, page.Doc {}), w: v.width.to_u32(), h: v.height.to_u32() }
+}
+
+priv fn matrix(t: svg.Transform) -> page.Matrix { page.Matrix { a: t.a, b: t.b, c: t.c, d: t.d, e: t.e, f: t.f } }
+
+priv fn turned(s: str) -> page.Matrix { let t = s.replace("px", "").replace("deg", ""); matrix(svg.parse_transform(std.bytes.of_str(t).view_of(), whole(t))) }
+
+priv fn box_path(x: f64, y: f64, w: f64, h: f64) -> Vec<svg.PathCmd> { let p = svg.path_buf_new(5); svg.build_rect_path(mut p, x, y, w, h, 0.0, 0.0); p.cmds.clone() }
+
+fn Art.kids(mut a: Art, n: u32, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    for k in a.nodes[n.to_u64()].kids.clone() { if a.nodes[k.to_u64()].name != "" { a.draw(k, look, mut book) } }
+}
+
+/// Elements that only show where others ask for them.
+priv fn unseen(name: str) -> bool {
+    for n in ["defs", "clipPath", "mask", "marker", "symbol", "pattern", "linearGradient", "radialGradient", "style", "filter", "title", "desc", "metadata", "script"] { if n == name { return true } }
+    false
+}
+
+fn Art.draw(mut a: Art, n: u32, above: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    let name = a.nodes[n.to_u64()].name.clone()
+    if a.steps >= MAX_STEPS || a.deep >= MAX_NESTED || unseen(name) { return }
+    a.steps += 1
+    a.deep += 1
+    a.draw_one(n, name, above, mut book)
+    a.deep -= 1
+}
+
+fn Art.draw_one(mut a: Art, n: u32, name: str, above: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    let look = above.clone()
+    let own = Own {}
+    for (k, v) in sets_of(a.nodes, a.rules, n) { take(mut look, mut own, k, v) }
+    if own.gone || own.alpha <= 0.0 { return }
+    let shape = shape_of(a.nodes[n.to_u64()], look)
+    let saved = own.turn != "" || own.clip != "" || own.mask != "" || name == "svg" || name == "use"
+    if saved { a.out.ops.push(.Save) }
+    if own.turn != "" { a.out.ops.push(.Concat { m: turned(own.turn) }) }
+    for (id, is_mask) in [(own.clip.clone(), false), (own.mask.clone(), true)] {
+        if id == "" { continue }
+        let .Some(c) = a.ids.get_cloned(id) else { continue }
+        let dark: Vec<Vec<svg.PathCmd>> = []
+        let cover = a.cover(c, look, is_mask, a.extent(n, look, page.identity(), 0), mut dark)
+        a.out.ops.push(.Clip { cmds: cover, rule: a.clip_rule(c, look, is_mask) })
+        for d in dark { a.out.ops.push(.Clip { cmds: d.clone(), rule: .EvenOdd }) }
+    }
+    // Paint over paint has to fade as one. A plain shape can fade by itself.
+    let alone = shape is .Some(_) && (look.stroke is .None || look.fill is .None) && look.start == "" && look.end == ""
+    let part = own.alpha < 1.0 && !alone
+    if part { a.out.ops.push(.GroupStart { alpha: own.alpha, blend: .Normal }) }
+    else if own.alpha < 1.0 { look.fill_alpha *= own.alpha; look.stroke_alpha *= own.alpha }
+    match name {
+        "g" | "a" => a.kids(n, look, mut book)
+        "svg" => a.nested(n, look, .None, mut book)
+        "switch" => {
+            // Its web page is for browsers. What comes after says the same in plain words.
+            let pick: u32 = 0
+            for k in a.nodes[n.to_u64()].kids { let kid = a.nodes[k.to_u64()].name.clone(); if kid != "" && (pick == 0 || a.nodes[pick.to_u64()].name == "foreignObject") { pick = k } }
+            if pick != 0 { a.draw(pick, look, mut book) }
+        }
+        "use" => a.used(n, look, mut book)
+        "image" => a.picture(n, look)
+        "text" => if !look.hidden { a.text(n, look, mut book) }
+        "foreignObject" => if !look.hidden { a.web_words(n, look, mut book) }
+        _ => if shape is .Some(p) { if !look.hidden { a.shape(p, look, mut book) } }
+    }
+    if part { a.out.ops.push(.GroupEnd) }
+    if saved { a.out.ops.push(.Restore) }
+}
+
+priv fn len_of(n: Node, name: str, of: f64, look: Look, absent: f64) -> f64 { let v = attr_of(n, name); if v == "" { absent } else { length(v, of, look.size) ?? absent } }
+
+priv fn shape_of(n: Node, l: Look) -> Option<svg.PathBuf> {
+    let p = svg.path_buf_new(8)
+    let around = (l.of_w + l.of_h) / 2.0
+    match n.name {
+        "path" => { let d = attr_of(n, "d"); svg.parse_path_d(std.bytes.of_str(d).view_of(), whole(d), mut p) }
+        "rect" => {
+            let rx = len_of(n, "rx", l.of_w, l, -1.0)
+            let ry = len_of(n, "ry", l.of_h, l, rx)
+            svg.build_rect_path(mut p, len_of(n, "x", l.of_w, l, 0.0), len_of(n, "y", l.of_h, l, 0.0), len_of(n, "width", l.of_w, l, 0.0), len_of(n, "height", l.of_h, l, 0.0), if rx < 0.0 { ry } else { rx }, ry)
+        }
+        "circle" => { let r = len_of(n, "r", around, l, 0.0); svg.build_ellipse_path(mut p, len_of(n, "cx", l.of_w, l, 0.0), len_of(n, "cy", l.of_h, l, 0.0), r, r) }
+        "ellipse" => svg.build_ellipse_path(mut p, len_of(n, "cx", l.of_w, l, 0.0), len_of(n, "cy", l.of_h, l, 0.0), len_of(n, "rx", l.of_w, l, 0.0), len_of(n, "ry", l.of_h, l, 0.0))
+        "line" => { p.move_to(len_of(n, "x1", l.of_w, l, 0.0), len_of(n, "y1", l.of_h, l, 0.0)); p.line_to(len_of(n, "x2", l.of_w, l, 0.0), len_of(n, "y2", l.of_h, l, 0.0)) }
+        "polyline" | "polygon" => { let d = attr_of(n, "points"); svg.build_points_path(std.bytes.of_str(d).view_of(), whole(d), n.name == "polygon", mut p) }
+        _ => return .None
+    }
+    .Some(move p)
+}
+
+priv fn moved(cmds: Vec<svg.PathCmd>, m: page.Matrix) -> Vec<svg.PathCmd> {
+    let out: Vec<svg.PathCmd> = Vec.with_capacity<svg.PathCmd>(cmds.len())
+    for c in cmds {
+        out.push(match c {
+            .Move { x, y } => { let p = page.apply(m, x, y); .Move { x: p.0, y: p.1 } }
+            .Line { x, y } => { let p = page.apply(m, x, y); .Line { x: p.0, y: p.1 } }
+            .Quad { cx, cy, x, y } => { let p = page.apply(m, cx, cy); let q = page.apply(m, x, y); .Quad { cx: p.0, cy: p.1, x: q.0, y: q.1 } }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { let p = page.apply(m, c1x, c1y); let q = page.apply(m, c2x, c2y); let r = page.apply(m, x, y); .Cubic { c1x: p.0, c1y: p.1, c2x: q.0, c2y: q.1, x: r.0, y: r.1 } }
+            .Close => .Close
+        })
+    }
+    out
+}
+
+/// The box around the shapes in an element.
+fn Art.extent(a: Art, n: u32, look: Look, m: page.Matrix, deep: u64) -> svg.BBox {
+    let box = svg.bbox_empty()
+    if deep > 24 { return box }
+    let node: view Node = a.nodes[n.to_u64()]
+    if shape_of(node, look) is .Some(p) { return svg.path_bbox(svg.PathBuf { cmds: moved(p.cmds, m) }) }
+    if unseen(node.name) { return box }
+    for k in node.kids {
+        let kid: view Node = a.nodes[k.to_u64()]
+        if kid.name == "" { continue }
+        let turn = attr_of(kid, "transform")
+        let b = a.extent(k, look, if turn == "" { m } else { page.concat(m, turned(turn)) }, deep + 1)
+        if b.valid { svg.bbox_include(mut box, b.min_x, b.min_y); svg.bbox_include(mut box, b.max_x, b.max_y) }
+    }
+    box
+}
+
+priv fn onto(b: svg.BBox) -> page.Matrix { page.Matrix { a: b.max_x - b.min_x, d: b.max_y - b.min_y, e: b.min_x, f: b.min_y } }
+
+fn Art.clip_rule(a: Art, n: u32, look: Look, is_mask: bool) -> svg.FillRule {
+    let l = look.clone()
+    let o = Own {}
+    for k in a.nodes[n.to_u64()].kids { if a.nodes[k.to_u64()].name != "" { for (name, v) in sets_of(a.nodes, a.rules, k) { take(mut l, mut o, name, v) } } }
+    if is_mask { l.rule } else { l.clip_rule }
+}
+
+/// What a clip or a mask lets through. A mask counts as its shapes that aren't black, and each black one is
+/// a clip of its own in `dark`: all but that shape.
+fn Art.cover(a: Art, n: u32, look: Look, is_mask: bool, box: svg.BBox, mut dark: Vec<Vec<svg.PathCmd>>) -> Vec<svg.PathCmd> {
+    let node: view Node = a.nodes[n.to_u64()]
+    let m = turned(attr_of(node, "transform"))
+    if attr_of(node, if is_mask { "maskContentUnits" } else { "clipPathUnits" }) == "objectBoundingBox" && box.valid { m = page.concat(onto(box), m) }
+    let out: Vec<svg.PathCmd> = []
+    let l = Look { of_w: look.of_w, of_h: look.of_h }
+    let own = Own {}
+    if is_mask { for (name, v) in sets_of(a.nodes, a.rules, n) { take(mut l, mut own, name, v) } }
+    a.gather(n, l, m, is_mask, 0, mut out, mut dark)
+    if out.is_empty() { out.push(.Move { x: 0.0, y: 0.0 }); out.push(.Close) }
+    out
+}
+
+fn Art.gather(a: Art, n: u32, above: Look, m: page.Matrix, is_mask: bool, deep: u64, mut out: Vec<svg.PathCmd>, mut dark: Vec<Vec<svg.PathCmd>>) {
+    if deep > 8 || out.len() > 1000000 { return }
+    for k in a.nodes[n.to_u64()].kids {
+        let kid: view Node = a.nodes[k.to_u64()]
+        if kid.name == "" { continue }
+        let look = above.clone()
+        let own = Own {}
+        for (name, v) in sets_of(a.nodes, a.rules, k) { take(mut look, mut own, name, v) }
+        if own.gone { continue }
+        let here = if own.turn == "" { m } else { page.concat(m, turned(own.turn)) }
+        if kid.name == "g" { a.gather(k, look, here, is_mask, deep + 1, mut out, mut dark); continue }
+        if kid.name == "use" {
+            let at = page.concat(here, page.translate(len_of(kid, "x", look.of_w, look, 0.0), len_of(kid, "y", look.of_h, look, 0.0)))
+            if a.ids.get_cloned(id_in(attr_of(kid, "href"))) is .Some(t) { if shape_of(a.nodes[t.to_u64()], look) is .Some(p) { for c in moved(p.cmds, page.concat(at, turned(attr_of(a.nodes[t.to_u64()], "transform")))) { out.push(c) } } }
+            continue
+        }
+        let .Some(p) = shape_of(kid, look) else { continue }
+        if !is_mask { for c in moved(p.cmds, here) { out.push(c) }; continue }
+        let inks: Vec<(Ink, Vec<svg.PathCmd>)> = [(look.fill.clone(), p.cmds.clone())]
+        // Each line by itself, as where two cross would count twice.
+        let i: u64 = 0
+        while !(look.stroke is .None) && i < p.cmds.len() {
+            let one = svg.path_buf_new(8)
+            loop { one.cmds.push(p.cmds[i]); i += 1; if i == p.cmds.len() || p.cmds[i] is .Move { .. } { break } }
+            let edge = svg.path_buf_new(16)
+            let scratch = svg.stroke_scratch_new()
+            svg.expand_stroke(one, svg.StrokeStyle { width: look.width, cap: look.cap, join: look.join, miter_limit: look.miter }, look.width / 50.0, mut scratch, mut edge)
+            inks.push((look.stroke.clone(), edge.cmds.clone()))
+        }
+        for (ink, cmds) in inks {
+            if ink is .None || cmds.is_empty() { continue }
+            // A black one under all the others hides nothing.
+            if is_black(ink) && out.is_empty() { continue }
+            if is_black(ink) && dark.len() < 200 { let all = box_path(-1.0e6, -1.0e6, 2.0e6, 2.0e6); for c in moved(cmds, here) { all.push(c) }; dark.push(all) }
+            else if !is_black(ink) { for c in moved(cmds, here) { out.push(c) } }
+        }
+    }
+}
+
+priv fn is_black(i: Ink) -> bool { if i is .Color(c) { c.r < 40 && c.g < 40 && c.b < 40 } else { false } }
+
+priv fn faded(c: svg.Rgba8, alpha: f64) -> svg.Rgba8 { svg.Rgba8 { a: (c.a.to_f64() * alpha).round().to_u8(), ..c } }
+
+/// The paint for an ink, or none where nothing's painted.
+fn Art.paint(mut a: Art, ink: Ink, alpha: f64, look: Look, box: svg.BBox, mut book: layout.Book) -> Option<page.Paint> needs { layout.FontFiles } {
+    match ink {
+        .None => .None
+        .Color(c) => .Some(.Solid { color: faded(c, alpha) })
+        .Current => .Some(.Solid { color: faded(look.color, alpha) })
+        .Server(id, other) => {
+            if a.ids.get_cloned(id) is .Some(n) {
+                let kind = a.nodes[n.to_u64()].name.clone()
+                if kind == "pattern" { return a.tile(n, alpha, look, box, mut book) }
+                if kind == "linearGradient" || kind == "radialGradient" { return a.gradient(n, kind == "radialGradient", alpha, look, box) }
+            }
+            if other is .Some(c) { .Some(.Solid { color: faded(c, alpha) }) } else { .None }
+        }
+    }
+}
+
+/// The attribute, here or in what this one is made from.
+fn Art.from_chain(a: Art, n: u32, name: str) -> str {
+    let at = n
+    for _ in 0..8u64 {
+        let v = attr_of(a.nodes[at.to_u64()], name)
+        if v != "" { return v }
+        let .Some(next) = a.ids.get_cloned(id_in(attr_of(a.nodes[at.to_u64()], "href"))) else { return "" }
+        at = next
+    }
+    ""
+}
+
+/// Whichever of the chain has elements in it.
+fn Art.filled_one(a: Art, n: u32) -> u32 {
+    let at = n
+    for _ in 0..8u64 {
+        for k in a.nodes[at.to_u64()].kids { if a.nodes[k.to_u64()].name != "" { return at } }
+        let .Some(next) = a.ids.get_cloned(id_in(attr_of(a.nodes[at.to_u64()], "href"))) else { return at }
+        at = next
+    }
+    at
+}
+
+fn Art.chain_len(a: Art, n: u32, look: Look, name: str, of: f64, absent: f64) -> f64 { length(a.from_chain(n, name), of, look.size) ?? absent }
+
+fn Art.gradient(a: Art, n: u32, radial: bool, alpha: f64, look: Look, box: svg.BBox) -> Option<page.Paint> {
+    let stops: Vec<page.Stop> = []
+    let last = 0.0
+    for k in a.nodes[a.filled_one(n).to_u64()].kids {
+        if a.nodes[k.to_u64()].name != "stop" { continue }
+        let l = look.clone()
+        let o = Own {}
+        for (name, v) in sets_of(a.nodes, a.rules, k) { take(mut l, mut o, name, v) }
+        last = std.f64.max(share(attr_of(a.nodes[k.to_u64()], "offset"), 0.0), last)
+        stops.push(page.Stop { at: last, color: faded(o.stop, o.stop_alpha * alpha) })
+    }
+    if stops.is_empty() { return .None }
+    if stops.len() == 1 { return .Some(.Solid { color: stops[0].color }) }
+    let shared = a.from_chain(n, "gradientUnits") != "userSpaceOnUse"
+    if shared && (!box.valid || box.max_x <= box.min_x || box.max_y <= box.min_y) { return .Some(.Solid { color: stops[stops.len() - 1].color }) }
+    let m = turned(a.from_chain(n, "gradientTransform"))
+    if shared { m = page.concat(onto(box), m) }
+    let (w, h) = if shared { (1.0f64, 1.0f64) } else { (look.of_w, look.of_h) }
+    if radial {
+        let cx = a.chain_len(n, look, "cx", w, w / 2.0)
+        let cy = a.chain_len(n, look, "cy", h, h / 2.0)
+        return .Some(.Radial { x0: a.chain_len(n, look, "fx", w, cx), y0: a.chain_len(n, look, "fy", h, cy), r0: a.chain_len(n, look, "fr", w, 0.0), x1: cx, y1: cy, r1: a.chain_len(n, look, "r", (w + h) / 2.0, (w + h) / 4.0), stops: stops, extend_start: true, extend_end: true, m: m })
+    }
+    .Some(.Linear { x0: a.chain_len(n, look, "x1", w, 0.0), y0: a.chain_len(n, look, "y1", h, 0.0), x1: a.chain_len(n, look, "x2", w, w), y1: a.chain_len(n, look, "y2", h, 0.0), stops: stops, extend_start: true, extend_end: true, m: m })
+}
+
+fn Art.tile(mut a: Art, n: u32, alpha: f64, look: Look, box: svg.BBox, mut book: layout.Book) -> Option<page.Paint> needs { layout.FontFiles } {
+    if a.deep + 1 >= MAX_NESTED || a.doc.images.len() > 200 { return .None }
+    let shared = a.from_chain(n, "patternUnits") != "userSpaceOnUse"
+    if shared && !box.valid { return .None }
+    let (bw, bh) = (box.max_x - box.min_x, box.max_y - box.min_y)
+    let x = a.chain_len(n, look, "x", if shared { 1.0 } else { look.of_w }, 0.0)
+    let y = a.chain_len(n, look, "y", if shared { 1.0 } else { look.of_h }, 0.0)
+    let w = a.chain_len(n, look, "width", if shared { 1.0 } else { look.of_w }, 0.0)
+    let h = a.chain_len(n, look, "height", if shared { 1.0 } else { look.of_h }, 0.0)
+    if shared { x = box.min_x + x * bw; y = box.min_y + y * bh; w *= bw; h *= bh }
+    if !(w > 0.0) || !(h > 0.0) || w > 100000.0 || h > 100000.0 { return .None }
+    let zoom = std.f64.min(4.0, MAX_TILE / std.f64.max(w, h))
+    let before = std.mem.replace(mut a.out, page.Page { w: w, h: h })
+    a.deep += 8
+    let vb = numbers(a.from_chain(n, "viewBox"))
+    a.out.ops.push(.Concat { m: if vb.len() == 4 { fitted(vb, a.from_chain(n, "preserveAspectRatio"), w, h) } else if a.from_chain(n, "patternContentUnits") == "objectBoundingBox" { page.scale(bw, bh) } else { page.translate(-x, -y) } })
+    a.kids(a.filled_one(n), Look { of_w: look.of_w, of_h: look.of_h, fill_alpha: alpha, stroke_alpha: alpha }, mut book)
+    a.deep -= 8
+    let drawn = std.mem.replace(mut a.out, before)
+    let bits: Option<paint.Bitmap> = try paint.render_clear(drawn, a.doc, mut book.painter, zoom)
+    let .Some(b) = move bits else { return .None }
+    a.doc.images.push(page.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() })
+    .Some(.Tile { image: (a.doc.images.len() - 1).to_u32(), m: page.concat(turned(a.from_chain(n, "patternTransform")), page.concat(page.translate(x, y), page.scale(w, h))) })
+}
+
+fn Art.shape(mut a: Art, p: svg.PathBuf, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    if p.cmds.is_empty() { return }
+    let box = svg.path_bbox(p)
+    if a.paint(look.fill, look.fill_alpha, look, box, mut book) is .Some(ink) { a.out.ops.push(.Fill { cmds: p.cmds.clone(), rule: look.rule, paint: ink }) }
+    if look.width > 1.0e-6 { if a.paint(look.stroke, look.stroke_alpha, look, box, mut book) is .Some(ink) {
+        a.out.ops.push(.Stroke { cmds: p.cmds.clone(), style: svg.StrokeStyle { width: look.width, cap: look.cap, join: look.join, miter_limit: look.miter }, dash: look.dash.clone(), dash_at: look.dash_at, paint: ink })
+    } }
+    if look.start != "" || look.mid != "" || look.end != "" { a.heads(p, look, mut book) }
+}
+
+/// The arrowheads and dots at the corners of a line.
+fn Art.heads(mut a: Art, p: svg.PathBuf, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    // Each corner, and where the line comes from and goes to there.
+    let spots: Vec<(f64, f64, f64, f64, f64, f64)> = []
+    let (x, y, sx, sy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for c in p.cmds {
+        let (inx, iny, outx, outy, nx, ny) = match c {
+            .Move { x, y } => { sx = x; sy = y; (0.0f64, 0.0f64, 0.0f64, 0.0f64, x, y) }
+            .Line { x: tx, y: ty } => (tx - x, ty - y, tx - x, ty - y, tx, ty)
+            .Quad { cx, cy, x: tx, y: ty } => (tx - cx, ty - cy, cx - x, cy - y, tx, ty)
+            .Cubic { c1x, c1y, c2x, c2y, x: tx, y: ty } => (if tx == c2x && ty == c2y { tx - c1x } else { tx - c2x }, if tx == c2x && ty == c2y { ty - c1y } else { ty - c2y }, if c1x == x && c1y == y { c2x - x } else { c1x - x }, if c1x == x && c1y == y { c2y - y } else { c1y - y }, tx, ty)
+            .Close => (sx - x, sy - y, sx - x, sy - y, sx, sy)
+        }
+        if spots.len() > 0 { let k = spots.len() - 1; spots[k].4 = outx; spots[k].5 = outy }
+        spots.push((nx, ny, inx, iny, 0.0, 0.0))
+        x = nx
+        y = ny
+        if spots.len() > 5000 { return }
+    }
+    for i in 0..spots.len() {
+        let id = if i == 0 { look.start.clone() } else if i + 1 == spots.len() { look.end.clone() } else { look.mid.clone() }
+        if id == "" { continue }
+        let .Some(n) = a.ids.get_cloned(id) else { continue }
+        if a.nodes[n.to_u64()].name != "marker" { continue }
+        let (px, py, ix, iy, ox, oy) = spots[i]
+        let (il, ol) = ((ix * ix + iy * iy).sqrt(), (ox * ox + oy * oy).sqrt())
+        let (dx, dy) = ((if il > 0.0 { ix / il } else { 0.0 }) + if ol > 0.0 { ox / ol } else { 0.0 }, (if il > 0.0 { iy / il } else { 0.0 }) + if ol > 0.0 { oy / ol } else { 0.0 })
+        let node = a.nodes[n.to_u64()].clone()
+        let orient = attr_of(node, "orient")
+        let angle = if orient.starts_with("auto") { std.f64.atan2(dy, dx) * 180.0 / std.f64.PI + if i == 0 && orient == "auto-start-reverse" { 180.0 } else { 0.0 } } else { number(orient) ?? 0.0 }
+        let w = len_of(node, "markerWidth", look.of_w, look, 3.0)
+        let h = len_of(node, "markerHeight", look.of_h, look, 3.0)
+        let size = if attr_of(node, "markerUnits") == "userSpaceOnUse" { 1.0 } else { look.width }
+        let vb = numbers(attr_of(node, "viewBox"))
+        let fit = if vb.len() == 4 { fitted(vb, attr_of(node, "preserveAspectRatio"), w, h) } else { page.identity() }
+        let (rx, ry) = page.apply(fit, len_of(node, "refX", w, look, 0.0), len_of(node, "refY", h, look, 0.0))
+        a.out.ops.push(.Save)
+        a.out.ops.push(.Concat { m: page.concat(page.translate(px, py), page.concat(matrix(svg.tf_rotate_deg(angle)), page.scale(size, size))) })
+        a.out.ops.push(.Concat { m: page.concat(page.translate(-rx, -ry), fit) })
+        let l = Look { of_w: w, of_h: h, color: look.color }
+        let own = Own {}
+        for (k, v) in sets_of(a.nodes, a.rules, n) { take(mut l, mut own, k, v) }
+        if a.deep + 1 < MAX_NESTED { a.deep += 1; a.kids(n, l, mut book); a.deep -= 1 }
+        a.out.ops.push(.Restore)
+    }
+}
+
+/// Takes the box of a `viewBox` onto one `w` by `h`.
+priv fn fitted(vb: Vec<str>, how: str, w: f64, h: f64) -> page.Matrix {
+    let (x, y, vw, vh) = (number(vb[0]) ?? 0.0, number(vb[1]) ?? 0.0, number(vb[2]) ?? 0.0, number(vb[3]) ?? 0.0)
+    if !(vw > 0.0) || !(vh > 0.0) { return page.identity() }
+    let (zx, zy) = (w / vw, h / vh)
+    if how.contains("none") { return page.concat(page.scale(zx, zy), page.translate(-x, -y)) }
+    let z = if how.contains("slice") { std.f64.max(zx, zy) } else { std.f64.min(zx, zy) }
+    let ax = if how.contains("xMin") { 0.0 } else if how.contains("xMax") { 1.0 } else { 0.5 }
+    let ay = if how.contains("YMin") { 0.0 } else if how.contains("YMax") { 1.0 } else { 0.5 }
+    page.concat(page.translate((w - vw * z) * ax, (h - vh * z) * ay), page.concat(page.scale(z, z), page.translate(-x, -y)))
+}
+
+/// An `svg` inside another, or a `symbol`, in the size `given` or its own.
+fn Art.nested(mut a: Art, n: u32, look: Look, given: Option<(f64, f64)>, mut book: layout.Book) needs { layout.FontFiles } {
+    let node = a.nodes[n.to_u64()].clone()
+    let (w, h) = given ?? (len_of(node, "width", look.of_w, look, look.of_w), len_of(node, "height", look.of_h, look, look.of_h))
+    if given.is_none() { a.out.ops.push(.Concat { m: page.translate(len_of(node, "x", look.of_w, look, 0.0), len_of(node, "y", look.of_h, look, 0.0)) }) }
+    if attr_of(node, "overflow") != "visible" { a.out.ops.push(.Clip { cmds: box_path(0.0, 0.0, w, h), rule: .NonZero }) }
+    let l = look.clone()
+    l.of_w = w
+    l.of_h = h
+    let vb = numbers(attr_of(node, "viewBox"))
+    if vb.len() == 4 {
+        a.out.ops.push(.Concat { m: fitted(vb, attr_of(node, "preserveAspectRatio"), w, h) })
+        l.of_w = number(vb[2]) ?? w
+        l.of_h = number(vb[3]) ?? h
+    }
+    a.kids(n, l, mut book)
+}
+
+fn Art.used(mut a: Art, n: u32, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    let node = a.nodes[n.to_u64()].clone()
+    let .Some(t) = a.ids.get_cloned(id_in(attr_of(node, "href"))) else { return }
+    a.out.ops.push(.Concat { m: page.translate(len_of(node, "x", look.of_w, look, 0.0), len_of(node, "y", look.of_h, look, 0.0)) })
+    let kind = a.nodes[t.to_u64()].name.clone()
+    if kind == "symbol" || kind == "svg" {
+        if a.deep + 1 >= MAX_NESTED { return }
+        let l = look.clone()
+        let own = Own {}
+        for (k, v) in sets_of(a.nodes, a.rules, t) { take(mut l, mut own, k, v) }
+        a.deep += 1
+        a.nested(t, l, .Some((len_of(node, "width", look.of_w, look, look.of_w), len_of(node, "height", look.of_h, look, look.of_h))), mut book)
+        a.deep -= 1
+    } else { a.draw(t, look, mut book) }
+}
+
+/// A picture held in the file.
+fn Art.picture(mut a: Art, n: u32, look: Look) {
+    let node: view Node = a.nodes[n.to_u64()]
+    let src = attr_of(node, "href")
+    if look.hidden || !src.starts_with("data:") || a.doc.images.len() > 200 { return }
+    let .Some(comma) = place(src, ",") else { return }
+    if !src[0..comma].contains("base64") { return }
+    let packed = src[comma + 1..src.len()].clone().replace("\n", "").replace("\r", "").replace(" ", "").replace("\t", "")
+    let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(packed).view_of(), .Standard)
+    let .Some(b) = bytes else { return }
+    let got: Option<image.Image> = try image.decode(b.view_of(), image.Caps.default())
+    let .Some(i) = move got else { return }
+    let w = len_of(node, "width", look.of_w, look, i.w.to_f64())
+    let h = len_of(node, "height", look.of_h, look, i.h.to_f64())
+    let box: Vec<str> = ["0", "0", "${i.w}", "${i.h}"]
+    let m = page.concat(page.translate(len_of(node, "x", look.of_w, look, 0.0), len_of(node, "y", look.of_h, look, 0.0)), page.concat(fitted(box, attr_of(node, "preserveAspectRatio"), w, h), page.scale(i.w.to_f64(), i.h.to_f64())))
+    a.doc.images.push(page.Picture { w: i.w, h: i.h, rgba: i.pixels.clone() })
+    a.out.ops.push(.Image { image: (a.doc.images.len() - 1).to_u32(), m: m, alpha: look.fill_alpha })
+}

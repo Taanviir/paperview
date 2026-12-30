@@ -1,0 +1,209 @@
+/// Words in a picture.
+namespace svgpage
+
+/// A stretch of words in one look. With a place of its own it starts afresh there.
+struct Bit { words: str, look: Look, x: Option<f64> = .None, y: Option<f64> = .None, dx: f64 = 0.0, dy: f64 = 0.0 }
+
+priv const MAX_BITS: u64 = 20000
+
+/// The bits of a text element and the ones in it.
+fn Art.bits(a: Art, n: u32, look: Look, deep: u64, mut out: Vec<Bit>) {
+    let node: view Node = a.nodes[n.to_u64()]
+    let xs = numbers(attr_of(node, "x"))
+    let ys = numbers(attr_of(node, "y"))
+    let dxs = numbers(attr_of(node, "dx"))
+    let dys = numbers(attr_of(node, "dy"))
+    let first = true
+    for k in node.kids {
+        let kid: view Node = a.nodes[k.to_u64()]
+        if out.len() > MAX_BITS { return }
+        if kid.name != "" {
+            if deep > 16 || !(kid.name == "tspan" || kid.name == "a" || kid.name == "textPath") { continue }
+            let l = look.clone()
+            let own = Own {}
+            for (name, v) in sets_of(a.nodes, a.rules, k) { take(mut l, mut own, name, v) }
+            if own.gone { continue }
+            l.fill_alpha *= own.alpha
+            let from = out.len()
+            a.bits(k, l, deep + 1, mut out)
+            // A place given to this one counts for the first words in it.
+            if first && from < out.len() { set_place(mut out[from], xs, ys, dxs, dys, 0, look); first = false }
+            continue
+        }
+        let words = kid.words.replace("\r", "").replace("\t", " ")
+        words = if look.keep_blanks { words.replace("\n", " ") } else { squeezed(words, out.is_empty() || out[out.len() - 1].words.ends_with(" ")) }
+        if words == "" { continue }
+        if first && (xs.len() > 1 || ys.len() > 1) {
+            // Each letter has a place.
+            let i: u64 = 0
+            for c in words.chars() {
+                let one = ""
+                one.push_char(c)
+                let b = Bit { words: one, look: look.clone() }
+                set_place(mut b, xs, ys, dxs, dys, i, look)
+                out.push(move b)
+                i += 1
+            }
+            first = false
+            continue
+        }
+        let b = Bit { words: words, look: look.clone() }
+        if first { set_place(mut b, xs, ys, dxs, dys, 0, look); first = false }
+        out.push(move b)
+    }
+}
+
+priv fn set_place(mut b: Bit, xs: Vec<str>, ys: Vec<str>, dxs: Vec<str>, dys: Vec<str>, i: u64, l: Look) {
+    if i < xs.len() && b.x.is_none() { b.x = length(xs[i], l.of_w, l.size) }
+    if i < ys.len() && b.y.is_none() { b.y = length(ys[i], l.of_h, l.size) }
+    if i < dxs.len() { b.dx += length(dxs[i], l.of_w, l.size) ?? 0.0 }
+    if i < dys.len() { b.dy += length(dys[i], l.of_h, l.size) ?? 0.0 }
+}
+
+/// Runs of blanks as one, and none at the start when there's one before.
+priv fn squeezed(s: str, had: bool) -> str {
+    let out = ""
+    let blank = had
+    for part in s.replace("\n", " ").split(" ") {
+        if part != "" { if out != "" && !blank { out.push(" ") }; out.push(part); blank = false }
+        else if !blank { out.push(" "); blank = true }
+    }
+    out
+}
+
+/// The first of a list of fonts that's on this computer.
+priv fn family_of(l: Look, book: layout.Book) -> str {
+    let last = "sans-serif"
+    for f in l.family.split(",") {
+        let plain = f.replace("\"", "").replace("'", "")
+        let name = plain.trim()
+        let low = name.lower()
+        if low == "serif" || low == "monospace" { return low }
+        if low == "sans-serif" || low == "system-ui" || low == "ui-sans-serif" || low == "-apple-system" { return "sans-serif" }
+        if book.has(name) { return name.clone() }
+        if low.contains("mono") || low.contains("cour") || low.contains("consol") { last = "monospace" } else if low.contains("times") || low.contains("georgia") { last = "serif" }
+    }
+    last
+}
+
+/// The font can't be set at any size, so odd ones are drawn larger or smaller.
+priv fn scale_for(size: f64) -> f64 { if size >= 4.0 && size <= 300.0 { 1.0 } else { 24.0 / size } }
+
+priv fn style_of(l: Look, z: f64, book: layout.Book) -> layout.Style {
+    let c = match l.fill { .Color(c) => c, .Current => l.color, _ => svg.rgba_black() }
+    layout.Style { family: family_of(l, book), size: l.size * z, bold: l.bold, italic: l.italic, underline: if l.under { .Single } else { .None }, strike: l.struck, spacing: l.spacing * z, kerning: true, ligatures: l.spacing == 0.0, color: faded(c, l.fill_alpha) }
+}
+
+fn Art.text(mut a: Art, n: u32, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    if !(look.size > 0.0) { return }
+    let bits: Vec<Bit> = []
+    a.bits(n, look, 0, mut bits)
+    let (x, y) = (0.0f64, 0.0f64)
+    let i: u64 = 0
+    while i < bits.len() {
+        // Up to the next one with a place of its own goes together, and is anchored as one.
+        let end = i + 1
+        while end < bits.len() && bits[end].x.is_none() && bits[end].y.is_none() { end += 1 }
+        x = bits[i].x ?? x
+        y = bits[i].y ?? y
+        let z = scale_for(bits[i].look.size)
+        let sets: Vec<(layout.Lines, f64, f64, u64, f64)> = []
+        let wide = 0.0f64
+        let k = i
+        while k < end {
+            let to = k + 1
+            while to < end && bits[to].dx == 0.0 && bits[to].dy == 0.0 { to += 1 }
+            let p = layout.Para { align: .Left }
+            let all = ""
+            for m in k..to { if bits[m].look.hidden { continue }; p.text(if m + 1 == end && !bits[m].look.keep_blanks { bits[m].words.trim_end().clone() } else { bits[m].words.clone() }, style_of(bits[m].look, z, book)); all.push(bits[m].words) }
+            p.rtl = layout.reads_from_right(all) ?? false
+            let l = layout.set(p, 1000000.0, mut book)
+            let w = if l.lines.is_empty() { 0.0 } else { l.lines[0].width / z }
+            // Its line is measured without the blank it ends in.
+            if to < end && all.ends_with(" ") { w += bits[to - 1].look.size * 0.27 }
+            sets.push((move l, bits[k].dx, bits[k].dy, k, w))
+            wide += bits[k].dx + w
+            k = to
+        }
+        let anchor = bits[i].look.anchor
+        // Only a place across starts the line afresh.
+        if anchor == 1 { x -= wide / 2.0 } else if anchor == 2 { x -= wide }
+        for (l, dx, dy, at, w) in sets {
+            x += dx
+            y += dy
+            if l.lines.is_empty() { continue }
+            a.words(l, x, y + under(bits[at].look), w, z, bits[at].look, mut book)
+            x += w
+        }
+        i = end
+    }
+}
+
+/// How far below its point the letters' foot is.
+priv fn under(l: Look) -> f64 {
+    match l.base { "middle" | "central" => l.size * 0.33, "hanging" | "text-before-edge" | "text-top" | "before-edge" => l.size * 0.78, "text-after-edge" | "ideographic" | "text-bottom" => l.size * -0.21, _ => 0.0 }
+}
+
+/// Draws a line with the foot of its letters at `y`.
+fn Art.words(mut a: Art, l: layout.Lines, x: f64, y: f64, w: f64, z: f64, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    let sheet = page.Page { w: 0.0, h: 0.0 }
+    let line = l.lines[0]
+    let _ = layout.draw(l, 0, 1, x * z - line.x, y * z - line.ascent, mut sheet, .None)
+    // One that isn't filled is drawn in the colour of its edge.
+    let ink = if look.fill is .None { look.stroke.clone() } else { look.fill.clone() }
+    let paint: Option<page.Paint> = .None
+    if !(look.fill is .Color(_) || look.fill is .Current) {
+        paint = a.paint(ink, if look.fill is .None { look.stroke_alpha } else { look.fill_alpha }, look, svg.BBox { valid: true, min_x: x * z, min_y: (y - look.size) * z, max_x: (x + w) * z, max_y: (y + look.size * 0.25) * z }, mut book)
+        if paint.is_none() { return }
+    }
+    if z != 1.0 { a.out.ops.push(.Save); a.out.ops.push(.Concat { m: page.scale(1.0 / z, 1.0 / z) }) }
+    for op in sheet.ops {
+        if op is .Glyphs { run } { if paint is .Some(p) { a.out.ops.push(.Glyphs { run: page.GlyphRun { font: run.font, m: run.m, glyphs: run.glyphs.clone(), paint: p.clone() } }); continue } }
+        a.out.ops.push(op.clone())
+    }
+    if z != 1.0 { a.out.ops.push(.Restore) }
+}
+
+/// The words of a small web page inside a picture, as draw.io and Mermaid write their labels.
+fn Art.web_words(mut a: Art, n: u32, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    let node = a.nodes[n.to_u64()].clone()
+    let x = len_of(node, "x", look.of_w, look, 0.0)
+    let y = len_of(node, "y", look.of_h, look, 0.0)
+    let w = len_of(node, "width", look.of_w, look, 0.0)
+    let h = len_of(node, "height", look.of_h, look, 0.0)
+    let p = layout.Para {}
+    let own = Own {}
+    let l = look.clone()
+    l.fill = .Current
+    a.web_bits(n, l, 0, book, mut p, mut own)
+    if own.back is .Some(c) { a.out.ops.push(.Fill { cmds: box_path(x, y, w, h), rule: .NonZero, paint: .Solid { color: c } }) }
+    if p.pieces.is_empty() || !(w > 0.0) { return }
+    // A letter's width more, so a label that fitted in the browser's font doesn't break here.
+    let room = w + look.size
+    let s = layout.set(p, room, mut book)
+    let top = if own.middle || p.align == .Center { y + (h - s.height()) / 2.0 } else { y }
+    let sheet = page.Page { w: 0.0, h: 0.0 }
+    let _ = layout.draw(s, 0, s.lines.len(), if p.align == .Center { x - look.size / 2.0 } else { x }, top, mut sheet, .None)
+    for op in sheet.ops { a.out.ops.push(op.clone()) }
+}
+
+fn Art.web_bits(a: Art, n: u32, above: Look, deep: u64, book: layout.Book, mut p: layout.Para, mut around: Own) {
+    for k in a.nodes[n.to_u64()].kids {
+        let kid: view Node = a.nodes[k.to_u64()]
+        if p.pieces.len() > 2000 || deep > 40 { return }
+        let some = p.pieces.len() > 0
+        if kid.name == "" { let t = squeezed(kid.words, !some); if t != "" { p.text(t, style_of(above, 1.0, book)) }; continue }
+        if kid.name == "style" || kid.name == "script" { continue }
+        let l = above.clone()
+        if kid.name == "b" || kid.name == "strong" { l.bold = true }
+        if kid.name == "i" || kid.name == "em" { l.italic = true }
+        let own = Own {}
+        for (name, v) in sets_of(a.nodes, a.rules, k) { if name != "fill" { take(mut l, mut own, name, v) } }
+        if own.gone || l.hidden { continue }
+        if own.back.is_some() && !some { around.back = own.back }
+        if own.middle { around.middle = true }
+        if l.anchor == 1 { p.align = .Center } else if l.anchor == 2 { p.align = .Right }
+        if some && (kid.name == "br" || kid.name == "div" || kid.name == "p" || kid.name == "li") { p.text("\n", style_of(l, 1.0, book)) }
+        a.web_bits(k, l, deep + 1, book, mut p, mut around)
+    }
+}

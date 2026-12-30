@@ -35,6 +35,11 @@ pub struct Editor {
     /// Changes made together have the same number, and are undone together. 0 is by itself.
     pub group: u64 = 0
     priv groups: u64 = 0
+    /// In code: what a line ends with when the next one goes further in, and the signs that come in pairs.
+    pub opens: str = ""
+    pub pairs: str = ""
+    /// How many closing signs after the caret came by themselves, and are typed over.
+    priv closers: u64 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -427,6 +432,7 @@ priv fn Editor.going(e: Editor, from: Pos, go: Go) -> Pos {
 }
 
 pub fn Editor.go(mut e: Editor, go: Go, select: bool) {
+    e.closers = 0
     if e.others.len() > 0 { if go == .Top || go == .Bottom { e.one_caret() } else { e.each_caret(go, select); return } }
     e.go_one(go, select)
 }
@@ -449,6 +455,7 @@ priv fn Editor.go_one(mut e: Editor, go: Go, select: bool) {
 }
 
 pub fn Editor.put(mut e: Editor, p: Pos, select: bool) {
+    e.closers = 0
     e.caret = p
     if !select { e.anchor = p }
     e.aim = .None
@@ -462,12 +469,74 @@ pub fn Editor.delete(mut e: Editor, go: Go) {
         e.replace("", false)
         return
     }
-    if e.caret == e.anchor { e.anchor = e.going(e.caret, go) }
+    if e.caret == e.anchor {
+        e.anchor = e.going(e.caret, go)
+        // The closing sign that came with this one goes with it.
+        let s = e.lines[e.caret.line].clone()
+        if go == .Left && e.closers > 0 && e.anchor.line == e.caret.line && s[e.caret.at..s.len()].starts_with(closing(s[e.anchor.at..e.caret.at].clone())) { e.caret.at += 1; e.closers -= 1 }
+    }
     e.replace("", false)
 }
 
-/// A new line starts as far in as the one before it.
+/// The sign that closes what `c` opens, or a letter that's never typed.
+priv fn closing(c: str) -> str { match c { "(" => ")", "[" => "]", "{" => "}", "\"" | "'" | "`" => c.clone(), _ => "\n" } }
+
+priv fn begins(s: str, any: str) -> bool { s != "" && s.byte(0) < 128 && any.contains(s[0..1]) }
+
+/// Puts in what's typed. In code, brackets and quotes come in pairs.
+pub fn Editor.typed(mut e: Editor, text: str) {
+    let (a, b) = e.span()
+    let s = e.lines[b.line].clone()
+    let after = s[b.at..s.len()].clone()
+    if e.pairs == "" || text.len() != 1 || e.others.len() > 0 { e.replace(text, true); return }
+    if a == b && e.closers > 0 && after.starts_with(text) && ")]}\"'`".contains(text) {
+        e.closers -= 1
+        e.caret = Pos { at: a.at + 1, ..a }
+        e.anchor = e.caret
+        return
+    }
+    if a == b && ")]}".contains(text) && a.at > 0 && s[0..a.at].trim() == "" {
+        // On a line of its own it goes back out.
+        e.anchor = Pos { at: 0, ..a }
+        e.replace_one("${s[std.num.min(unindent(s, e.unit), a.at)..a.at]}$text", false)
+        return
+    }
+    if e.pairs.contains(text) {
+        let close = closing(text)
+        if a != b {
+            let inner = e.selected()
+            e.replace_one("$text$inner$close", false)
+            e.anchor = Pos { at: a.at + 1, ..a }
+            e.caret = Pos { at: e.caret.at - 1, ..e.caret }
+            return
+        }
+        // Not before a word, and a quote not after one: that's an apostrophe or the end of a string.
+        let room = after == "" || begins(after, " \t)]},;:>")
+        if room && !(close == text && a.at > 0 && (wordy(s.byte(a.at - 1)) || s[0..a.at].ends_with(text))) {
+            e.replace_one("$text$close", true)
+            e.caret = Pos { at: a.at + 1, ..a }
+            e.anchor = e.caret
+            e.closers += 1
+            return
+        }
+    }
+    e.replace(text, true)
+}
+
+/// A new line starts as far in as the one before it, or further after what opens a block.
 pub fn Editor.enter(mut e: Editor) {
+    let (a, b) = e.span()
+    let s = e.lines[b.line]
+    if e.others.is_empty() && e.deeper(a) && begins(s[b.at..s.len()].trim().clone(), ")]}") {
+        let lead = e.lead()
+        let out = lead[0..lead.len() - e.unit.len()].clone()
+        e.replace_one("\n$lead\n$out", false)
+        e.caret = Pos { line: a.line + 1, at: lead.len() }
+        e.anchor = e.caret
+        e.closers = 0
+        return
+    }
+    e.closers = 0
     if e.others.len() > 0 { e.everywhere({ mut e => e.replace_one("\n${e.lead()}", false) }); return }
     e.replace_one("\n${e.lead()}", true)
 }
@@ -477,7 +546,13 @@ priv fn Editor.lead(e: Editor) -> str {
     let s = e.lines[a.line]
     let i: u64 = 0
     while i < a.at && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
-    s[0..i].clone()
+    if e.deeper(a) { "${s[0..i]}${e.unit}" } else { s[0..i].clone() }
+}
+
+/// The line opens a block before `at`.
+priv fn Editor.deeper(e: Editor, at: Pos) -> bool {
+    let before = e.lines[at.line][0..at.at].trim_end()
+    before != "" && e.opens.contains(before[before.floor_char_boundary(before.len() - 1)..before.len()])
 }
 
 /// Moves the selected lines in or out, or puts in a tab. Files that use spaces get spaces.

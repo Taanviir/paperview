@@ -21,6 +21,8 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open.
 
+GIFs play. A moving WebP or PNG shows its first picture. Blurs and soft shadows in an SVG are left out.
+
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
 
 ## Finding files
@@ -208,7 +210,10 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 | Alt+↑ Alt+↓ | Move the line |
 | Ctrl+/ | Comment the line out, or back in |
 | Tab, Shift+Tab | Indent, and back |
+| Enter | New line, as far in as this one. In code, further in after an opening bracket |
 | Alt+Z | Wrap long lines |
+
+In code, a bracket or quote you open is closed for you, and typing the closing one goes past it. With something selected, it goes around that.
 
 ## Code
 
