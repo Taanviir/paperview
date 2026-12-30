@@ -86,3 +86,18 @@ test "an Office file with a password is told by what's in it" {
     for c in b"xxEncryptedPackage" { b.push(c); b.push(0) }
     assert is_locked(b) && !is_locked(b.view_of()[..20]) && !is_locked(b"PK")
 }
+
+test "a picture and a heading are found by the coded names a link has" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs } {
+        let dot = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] }) catch { _ => [] }
+        let _: Option<()> = try std.sys.Fs.make_dir_all("/notes")
+        let _: Option<()> = try std.sys.Fs.write("/notes/my pic.png", dot)
+        provide { Beside("/notes", Places {}) } { assert textpage.Pictures.load("my%20pic.png").is_some() && textpage.Pictures.load("other.png").is_none() }
+    }
+    let s = State { places: [("ال", 0, 0.0)] }
+    s.scroll = 77.0
+    follow_link(mut s, "#none")
+    assert s.scroll == 77.0
+    follow_link(mut s, "#%D8%A7%D9%84")
+    assert s.scroll != 77.0
+}

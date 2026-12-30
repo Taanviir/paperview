@@ -1,116 +1,135 @@
-/// Mermaid diagrams. Flowcharts and sequences are here, with the boxes and arrows that states,
-/// classes and tables share; `mermaid_*.blood` has the rest. Any other kind, or one with something
-/// in it that isn't understood, stays as its code.
+/// Mermaid diagrams. Flowcharts are here, with the boxes and arrows that states, classes and tables
+/// share; `mermaid_*.blood` has the rest. Any other kind, or one with something in it that isn't
+/// understood, stays as its code.
 namespace textpage
 
 priv const LABEL: f64 = 9.75
 priv const LABEL_LINE: f64 = 13.0
 priv const WIDEST_LABEL: f64 = 150.0
 
-@derive(Copy, Eq)
-priv enum Shape { Box, Round, Pill, Circle, Diamond, Hexagon, Store, Double, Start, End, Bar, Paper }
-
-priv struct Spot { name: str, label: str, shape: Shape = .Box, group: Option<u64> = .None, w: f64 = 0.0, h: f64 = 0.0, rank: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, bend: bool = false, parts: Vec<Vec<str>> = [] }
+priv struct Spot { name: str, label: str, shape: Shape = .Box, group: Option<u64> = .None, w: f64 = 0.0, h: f64 = 0.0, rank: u64 = 0, x: f64 = 0.0, y: f64 = 0.0, bend: bool = false, parts: Vec<Vec<str>> = [], classes: Vec<str> = [], inner: Vec<Chart> = [], tint: Tint = Tint {} }
 
 @derive(Copy, Eq)
 priv enum Head { None, Arrow, Cross, Dot, Triangle, Solid, Hollow, One, MaybeOne, Many, MaybeMany }
 
-priv struct Edge { from: u64, to: u64, label: str, dashed: bool, thick: bool, hidden: bool = false, head: Head, tail: Head, path: Vec<u64> = [], back: bool = false, near: (str, str) }
+priv struct Edge { from: u64, to: u64, label: str, dashed: bool, thick: bool, hidden: bool = false, head: Head, tail: Head, path: Vec<u64> = [], back: bool = false, near: (str, str), tint: Tint = Tint {} }
 
-priv struct Chart { spots: Vec<Spot> = [], edges: Vec<Edge> = [], groups: Vec<(str, Option<u64>)> = [], sideways: bool = false, reversed: bool = false }
+/// What a flowchart and the like come to. `ways` has the direction a group asks for itself, as
+/// sideways and reversed, and `ties` the names of arrows.
+priv struct Chart { spots: Vec<Spot> = [], edges: Vec<Edge> = [], groups: Vec<(str, Option<u64>)> = [], sideways: bool = false, reversed: bool = false, ways: Vec<Option<(bool, bool)>> = [], ties: Vec<str> = [], wardrobe: Wardrobe = Wardrobe {}, tints: Vec<Tint> = [] }
 
-/// The diagram as a page of its own size.
-fn diagram(code: str, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
-    let lines: Vec<str> = []
-    let raws: Vec<str> = []
-    // Settings between two `---` lines come before the diagram.
-    let above = code.trim().starts_with("---")
-    let marks: u64 = 0
-    for raw in code.split("\n") {
-        let l = raw.trim()
-        if above && marks < 2 { if l == "---" { marks += 1 }; continue }
-        if l != "" && !l.starts_with("%%") { lines.push(l.clone()); raws.push(raw.clone()) }
-    }
-    if lines.is_empty() || lines.len() > 600 { return .None }
-    let first = lines[0].clone()
-    if first.starts_with("graph") || first.starts_with("flowchart") {
-        let .Some(c) = read_chart(lines) else { return .None }
-        return draw_chart(c, look, mut book)
-    }
-    if first.starts_with("sequenceDiagram") { return sequence(lines, look, mut book) }
-    if first.starts_with("stateDiagram") { let .Some(c) = read_states(lines) else { return .None }; return draw_chart(c, look, mut book) }
-    if first.starts_with("classDiagram") { let .Some(c) = read_classes(lines) else { return .None }; return draw_chart(c, look, mut book) }
-    if first.starts_with("erDiagram") { let .Some(c) = read_tables(lines) else { return .None }; return draw_chart(c, look, mut book) }
-    if first == "pie" || first.starts_with("pie ") { return pie(lines, look, mut book) }
-    if first == "mindmap" { return mindmap(raws, look, mut book) }
-    if first == "timeline" || first.starts_with("timeline ") { return timeline(lines, look, mut book) }
-    if first == "journey" { return journey(lines, look, mut book) }
-    if first.starts_with("gitGraph") { return git_graph(lines, look, mut book) }
-    if first == "quadrantChart" { return quadrant(lines, look, mut book) }
-    if first == "xychart-beta" || first == "xychart" { return xy_chart(lines, look, mut book) }
-    if first == "gantt" { return gantt(lines, look, mut book) }
-    .None
+/// `LR` and the like, as sideways and reversed.
+priv fn way_of(s: str) -> Option<(bool, bool)> {
+    match s { "TB" | "TD" | "v" => .Some((false, false)), "BT" | "^" => .Some((false, true)), "LR" | ">" => .Some((true, false)), "RL" | "<" => .Some((true, true)), _ => .None }
 }
 
-priv fn clean_label(s: str) -> str {
-    let t = s.trim().clone()
-    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { t = t[1..t.len() - 1].clone() }
-    t.replace("<br/>", "\n").replace("<br>", "\n").replace("<br />", "\n").replace("\\n", "\n").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("#quot;", "\"").replace("`", "").replace("**", "")
-}
-
-priv fn read_chart(lines: Vec<str>) -> Option<Chart> {
+priv fn read_chart(mut source: Source) -> Option<Chart> {
     let c = Chart {}
     // The first line may go on after the direction: `graph LR; A --> B`.
-    let all = lines.clone()
-    let cut: Option<u64> = try lines[0].find(";")
-    if cut is .Some(k) { all[0] = lines[0][k + 1..lines[0].len()].clone(); let _: Option<()> = try all.insert(0, lines[0][0..k].clone()) }
-    let head: Vec<str> = []
-    for w in all[0].split(" ") { if w != "" { head.push(w.clone()) } }
-    if head.len() > 1 { c.sideways = head[1] == "LR" || head[1] == "RL"; c.reversed = head[1] == "RL" || head[1] == "BT" }
+    let first = statements(source.lines[0], true)
+    let head = words_of(first[0])
+    if head.len() > 1 { if way_of(head[1]) is .Some(w) { c.sideways = w.0; c.reversed = w.1 } }
     let inside: Vec<u64> = []
     let homes: Vec<str> = []
-    for i in 1..all.len() {
-        for part in statements(all[i]) {
+    for i in 0..source.lines.len() {
+        source.at = i
+        let parts = if i == 0 { first.slice(1, first.len()) } else { statements(source.lines[i], true) }
+        for part in parts {
             let s = part.trim()
             if s == "" { continue }
+            let group: Option<u64> = if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }
             if s == "end" { if inside.try_pop().is_none() { return .None }; continue }
             if s.starts_with("subgraph") {
                 let rest = s[8..s.len()].trim().clone()
-                let open: Option<u64> = try rest.find("[")
+                let open: Option<u64> = if rest.starts_with("\"") { .None } else { try rest.find("[") }
                 let title = if open is .Some(k) { if rest.ends_with("]") { rest[k + 1..rest.len() - 1].clone() } else { rest.clone() } } else { rest.clone() }
-                c.groups.push((clean_label(title), if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }))
+                c.groups.push((clean_label(title), group))
+                c.ways.push(.None)
                 homes.push(if open is .Some(k) { rest[0..k].trim().clone() } else { clean_label(rest) })
                 inside.push(c.groups.len() - 1)
                 continue
             }
-            let skip = false
-            for word in ["style ", "classDef ", "class ", "linkStyle ", "click ", "direction ", "accTitle", "accDescr"] { if s.starts_with(word) { skip = true } }
-            if skip { continue }
-            if !read_statement(mut c, s, if inside.is_empty() { .None } else { .Some(inside[inside.len() - 1]) }) { return .None }
+            if s.starts_with("direction ") && !is_arrow(s[10..]) {
+                let way = way_of(s[10..].trim().clone())
+                if group is .Some(g) { c.ways[g] = way } else if way is .Some(w) { c.sideways = w.0; c.reversed = w.1 }
+                continue
+            }
+            if c.wardrobe.read(s, false) || is_styling(s) || s.starts_with("class ") && !is_arrow(s[6..]) { continue }
+            if !read_statement(mut c, s, group) { return .None }
         }
     }
+    if !inside.is_empty() { return .None }
+    source.at = source.lines.len()
     if c.spots.len() > 300 || c.edges.len() > 600 || c.groups.len() > 300 { return .None }
+    dress(mut c, homes)
+    tuck_groups(mut c, homes)
     enter_groups(mut c, homes)
     fits(c)
 }
 
-/// The parts of a line between semicolons, but not those in quotes or at the end of an entity.
-priv fn statements(line: str) -> Vec<str> {
+/// Whether a box is in a group. One that stands for a group itself is in the groups around that.
+priv fn lies_in(c: Chart, homes: Vec<str>, k: u64, g: u64) -> bool {
+    for h in 0..homes.len() { if homes[h] == c.spots[k].name { return h != g && in_group(c, .Some(h), g) } }
+    in_group(c, c.spots[k].group, g)
+}
+
+/// A group with a direction of its own is laid out by itself, and stands in the rest as one box.
+/// As in the original, that's only when no arrow goes from inside it to outside.
+priv fn tuck_groups(mut c: Chart, homes: Vec<str>) {
+    for back in 0..c.groups.len() {
+        let g = c.groups.len() - 1 - back
+        let .Some(way) = c.ways[g] else { continue }
+        if way == (c.sideways, c.reversed) || depth_of(c, g) > 12 { continue }
+        let inside = [lies_in(c, homes, k, g) for k in 0..c.spots.len()]
+        let alone = true
+        for e in c.edges { if inside[e.from] != inside[e.to] { alone = false } }
+        if !alone || !inside.contains(true) { continue }
+        let sub = Chart { sideways: way.0, reversed: way.1, groups: c.groups.clone(), ways: [.None for _ in 0..c.groups.len()], tints: c.tints.clone() }
+        sub.groups[g].1 = .None
+        let rest: Vec<Spot> = []
+        // Where each box is now, in the one or in the other.
+        let to: Vec<u64> = []
+        for k in 0..c.spots.len() {
+            if inside[k] { to.push(sub.spots.len()); sub.spots.push(c.spots[k].clone()) } else { to.push(rest.len()); rest.push(c.spots[k].clone()) }
+        }
+        for k in 0..sub.spots.len() { if sub.spots[k].group == .Some(g) { sub.spots[k].group = .None } }
+        let edges: Vec<Edge> = []
+        for e in c.edges { let moved = Edge { from: to[e.from], to: to[e.to], ..e.clone() }; if inside[e.from] { sub.edges.push(moved) } else { edges.push(moved) } }
+        enter_groups(mut sub, homes)
+        c.spots = move rest
+        c.edges = move edges
+        let k = spot_named(mut c, homes[g], c.groups[g].0.clone(), .Box, .None)
+        c.spots[k].group = c.groups[g].1
+        c.spots[k].label = c.groups[g].0.clone()
+        c.spots[k].inner = [sub]
+        if g < c.tints.len() { c.spots[k].tint = c.tints[g] }
+    }
+}
+
+priv fn depth_of(c: Chart, g: u64) -> u64 {
+    let n: u64 = 0
+    let at = c.groups[g].1
+    while at is .Some(x) { n += 1; at = c.groups[x].1; if n > 300 { break } }
+    n
+}
+
+/// The parts of a line between semicolons, but not those at the end of an entity, or in quotes when
+/// `quotes` count.
+priv fn statements(line: str, quotes: bool) -> Vec<str> {
     let out: Vec<str> = []
     let b = std.bytes.of_str(line)
     let s = b.view_of()
     let from: u64 = 0
     let i: u64 = 0
     while i < s.len() {
-        if s[i] == '"' {
+        if s[i] == '"' && quotes {
             let end = std.bytes.find_byte(s, i + 1, s.len(), '"')
             // A quote that is never closed is an ordinary sign, and so are any after it.
             if end < s.len() { i = end }
         } else if s[i] == ';' {
             let before: view str = line[from..i]
-            let entity = false
-            for x in ["&amp", "&lt", "&gt", "#quot"] { if before.ends_with(x) { entity = true } }
-            if !entity { out.push(line[from..i].clone()); from = i + 1 }
+            // `#999;` is a colour where colours are set.
+            if !ends_entity(before) || is_styling(before.trim()) { out.push(line[from..i].clone()); from = i + 1 }
         }
         i += 1
     }
@@ -127,6 +146,7 @@ priv fn read_statement(mut c: Chart, text: str, group: Option<u64>) -> bool {
     let i: u64 = 0
     let before: Vec<u64> = []
     let link: Option<Edge> = .None
+    for t in c.ties { if text.starts_with("$t@{") { return true } }
     loop {
         let here: Vec<u64> = []
         loop {
@@ -138,6 +158,10 @@ priv fn read_statement(mut c: Chart, text: str, group: Option<u64>) -> bool {
         }
         if link is .Some(e) { for a in before { for z in here { c.edges.push(Edge { from: a, to: z, ..e.clone() }) } } }
         if i >= s.len() { return true }
+        // `e1@-->`: a name for the arrow.
+        let tie = i
+        while tie < s.len() && (is_id(s[tie]) || s[tie] == '_') { tie += 1 }
+        if tie > i && has(s, tie, "@") { c.ties.push(std.text.from_utf8_lossy(s[i..tie])); i = tie + 1 }
         let got = read_link(s, mut i)
         if got.is_none() { return false }
         link = got
@@ -152,30 +176,67 @@ priv fn read_spot_at(mut c: Chart, s: [u8], mut i: u64, group: Option<u64>) -> O
     if i == from { return .None }
     let name = std.text.from_utf8_lossy(s[from..i])
     let label: Option<str> = .None
-    let shape: Shape = .Box
-    let forms: Vec<(str, str, Shape)> = [("([", "])", Shape.Pill), ("[[", "]]", Shape.Double), ("[(", ")]", Shape.Store), ("(((", ")))", Shape.Circle), ("((", "))", Shape.Circle), ("{{", "}}", Shape.Hexagon), ("[/", "/]", Shape.Box), ("[\\", "\\]", Shape.Box), ("[", "]", Shape.Box), ("(", ")", Shape.Round), ("{", "}", Shape.Diamond), (">", "]", Shape.Box)]
+    let shape: Option<Shape> = .None
+    let forms: Vec<(str, str, Shape)> = [("([", "])", Shape.Pill), ("[[", "]]", Shape.Double), ("[(", ")]", Shape.Store), ("(((", ")))", Shape.Rings), ("((", "))", Shape.Circle), ("{{", "}}", Shape.Hexagon), ("[/", "/]", Shape.Lean), ("[/", "\\]", Shape.Trap), ("[\\", "\\]", Shape.LeanBack), ("[\\", "/]", Shape.TrapDown), ("[", "]", Shape.Box), ("(", ")", Shape.Round), ("{", "}", Shape.Diamond), (">", "]", Shape.Flag)]
+    if has(s, i, "@{") {
+        // Its closing sign is after what's in quotes.
+        let end = i + 2
+        while end < s.len() && s[end] != '}' { if s[end] == '"' { end = std.bytes.find_byte(s, end + 1, s.len(), '"') }; end += 1 }
+        if end >= s.len() { return .None }
+        let about = std.text.from_utf8_lossy(s[i + 2..end])
+        let kind = fact(about, "shape")
+        if kind != "" { let .Some(x) = shape_named(kind.lower()) else { return .None }; shape = .Some(x) }
+        else if fact(about, "icon") != "" || fact(about, "img") != "" { shape = .Some(.Words) }
+        let words = fact(about, "label")
+        if words != "" { label = .Some(clean_label(words)) }
+        i = end + 1
+    }
     for (open, close, kind) in forms {
-        if !std.bytes.starts_with(s[i..s.len()], std.bytes.of_str(open).view_of()) { continue }
+        if label.is_some() || !has(s, i, open) { continue }
         let k = i + open.len()
         let quoted = k < s.len() && s[k] == '"'
         let end = k
         if quoted { end += 1; while end < s.len() && s[end] != '"' { end += 1 } }
-        while end < s.len() && !std.bytes.starts_with(s[end..s.len()], std.bytes.of_str(close).view_of()) { end += 1 }
-        if end >= s.len() { return .None }
+        while end < s.len() && !has(s, end, close) { if close.len() == 2 && s[end] == ']' && open.byte(0) == '[' && open != "[[" { end = s.len(); break }; end += 1 }
+        // `[/a]` and `[/a\]` start the same.
+        if end >= s.len() { if open == "[/" || open == "[\\" { continue }; return .None }
         label = .Some(clean_label(std.text.from_utf8_lossy(s[k..end])))
-        shape = kind
+        shape = .Some(kind)
         i = end + close.len()
         break
     }
-    if i + 2 < s.len() && s[i] == ':' && s[i + 1] == ':' && s[i + 2] == ':' { i += 3; while i < s.len() && (is_id(s[i]) || s[i] == '_') { i += 1 } }
+    let class = ""
+    if has(s, i, ":::") { i += 3; let start = i; while i < s.len() && (is_id(s[i]) || s[i] == '_' || s[i] == '-' && i + 1 < s.len() && is_id(s[i + 1])) { i += 1 }; class = std.text.from_utf8_lossy(s[start..i]) }
     for k in 0..c.spots.len() {
         if c.spots[k].name != name { continue }
-        if label is .Some(l) { c.spots[k].label = l.clone(); c.spots[k].shape = shape }
+        if label is .Some(l) { c.spots[k].label = l.clone() }
+        if shape is .Some(x) { c.spots[k].shape = x }
+        if class != "" { c.spots[k].classes.push(class) }
         if c.spots[k].group.is_none() { c.spots[k].group = group }
         return .Some(k)
     }
-    c.spots.push(Spot { name: name.clone(), label: label ?? name, shape: shape, group: group })
+    c.spots.push(Spot { name: name.clone(), label: label ?? name, shape: shape ?? .Box, group: group, classes: if class == "" { [] } else { [class] } })
     .Some(c.spots.len() - 1)
+}
+
+priv fn has(s: [u8], i: u64, what: str) -> bool { i <= s.len() && std.bytes.starts_with(s[i..], std.bytes.of_str(what).view_of()) }
+
+/// One value of `shape: x, label: "y, z"`.
+priv fn fact(about: str, name: str) -> str {
+    let i: u64 = 0
+    while i < about.len() {
+        let from = i
+        while i < about.len() && !holds(":,\"", about.byte(i)) { i += 1 }
+        let key = about[from..i].trim().replace("\"", "")
+        if i >= about.len() || about.byte(i) != ':' { i += 1; continue }
+        i = blank(about, i + 1, about.len())
+        let start = i
+        let quoted = has_at(about, i, "\"")
+        let to = if quoted { std.bytes.find_byte(about, i + 1, about.len(), '"') } else { std.bytes.find_byte(about, i, about.len(), ',') }
+        if key == name { return about[(if quoted { start + 1 } else { start })..to].trim().clone() }
+        i = to + 1
+    }
+    ""
 }
 
 priv fn is_id(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b >= 128 }
@@ -191,7 +252,7 @@ priv fn read_link(s: [u8], mut i: u64) -> Option<Edge> {
     if i - from < 2 { return .None }
     for k in from..i { if s[k] == '.' { e.dashed = true }; if s[k] == '=' { e.thick = true } }
     e.hidden = s[from] == '~'
-    let ends = i >= s.len() || s[i] == '>' || s[i] == '|' || i - from > 2 && !(e.dashed && i - from == 2)
+    let ends = i >= s.len() || holds("|>xo", s[i]) || i - from > 2 && !(e.dashed && i - from == 2)
     if !ends && (i - from == 2) {
         // `-- words -->`: the line goes on after them.
         let start = i
@@ -206,7 +267,7 @@ priv fn read_link(s: [u8], mut i: u64) -> Option<Edge> {
     }
     if i < s.len() {
         if s[i] == '>' { e.head = .Arrow; i += 1 }
-        else if (s[i] == 'x' || s[i] == 'o') && i + 1 < s.len() && s[i + 1] == ' ' { e.head = if s[i] == 'x' { .Cross } else { .Dot }; i += 1 }
+        else if s[i] == 'x' || s[i] == 'o' { e.head = if s[i] == 'x' { .Cross } else { .Dot }; i += 1 }
     }
     space_over(s, mut i)
     if i < s.len() && s[i] == '|' {
@@ -221,7 +282,15 @@ priv fn read_link(s: [u8], mut i: u64) -> Option<Edge> {
 
 priv fn label_lines(text: str, color: svg.Rgba8, bold: bool, room: f64, mut book: layout.Book) -> (layout.Lines, f64, f64) needs { layout.FontFiles } {
     let p = layout.Para { align: .Center, spacing: .Exactly(LABEL_LINE) }
-    p.text(text, layout.Style { family: WORD_FAMILY, size: LABEL, color: color, bold: bold })
+    let strong = bold
+    let slanted = false
+    let from: u64 = 0
+    for i in 0..=text.len() {
+        if i < text.len() && text.byte(i) > 2 { continue }
+        if i > from || text == "" { p.text(text[from..i], layout.Style { family: WORD_FAMILY, size: LABEL, color: color, bold: strong, italic: slanted }) }
+        if i < text.len() { if text.byte(i) == 1 { strong = !strong } else { slanted = !slanted } }
+        from = i + 1
+    }
     let natural = layout.set(p, room, mut book)
     let w = 0.0f64
     for l in natural.lines { w = std.f64.max(w, l.width) }
@@ -276,25 +345,22 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
     let c = chart.clone()
     let labels: Vec<(layout.Lines, f64, f64)> = []
     let held: Vec<Vec<Vec<(layout.Lines, f64, f64)>>> = []
+    let within: Vec<Option<page.Page>> = []
     for i in 0..c.spots.len() {
-        let l = label_lines(c.spots[i].label, look.text, c.spots[i].parts.len() > 0, WIDEST_LABEL, mut book)
-        let w = std.f64.max(l.1 + 22.0, 40.0)
-        let h = l.2 + 15.0
-        match c.spots[i].shape {
-            .Diamond => { let side = l.1 * 0.72 + l.2 * 0.9 + 26.0; w = side * 1.25; h = side }
-            .Circle => { w = std.f64.max(std.f64.sqrt(l.1 * l.1 + l.2 * l.2) + 14.0, 32.0); h = w }
-            .Hexagon | .Pill => w += 12.0
-            .Store => h += 12.0
-            .Double => w += 10.0
-            .Start | .End => { w = 14.0; h = 14.0 }
-            .Bar => { w = if c.sideways { 5.0 } else { 60.0 }; h = if c.sideways { 60.0 } else { 5.0 } }
-            _ => {}
-        }
+        let ink = ink_on(c.spots[i].tint, look)
+        let l = label_lines(c.spots[i].label, ink, c.spots[i].parts.len() > 0, WIDEST_LABEL, mut book)
+        let (w, h) = size_of(c.spots[i].shape, l.1, l.2, c.sideways)
+        if c.spots[i].inner.len() > 0 {
+            let .Some(q) = draw_chart(c.spots[i].inner[0], look, mut book) else { return .None }
+            w = std.f64.max(q.w, l.1 + 20.0)
+            h = q.h + l.2 + 8.0
+            within.push(.Some(q))
+        } else { within.push(.None) }
         // A class or a table: its name, and under it a row for each thing it holds.
         let rows: Vec<Vec<(layout.Lines, f64, f64)>> = []
         for part in c.spots[i].parts {
             let own: Vec<(layout.Lines, f64, f64)> = []
-            for x in part { let q = label_lines(x, look.text, false, 320.0, mut book); w = std.f64.max(w, q.1 + 20.0); h += q.2 + 2.0; own.push(move q) }
+            for x in part { let q = label_lines(x, ink, false, 320.0, mut book); w = std.f64.max(w, q.1 + 20.0); h += q.2 + 2.0; own.push(move q) }
             h += 8.0
             rows.push(move own)
         }
@@ -363,7 +429,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
     let gap = 34.0f64
     for e in c.edges {
         if e.label == "" { names.push(.None); continue }
-        let l = label_lines(e.label, look.text, false, 130.0, mut book)
+        let l = label_lines(e.label, e.tint.ink ?? look.text, false, 130.0, mut book)
         gap = std.f64.max(gap, (if c.sideways { l.1 } else { l.2 }) + 30.0)
         names.push(.Some(move l))
     }
@@ -403,19 +469,19 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
     let body = mixed(look.accent, look.paper, 0.1)
     for g in 0..c.groups.len() {
         let .Some(o) = boxes[g] else { continue }
-        p.ops.push(fill_rect(o.0 + dx, o.1 + dy, o.2 - o.0, o.3 - o.1, 5.0, look.subtle))
-        p.ops.push(stroke_of(rect_path(o.0 + dx, o.1 + dy, o.2 - o.0, o.3 - o.1, 5.0), 0.75, look.line, false))
-        // At the side: arrows come in through the middle.
-        put_left(label_lines(c.groups[g].0, look.muted, true, 400.0, mut book), o.0 + dx + 8.0, o.1 + dy + 10.0, mut p)
+        put_group(mut p, c.groups[g].0, if g < c.tints.len() { c.tints[g] } else { Tint {} }, o.0 + dx, o.1 + dy, o.2 - o.0, o.3 - o.1, look, mut book)
     }
     let words: Vec<(u64, f64, f64)> = []
     for k in 0..c.edges.len() {
         let e = c.edges[k]
+        let own = look.clone()
+        own.muted = e.tint.stroke ?? look.muted
+        let dashed = e.dashed || e.tint.dash
         if e.from == e.to {
             let q = c.spots[e.from]
             let x = q.x + q.w / 2.0
-            if !e.hidden { p.ops.push(stroke_of([.Move { x: x - 6.0, y: q.y - q.h / 2.0 }, .Cubic { c1x: x - 2.0, c1y: q.y - q.h / 2.0 - 22.0, c2x: x + 26.0, c2y: q.y - 8.0, x: x + 1.0, y: q.y }], 1.1, look.muted, e.dashed)) }
-            head(mut p, look, x + 1.0, q.y, -1.0, 0.25, e.head)
+            if !e.hidden { p.ops.push(stroke_of([.Move { x: x - 6.0, y: q.y - q.h / 2.0 }, .Cubic { c1x: x - 2.0, c1y: q.y - q.h / 2.0 - 22.0, c2x: x + 26.0, c2y: q.y - 8.0, x: x + 1.0, y: q.y }], e.tint.width ?? 1.1, own.muted, dashed)) }
+            head(mut p, own, x + 1.0, q.y, -1.0, 0.25, e.head)
             words.push((k, x + 10.0, q.y - q.h / 2.0 - 8.0))
             continue
         }
@@ -439,14 +505,14 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
             let (bx, by) = pts[n]
             cmds.push(if c.sideways { .Cubic { c1x: (ax + bx) / 2.0, c1y: ay, c2x: (ax + bx) / 2.0, c2y: by, x: bx, y: by } } else { .Cubic { c1x: ax, c1y: (ay + by) / 2.0, c2x: bx, c2y: (ay + by) / 2.0, x: bx, y: by } })
         }
-        if !e.hidden { p.ops.push(stroke_of(move cmds, if e.thick { 2.2 } else { 1.1 }, look.muted, e.dashed)) }
+        if !e.hidden { p.ops.push(stroke_of(move cmds, e.tint.width ?? (if e.thick { 2.2 } else { 1.1 }), own.muted, dashed)) }
         let (ux, uy) = if c.sideways { (sign, 0.0f64) } else { (0.0f64, sign) }
-        head(mut p, look, pts[last].0 + ux * 5.0, pts[last].1 + uy * 5.0, ux, uy, if e.back { e.tail } else { e.head })
-        head(mut p, look, pts[0].0 - ux * 5.0, pts[0].1 - uy * 5.0, -ux, -uy, if e.back { e.head } else { e.tail })
+        head(mut p, own, pts[last].0 + ux * 5.0, pts[last].1 + uy * 5.0, ux, uy, if e.back { e.tail } else { e.head })
+        head(mut p, own, pts[0].0 - ux * 5.0, pts[0].1 - uy * 5.0, -ux, -uy, if e.back { e.head } else { e.tail })
         for n in [0u64, last] {
-            let own = if (n == 0) != e.back { e.near.0.clone() } else { e.near.1.clone() }
-            if own == "" { continue }
-            let l = label_lines(own, look.muted, false, 90.0, mut book)
+            let near = if (n == 0) != e.back { e.near.0.clone() } else { e.near.1.clone() }
+            if near == "" { continue }
+            let l = label_lines(near, look.muted, false, 90.0, mut book)
             let away = if n == 0 { 10.0f64 * sign } else { -10.0f64 * sign }
             if c.sideways { put_label(l, pts[n].0 + away * 1.6, pts[n].1 - 9.0, mut p) } else { put_label(l, pts[n].0 + 9.0 + l.1 / 2.0, pts[n].1 + away, mut p) }
         }
@@ -458,7 +524,7 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         let q = c.spots[i]
         let x = q.x - q.w / 2.0
         let y = q.y - q.h / 2.0
-        if q.shape == .Start || q.shape == .End || q.shape == .Bar {
+        if q.shape == .Start || q.shape == .End || q.shape == .Bar || q.shape == .Point {
             let dot = if q.shape == .Bar { rect_path(x, y, q.w, q.h, 2.0) } else { shape_path(.Circle, x, y, q.w, q.h) }
             if q.shape == .End {
                 p.ops.push(stroke_of(move dot, 1.2, look.text, false))
@@ -466,6 +532,13 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
             } else { p.ops.push(.Fill { cmds: move dot, rule: .NonZero, paint: .Solid { color: look.text } }) }
             continue
         }
+        if within[i] is .Some(inner) {
+            put_group(mut p, q.label, q.tint, x, y, q.w, q.h, look, mut book)
+            put_page(mut p, inner, x + (q.w - inner.w) / 2.0, y + q.h - inner.h)
+            continue
+        }
+        let pen = Outline { color: q.tint.stroke ?? ink, width: q.tint.width ?? 1.0, dashed: q.tint.dash }
+        let body = q.tint.fill ?? body
         let shape = shape_path(q.shape, x, y, q.w, q.h)
         if q.shape == .Paper {
             let note = svg.rgba(0xf5, 0xc5, 0x42, 255)
@@ -476,22 +549,21 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         }
         if held[i].len() > 0 {
             p.ops.push(.Fill { cmds: shape.clone(), rule: .NonZero, paint: .Solid { color: body } })
-            p.ops.push(stroke_of(move shape, 1.0, ink, false))
+            p.ops.push(thin(shape, pen))
             put_label(labels[i], q.x, y + 7.5 + labels[i].2 / 2.0, mut p)
             let row = y + 15.0 + labels[i].2
             for part in held[i] {
-                p.ops.push(stroke_of([.Move { x: x, y: row }, .Line { x: x + q.w, y: row }], 0.75, ink, false))
+                p.ops.push(stroke_of([.Move { x: x, y: row }, .Line { x: x + q.w, y: row }], 0.75, pen.color, false))
                 row += 4.0
                 for t in part { put_label(t, x + 10.0 + t.1 / 2.0, row + 1.0 + t.2 / 2.0, mut p); row += t.2 + 2.0 }
                 row += 4.0
             }
             continue
         }
-        p.ops.push(.Fill { cmds: shape.clone(), rule: .NonZero, paint: .Solid { color: body } })
-        p.ops.push(stroke_of(move shape, 1.0, ink, false))
-        if q.shape == .Double { p.ops.push(stroke_of([.Move { x: x + 5.0, y: y }, .Line { x: x + 5.0, y: y + q.h }, .Move { x: x + q.w - 5.0, y: y }, .Line { x: x + q.w - 5.0, y: y + q.h }], 1.0, ink, false)) }
-        if q.shape == .Store { p.ops.push(stroke_of([.Move { x: x, y: y + 6.0 }, .Cubic { c1x: x, c1y: y + 14.0, c2x: x + q.w, c2y: y + 14.0, x: x + q.w, y: y + 6.0 }], 1.0, ink, false)) }
-        put_label(labels[i], q.x, q.y + (if q.shape == .Store { 5.0 } else { 0.0 }), mut p)
+        put_shape(mut p, q.shape, x, y, q.w, q.h, body, pen)
+        let (sx, sy) = middle_of(q.shape, q.w, q.h)
+        // These say what they are by themselves.
+        if q.shape != .Glass && q.shape != .Bolt && q.shape != .Summary { put_label(labels[i], q.x + sx, q.y + sy, mut p) }
     }
     for (k, x, y) in words {
         if names[k] is .Some(l) {
@@ -500,6 +572,13 @@ priv fn draw_chart(chart: Chart, look: Look, mut book: layout.Book) -> Option<pa
         }
     }
     .Some(p)
+}
+
+/// The frame around a group, with its name at the side, as arrows come in through the middle.
+priv fn put_group(mut p: page.Page, name: str, t: Tint, x: f64, y: f64, w: f64, h: f64, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    p.ops.push(fill_rect(x, y, w, h, 5.0, t.fill ?? look.subtle))
+    p.ops.push(stroke_of(rect_path(x, y, w, h, 5.0), t.width ?? 0.75, t.stroke ?? look.line, t.dash))
+    put_left(label_lines(name, if t.ink.is_some() || t.fill.is_some() { ink_on(t, look) } else { look.muted }, true, 400.0, mut book), x + 8.0, y + 10.0, mut p)
 }
 
 /// How far from the middle of its side an arrow meets a class or a table, so that their ends don't
@@ -565,18 +644,6 @@ priv fn rect_path(x: f64, y: f64, w: f64, h: f64, round: f64) -> Vec<svg.PathCmd
     path.cmds.clone()
 }
 
-priv fn shape_path(shape: Shape, x: f64, y: f64, w: f64, h: f64) -> Vec<svg.PathCmd> {
-    match shape {
-        .Diamond => [.Move { x: x + w / 2.0, y: y }, .Line { x: x + w, y: y + h / 2.0 }, .Line { x: x + w / 2.0, y: y + h }, .Line { x: x, y: y + h / 2.0 }, .Close]
-        .Hexagon => [.Move { x: x + 9.0, y: y }, .Line { x: x + w - 9.0, y: y }, .Line { x: x + w, y: y + h / 2.0 }, .Line { x: x + w - 9.0, y: y + h }, .Line { x: x + 9.0, y: y + h }, .Line { x: x, y: y + h / 2.0 }, .Close]
-        .Circle => { let p = svg.path_buf_new(8); svg.build_ellipse_path(mut p, x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0); p.cmds.clone() }
-        .Store => [.Move { x: x, y: y + 6.0 }, .Cubic { c1x: x, c1y: y - 2.0, c2x: x + w, c2y: y - 2.0, x: x + w, y: y + 6.0 }, .Line { x: x + w, y: y + h - 6.0 }, .Cubic { c1x: x + w, c1y: y + h + 2.0, c2x: x, c2y: y + h + 2.0, x: x, y: y + h - 6.0 }, .Close]
-        .Pill => rect_path(x, y, w, h, h / 2.0)
-        .Round => rect_path(x, y, w, h, 7.0)
-        _ => rect_path(x, y, w, h, 2.5)
-    }
-}
-
 /// The end of an arrow whose tip is at a point, coming from the way (`ux`, `uy`).
 priv fn head(mut p: page.Page, look: Look, x: f64, y: f64, ux: f64, uy: f64, kind: Head) {
     let color = look.muted
@@ -612,179 +679,4 @@ priv fn head(mut p: page.Page, look: Look, x: f64, y: f64, ux: f64, uy: f64, kin
         .Dot => { let c = svg.path_buf_new(8); svg.build_ellipse_path(mut c, x - ux * 3.0, y - uy * 3.0, 3.0, 3.0); p.ops.push(.Fill { cmds: c.cmds.clone(), rule: .NonZero, paint: paint }) }
         .Cross => { let a = x - ux * 4.0; let b = y - uy * 4.0; p.ops.push(stroke_of([.Move { x: a - 3.0, y: b - 3.0 }, .Line { x: a + 3.0, y: b + 3.0 }, .Move { x: a + 3.0, y: b - 3.0 }, .Line { x: a - 3.0, y: b + 3.0 }], 1.3, color, false)) }
     }
-}
-
-// ---- sequences ----
-
-priv enum Step { Say { from: u64, to: u64, text: str, dashed: bool, head: Head }, Note { from: u64, to: u64, side: i64, text: str }, Open { word: str, text: str }, Else { text: str }, Shut }
-
-priv fn who(mut names: Vec<(str, str)>, name: str) -> u64 {
-    let n = name.trim().clone()
-    for i in 0..names.len() { if names[i].0 == n { return i } }
-    names.push((n.clone(), n))
-    names.len() - 1
-}
-
-priv fn sequence(lines: Vec<str>, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
-    let names: Vec<(str, str)> = []
-    let steps: Vec<Step> = []
-    let numbered = false
-    let open: Vec<bool> = []
-    for i in 1..lines.len() {
-        let s = lines[i]
-        if s.starts_with("participant ") || s.starts_with("actor ") {
-            let from: u64 = if s.starts_with("actor ") { 6 } else { 12 }
-            let rest = s[from..s.len()].clone()
-            let cut: Option<u64> = try rest.find(" as ")
-            let k = who(mut names, if cut is .Some(c) { rest[0..c].clone() } else { rest.clone() })
-            if cut is .Some(c) { names[k].1 = clean_label(rest[c + 4..rest.len()].clone()) }
-            continue
-        }
-        if s == "autonumber" { numbered = true; continue }
-        if s.starts_with("activate ") || s.starts_with("deactivate ") || s.starts_with("title") { continue }
-        if s == "end" { let .Some(drawn) = open.try_pop() else { return .None }; if drawn { steps.push(.Shut) }; continue }
-        let word = ""
-        for w in ["loop", "alt", "opt", "par", "critical", "break", "rect"] { if s == w || s.starts_with("$w ") { word = w.clone() } }
-        if word != "" { open.push(word != "rect"); if word != "rect" { steps.push(.Open { word: word.clone(), text: clean_label(s[word.len()..s.len()].clone()) }) }; continue }
-        let part = ""
-        for w in ["else", "and", "option"] { if s == w || s.starts_with("$w ") { part = w.clone() } }
-        if part != "" { steps.push(.Else { text: clean_label(s[part.len()..s.len()].clone()) }); continue }
-        let colon: Option<u64> = try s.find(":")
-        let at = colon ?? s.len()
-        let text = if at < s.len() { clean_label(s[at + 1..s.len()].clone()) } else { "" }
-        let left = s[0..at].clone()
-        let low = left.lower()
-        if low.starts_with("note ") {
-            let rest = left[5..left.len()].trim().clone()
-            let where = rest.lower()
-            let side: i64 = if where.starts_with("right of ") { 1 } else if where.starts_with("left of ") { -1 } else { 0 }
-            let words = if side == 1 { rest[9..rest.len()].clone() } else if side == -1 { rest[8..rest.len()].clone() } else if where.starts_with("over ") { rest[5..rest.len()].clone() } else { return .None }
-            let ends: Vec<u64> = []
-            for w in words.split(",") { ends.push(who(mut names, w)) }
-            steps.push(.Note { from: ends[0], to: ends[ends.len() - 1], side: side, text: text })
-            continue
-        }
-        let found = false
-        for (mark, dashed, head) in [("-->>", true, Head.Arrow), ("->>", false, Head.Arrow), ("--x", true, Head.Cross), ("-x", false, Head.Cross), ("--)", true, Head.Arrow), ("-)", false, Head.Arrow), ("-->", true, Head.None), ("->", false, Head.None)] {
-            let k: Option<u64> = try left.find(mark)
-            let .Some(m) = k else { continue }
-            if m == 0 { return .None }
-            let to = left[m + mark.len()..left.len()].trim().clone()
-            if to.starts_with("+") || to.starts_with("-") { to = to[1..to.len()].clone() }
-            let a = who(mut names, left[0..m].clone())
-            let z = who(mut names, to)
-            steps.push(.Say { from: a, to: z, text: text, dashed: dashed, head: head })
-            found = true
-            break
-        }
-        if !found { return .None }
-    }
-    if names.is_empty() || names.len() > 30 || steps.is_empty() { return .None }
-
-    // Far enough apart for what's said between each two.
-    let tags: Vec<(layout.Lines, f64, f64)> = []
-    let tall = 0.0f64
-    for n in names { let l = label_lines(n.1, look.text, true, 120.0, mut book); tall = std.f64.max(tall, l.2 + 14.0); tags.push(move l) }
-    let gaps = Vec.filled<f64>(names.len(), 0.0)
-    for k in 1..names.len() { gaps[k] = std.f64.max((tags[k - 1].1 + tags[k].1) / 2.0 + 40.0, 95.0) }
-    let said: Vec<Option<(layout.Lines, f64, f64)>> = []
-    let count: u64 = 0
-    for st in steps {
-        match st {
-            .Say { from, to, text, .. } => {
-                count += 1
-                let words = if numbered { "$count. $text" } else { text.clone() }
-                if words == "" { said.push(.None); continue }
-                let l = label_lines(words, look.text, false, 190.0, mut book)
-                let a = std.num.min(from, to)
-                let z = std.num.max(from, to)
-                if z > a { let have = 0.0f64; for k in a + 1..=z { have += gaps[k] }; if have < l.1 + 24.0 { for k in a + 1..=z { gaps[k] += (l.1 + 24.0 - have) / (z - a).to_f64() } } }
-                else if a + 1 < names.len() { gaps[a + 1] = std.f64.max(gaps[a + 1], l.1 + 50.0) }
-                said.push(.Some(move l))
-            }
-            .Note { text, .. } => said.push(.Some(label_lines(text, look.text, false, 150.0, mut book)))
-            .Open { text, .. } | .Else { text } => said.push(if text == "" { .None } else { .Some(label_lines("[$text]", look.muted, false, 260.0, mut book)) })
-            .Shut => said.push(.None)
-        }
-    }
-    let xs: Vec<f64> = []
-    let x = tags[0].1 / 2.0 + 24.0
-    for st in 0..steps.len() { if steps[st] is .Note { from, side, .. } { if side < 0 && from == 0 { if said[st] is .Some(l) { x = std.f64.max(x, l.1 + 46.0) } } } }
-    for k in 0..names.len() { x += gaps[k]; xs.push(x) }
-    let right = x + tags[names.len() - 1].1 / 2.0 + 24.0
-    for st in 0..steps.len() {
-        if said[st] is .Some(l) {
-            if steps[st] is .Note { to, side, .. } { if side > 0 { right = std.f64.max(right, xs[to] + l.1 + 40.0) } }
-            if steps[st] is .Say { from, to, .. } { if from == to { right = std.f64.max(right, xs[to] + l.1 + 50.0) } }
-        }
-    }
-    let p = page.Page { w: right, h: 0.0 }
-    let lines_at = p.ops.len()
-    for _ in 0..names.len() { p.ops.push(.Save) }
-    let y = 8.0 + tall + 10.0
-    let frames: Vec<(f64, str)> = []
-    for st in 0..steps.len() {
-        let l = said[st]
-        let h = match l { .Some(q) => q.2, .None => 0.0 }
-        match steps[st] {
-            .Say { from, to, dashed, head: kind, .. } => {
-                y += h + 6.0
-                if from == to {
-                    if l is .Some(q) { put_label(q, xs[from] + 34.0 + q.1 / 2.0, y - h / 2.0 + 6.0, mut p) }
-                    p.ops.push(stroke_of([.Move { x: xs[from], y: y }, .Line { x: xs[from] + 26.0, y: y }, .Line { x: xs[from] + 26.0, y: y + 14.0 }, .Line { x: xs[from] + 5.0, y: y + 14.0 }], 1.1, look.muted, dashed))
-                    head(mut p, look, xs[from], y + 14.0, -1.0, 0.0, kind)
-                    y += 26.0
-                } else {
-                    let way = if to > from { 1.0f64 } else { -1.0f64 }
-                    if l is .Some(q) { let mid = (xs[from] + xs[to]) / 2.0; p.ops.push(fill_rect(mid - q.1 / 2.0 - 2.0, y - h - 2.0, q.1 + 4.0, h, 0.0, look.paper)); put_label(q, mid, y - h / 2.0 - 2.0, mut p) }
-                    p.ops.push(stroke_of([.Move { x: xs[from], y: y }, .Line { x: xs[to] - way * (if kind == .None { 0.0 } else { 5.0 }), y: y }], 1.1, look.muted, dashed))
-                    head(mut p, look, xs[to], y, way, 0.0, kind)
-                    y += 14.0
-                }
-            }
-            .Note { from, to, side, .. } => {
-                let .Some(q) = l else { continue }
-                let w = std.f64.max(q.1 + 18.0, if from != to { std.f64.abs(xs[to] - xs[from]) + 50.0 } else { 0.0 })
-                let mid = if side > 0 { xs[to] + 10.0 + w / 2.0 } else if side < 0 { xs[from] - 10.0 - w / 2.0 } else { (xs[from] + xs[to]) / 2.0 }
-                p.ops.push(fill_rect(mid - w / 2.0, y, w, h + 10.0, 3.0, mixed(svg.rgba(0xf5, 0xc5, 0x42, 255), look.paper, 0.25)))
-                p.ops.push(stroke_of(rect_path(mid - w / 2.0, y, w, h + 10.0, 3.0), 0.75, mixed(svg.rgba(0xf5, 0xc5, 0x42, 255), look.paper, 0.8), false))
-                put_label(q, mid, y + 5.0 + h / 2.0, mut p)
-                y += h + 22.0
-            }
-            .Open { word, .. } => {
-                let tag = label_lines(word, look.text, true, 100.0, mut book)
-                p.ops.push(fill_rect(6.0 + frames.len().to_f64() * 5.0, y, tag.1 + 14.0, tag.2 + 4.0, 2.0, look.subtle))
-                put_label(tag, 13.0 + frames.len().to_f64() * 5.0 + tag.1 / 2.0, y + 2.0 + tag.2 / 2.0, mut p)
-                if l is .Some(q) { put_label(q, 30.0 + frames.len().to_f64() * 5.0 + tag.1 + q.1 / 2.0, y + 2.0 + tag.2 / 2.0, mut p) }
-                frames.push((y, word.clone()))
-                y += std.f64.max(tag.2, h) + 12.0
-            }
-            .Else { .. } => {
-                let inset = 6.0 + (std.num.max(frames.len(), 1) - 1).to_f64() * 5.0
-                p.ops.push(stroke_of([.Move { x: inset, y: y }, .Line { x: right - inset, y: y }], 0.75, look.muted, true))
-                if l is .Some(q) { put_label(q, inset + 12.0 + q.1 / 2.0, y + 4.0 + h / 2.0, mut p) }
-                y += h + 12.0
-            }
-            .Shut => {
-                if frames.try_pop() is .Some(f) {
-                    let inset = 6.0 + frames.len().to_f64() * 5.0
-                    p.ops.push(stroke_of(rect_path(inset, f.0, right - 2.0 * inset, y - f.0 + 2.0, 3.0), 0.75, look.muted, false))
-                    y += 12.0
-                }
-            }
-        }
-    }
-    y += 4.0
-    let ink = mixed(look.accent, look.paper, 0.62)
-    for k in 0..names.len() {
-        p.ops[lines_at + k] = stroke_of([.Move { x: xs[k], y: 8.0 + tall }, .Line { x: xs[k], y: y }], 0.75, look.line, false)
-        let w = std.f64.max(tags[k].1 + 22.0, 50.0)
-        for top in [8.0f64, y] {
-            p.ops.push(fill_rect(xs[k] - w / 2.0, top, w, tall, 4.0, mixed(look.accent, look.paper, 0.1)))
-            p.ops.push(stroke_of(rect_path(xs[k] - w / 2.0, top, w, tall, 4.0), 1.0, ink, false))
-            put_label(tags[k], xs[k], top + tall / 2.0, mut p)
-        }
-    }
-    p.h = y + tall + 8.0
-    .Some(p)
 }

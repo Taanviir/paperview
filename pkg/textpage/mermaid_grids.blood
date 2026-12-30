@@ -1,0 +1,507 @@
+/// Diagrams laid out in rows and columns: blocks, packets, boards, services, and areas by size.
+namespace textpage
+
+// ---- packets ----
+
+priv fn packet(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let lines = source.lines.clone()
+    let title = source.title.clone()
+    let parts: Vec<(u64, u64, str)> = []
+    let next: u64 = 0
+    for i in 1..lines.len() {
+        source.at = i
+        let s = lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if is_styling(s) { continue }
+        let .Some((bits, name)) = cut_at(s, ":") else { return .None }
+        let (from, to) = (next, next)
+        if bits.starts_with("+") { let .Some(n) = whole(bits[1..].clone()) else { return .None }; if n == 0 { return .None }; to = from + n - 1 }
+        else {
+            let (a, b) = cut_at(bits, "-") ?? (bits.clone(), bits.clone())
+            let .Some(x) = whole(a) else { return .None }
+            let .Some(y) = whole(b) else { return .None }
+            to = y
+            // As in the original, they follow on each other.
+            if x != next || y < x { return .None }
+        }
+        if to > 2047 { return .None }
+        parts.push((from, to, clean_label(name)))
+        next = to + 1
+    }
+    source.at = lines.len()
+    if parts.is_empty() { return .None }
+    let bit = 19.0f64
+    let row = 44.0f64
+    let p = page.Page { w: 32.0 * bit + 20.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book)
+    for x in parts {
+        let from = x.0
+        while from <= x.1 {
+            let to = std.num.min(x.1, from / 32 * 32 + 31)
+            let left = 10.0 + (from % 32).to_f64() * bit
+            let y = top + (from / 32).to_f64() * row + 12.0
+            let w = (to - from + 1).to_f64() * bit
+            p.ops.push(fill_rect(left, y, w, 26.0, 0.0, hue(0, look, 0.1)))
+            p.ops.push(stroke_of(rect_path(left, y, w, 26.0, 0.0), 0.75, hue(0, look, 0.62), false))
+            put_label(label_lines(x.2, look.text, false, std.f64.max(w - 4.0, 20.0), mut book), left + w / 2.0, y + 13.0, mut p)
+            let a = label_lines("$from", look.muted, false, 40.0, mut book)
+            if from == to { put_label(a, left + w / 2.0, y - 6.0, mut p) } else {
+                put_left(a, left + 2.0, y - 6.0, mut p)
+                let b = label_lines("$to", look.muted, false, 40.0, mut book)
+                put_left(b, left + w - b.1 - 2.0, y - 6.0, mut p)
+            }
+            from = to + 1
+        }
+    }
+    p.h = top + (parts[parts.len() - 1].1 / 32 + 1).to_f64() * row + 4.0
+    .Some(p)
+}
+
+// ---- boards ----
+
+/// `id[Words]@{ ... }`, as its words and what's in the braces.
+priv fn named_words(s: str) -> (str, str) {
+    let (whole, about) = cut_at(s, "@{") ?? (s.clone(), "")
+    let open: Option<u64> = try whole.find("[")
+    if open is .Some(k) { if whole.ends_with("]") { return (clean_label(whole[k + 1..whole.len() - 1].clone()), about) } }
+    (clean_label(whole), about)
+}
+
+priv fn insets_of(raw: str) -> u64 { let n: u64 = 0; for i in 0..raw.len() { if raw.byte(i) == ' ' { n += 1 } else if raw.byte(i) == '\t' { n += 4 } else { break } }; n }
+
+priv fn kanban(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let columns: Vec<(str, Vec<(str, str)>)> = []
+    let edge: Option<u64> = .None
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        if s.starts_with("::") || is_styling(s) { continue }
+        let deep = insets_of(source.raws[i])
+        let (words, about) = named_words(s)
+        if deep <= (edge ?? deep) { edge = .Some(deep); columns.push((words, [])); continue }
+        let small = ""
+        for name in ["ticket", "assigned", "priority"] { if setting(about, name) is .Some(x) { small = if small == "" { x } else { "$small  $x" } } }
+        columns[columns.len() - 1].1.push((words, small))
+    }
+    source.at = source.lines.len()
+    if columns.is_empty() || columns.len() > 40 { return .None }
+    let wide = 150.0f64
+    let p = page.Page { w: columns.len().to_f64() * (wide + 8.0) + 12.0, h: 0.0 }
+    let top = put_title(source.title, look, mut p, mut book)
+    let backs = p.ops.len()
+    for _ in columns { p.ops.push(fill_rect(0.0, 0.0, 0.0, 0.0, 0.0, look.paper)) }
+    let low = top
+    for k in 0..columns.len() {
+        let x = 10.0 + k.to_f64() * (wide + 8.0)
+        let head = label_lines(columns[k].0, look.text, true, wide - 16.0, mut book)
+        put_label(head, x + wide / 2.0, top + 8.0 + head.2 / 2.0, mut p)
+        let y = top + head.2 + 16.0
+        for (words, small) in columns[k].1 {
+            let l = label_lines(words, look.text, false, wide - 28.0, mut book)
+            let m = label_lines(small, look.muted, false, wide - 28.0, mut book)
+            let h = l.2 + 12.0 + (if small == "" { 0.0 } else { m.2 + 3.0 })
+            p.ops.push(fill_rect(x + 6.0, y, wide - 12.0, h, 4.0, look.paper))
+            p.ops.push(stroke_of(rect_path(x + 6.0, y, wide - 12.0, h, 4.0), 0.75, hue(k, look, 0.5), false))
+            put_left(l, x + 14.0, y + 6.0 + l.2 / 2.0, mut p)
+            if small != "" { put_left(m, x + 14.0, y + 9.0 + l.2 + m.2 / 2.0, mut p) }
+            y += h + 6.0
+        }
+        low = std.f64.max(low, y)
+    }
+    for k in 0..columns.len() { p.ops[backs + k] = fill_rect(10.0 + k.to_f64() * (wide + 8.0), top, wide, low - top + 2.0, 5.0, hue(k, look, 0.14)) }
+    p.h = low + 12.0
+    .Some(p)
+}
+
+// ---- areas by size ----
+
+priv struct Area { name: str, size: f64, deep: u64, up: Option<u64>, leaf: bool }
+
+/// Areas that take a colour each.
+priv const EACH: u64 = 800
+
+priv fn treemap(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let all: Vec<Area> = []
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        if is_styling(s) { continue }
+        if !s.starts_with("\"") { return .None }
+        let .Some((name, rest)) = cut_at(s[1..].clone(), "\"") else { return .None }
+        let deep = insets_of(source.raws[i])
+        let up: Option<u64> = .None
+        for back in 0..all.len() { let k = all.len() - 1 - back; if all[k].deep < deep { up = .Some(k); break } }
+        let said = without_class(rest)
+        let leaf = said.starts_with(":") || said.starts_with(",")
+        let size = 0.0f64
+        if leaf { let .Some(n) = amount(said[1..].clone().replace(",", "")) else { return .None }; if n < 0.0 { return .None }; size = n } else if said != "" { return .None }
+        if up is .Some(u) { if all[u].leaf { return .None } }
+        all.push(Area { name: clean_label(name), size, deep, up, leaf })
+    }
+    source.at = source.lines.len()
+    if all.is_empty() || all.len() > 300 { return .None }
+    for back in 0..all.len() { let k = all.len() - 1 - back; if all[k].up is .Some(u) { all[u].size += all[k].size } }
+    let p = page.Page { w: 520.0, h: 0.0 }
+    let top = put_title(source.title, look, mut p, mut book)
+    p.h = top + 330.0
+    let todo: Vec<(Option<u64>, f64, f64, f64, f64, u64)> = [(.None, 10.0, top, 500.0, 320.0, EACH)]
+    while todo.try_pop() is .Some((of, x, y, w, h, shade)) {
+        let inner: Vec<(f64, u64)> = []
+        let total = 0.0f64
+        for k in 0..all.len() { if all[k].up == of && all[k].size > 0.0 { inner.push((all[k].size, k)); total += all[k].size } }
+        inner.sort_by({ a, b => if a.0 > b.0 { std.Ordering.Less } else if a.0 < b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+        // Rows along the shorter side, each as square as it gets.
+        let (left, up, wide, high) = (x, y, w, h)
+        let from: u64 = 0
+        while from < inner.len() && total > 0.0 {
+            let side = std.f64.min(wide, high)
+            let area = wide * high / total
+            let (to, sum) = (from, 0.0f64)
+            let worst = 1.0e18f64
+            while to < inner.len() {
+                let more = sum + inner[to].0
+                let thick = more * area / std.f64.max(side, 0.01)
+                let bad = 0.0f64
+                for j in from..=to { let long = inner[j].0 * area / std.f64.max(thick, 0.0001); bad = std.f64.max(bad, std.f64.max(long / thick, thick / long)) }
+                if to > from && bad > worst { break }
+                worst = bad
+                sum = more
+                to += 1
+            }
+            let thick = sum * area / std.f64.max(side, 0.01)
+            let at = 0.0f64
+            for j in from..to {
+                let long = inner[j].0 / sum * side
+                let k = inner[j].1
+                let (ax, ay, aw, ah) = if wide >= high { (left, up + at, thick, long) } else { (left + at, up, long, thick) }
+                at += long
+                // One alone leaves the colours to what's in it.
+                let tint = if shade != EACH { shade } else if inner.len() == 1 { EACH } else { j }
+                p.ops.push(fill_rect(ax + 1.0, ay + 1.0, std.f64.max(aw - 2.0, 0.5), std.f64.max(ah - 2.0, 0.5), 2.0, hue(tint % EACH, look, if all[k].leaf { 0.34 } else { 0.14 })))
+                if aw > 26.0 && ah > 16.0 {
+                    let l = label_lines(if all[k].leaf && ah > 34.0 { "${all[k].name}\n${short(all[k].size, 2)}" } else { all[k].name }, look.text, !all[k].leaf, aw - 8.0, mut book)
+                    if l.1 <= aw && l.2 <= ah { if all[k].leaf { put_label(l, ax + aw / 2.0, ay + ah / 2.0, mut p) } else { put_left(l, ax + 6.0, ay + 3.0 + l.2 / 2.0, mut p) } }
+                }
+                if !all[k].leaf && aw > 12.0 && ah > 26.0 { todo.push((.Some(k), ax + 4.0, ay + 18.0, aw - 8.0, ah - 22.0, tint)) }
+            }
+            if wide >= high { left += thick; wide -= thick } else { up += thick; high -= thick }
+            total -= sum
+            from = to
+        }
+    }
+    .Some(p)
+}
+
+// ---- blocks ----
+
+/// A block and where it is in its grid. `inner` is a grid of its own.
+priv struct Block { spot: Spot, over: u64 = 1, empty: bool = false, inner: Vec<Grid> = [], x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0 }
+priv struct Grid { columns: u64 = 0, blocks: Vec<Block> = [] }
+
+/// The words of a line of blocks: spaces in brackets and quotes don't part them.
+priv fn block_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let deep: u64 = 0
+    let quoted = false
+    for i in 0..=s.len() {
+        if i < s.len() {
+            let c = s.byte(i)
+            if c == '"' { quoted = !quoted }
+            if !quoted { if holds("([{", c) { deep += 1 } else if holds(")]}", c) && deep > 0 { deep -= 1 } }
+            if c != ' ' && c != '\t' || deep > 0 || quoted { continue }
+        }
+        if i > from { out.push(s[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
+
+/// Takes `:2` off the end of a block.
+priv fn over_of(s: str) -> (str, u64) {
+    let k = s.len()
+    while k > 0 && digit(s.byte(k - 1)) { k -= 1 }
+    if k == s.len() || k == 0 || s.byte(k - 1) != ':' { return (s.clone(), 1) }
+    (s[0..k - 1].clone(), std.num.clamp(whole(s[k..].clone()) ?? 1, 1, 60))
+}
+
+priv fn block_chart(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let open: Vec<(Grid, Block)> = []
+    let now = Grid {}
+    // Arrows are read as a flowchart's, which also has the names.
+    let chart = Chart {}
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        if chart.wardrobe.read(s, false) || is_styling(s) { continue }
+        if after(s, "columns") is .Some(x) { now.columns = if x == "auto" { 0 } else { let .Some(n) = whole(x) else { return .None }; std.num.clamp(n, 1, 60) }; continue }
+        if s == "end" { let .Some((up, own)) = open.try_pop() else { return .None }; own.inner = [now]; up.blocks.push(own); now = up; continue }
+        if s == "block" || s.starts_with("block:") {
+            let (name, over) = over_of(if s == "block" { "block" } else { s[6..].trim().clone() })
+            open.push((now, Block { spot: Spot { name: if s == "block" { "" } else { name }, label: "" }, over }))
+            now = Grid {}
+            if open.len() > 12 { return .None }
+            continue
+        }
+        if s.contains("--") || s.contains("==") || s.contains("-.") || s.contains("~~") { if read_statement(mut chart, s, .None) { continue } }
+        for w in block_words(s) {
+            let (text, over) = over_of(w)
+            if text == "space" { now.blocks.push(Block { spot: Spot { name: "", label: "" }, over, empty: true }); continue }
+            let arrow = cut_at(text, "<[")
+            let one = Chart {}
+            let b = std.bytes.of_str(match arrow { .Some(a) => "${a.0}[${(cut_at(a.1, "]>") ?? (a.1.clone(), "")).0}]", .None => text.clone() })
+            let at: u64 = 0
+            if read_spot_at(mut one, b.view_of(), mut at, .None).is_none() || at < b.len() { return .None }
+            let spot = one.spots[0].clone()
+            if arrow is .Some(a) { spot.shape = if a.1.contains("(left") { .BlockLeft } else if a.1.contains("(up") { .BlockUp } else if a.1.contains("(down") { .BlockDown } else { .BlockRight } }
+            now.blocks.push(Block { spot, over })
+        }
+    }
+    if open.len() > 0 { return .None }
+    source.at = source.lines.len()
+    // Boxes only the arrows name come last.
+    let known: Vec<str> = []
+    names_in(now, mut known)
+    for x in chart.spots { if !known.contains(x.name) { now.blocks.push(Block { spot: x.clone() }); known.push(x.name.clone()) } }
+    if known.is_empty() || known.len() > 300 { return .None }
+    let cell = (0.0f64, 0.0f64)
+    widest_in(now, look, mut cell, mut book)
+    let size = set_grid(mut now, 0.0, 0.0, cell)
+    let p = page.Page { w: size.0 + 20.0, h: 0.0 }
+    let top = put_title(source.title, look, mut p, mut book)
+    p.h = top + size.1 + 10.0
+    let all: Vec<Block> = []
+    draw_grid(now, 10.0, top, chart.wardrobe, look, mut all, mut p, mut book)
+    for k in 0..chart.edges.len() {
+        let e = chart.edges[k]
+        let (a, b) = (block_named(all, chart.spots[e.from].name), block_named(all, chart.spots[e.to].name))
+        if a is .Some(m) && b is .Some(n) { if !e.hidden { beeline(mut p, m, n, e, look, mut book) } }
+    }
+    .Some(p)
+}
+
+priv fn block_named(all: Vec<Block>, name: str) -> Option<(f64, f64, f64, f64)> { for b in all { if b.spot.name == name { return .Some((b.x, b.y, b.w, b.h)) } }; .None }
+
+priv fn names_in(g: Grid, mut out: Vec<str>) { for b in g.blocks { if !b.empty { out.push(b.spot.name.clone()) }; for i in b.inner { names_in(i, mut out) } } }
+
+priv fn widest_in(g: Grid, look: Look, mut cell: (f64, f64), mut book: layout.Book) needs { layout.FontFiles } {
+    for b in g.blocks {
+        for i in b.inner { widest_in(i, look, mut cell, mut book) }
+        if b.empty || b.inner.len() > 0 { continue }
+        let l = label_lines(b.spot.label, look.text, false, WIDEST_LABEL, mut book)
+        let s = size_of(b.spot.shape, l.1, l.2, false)
+        cell = (std.f64.max(cell.0, s.0 / b.over.to_f64()), std.f64.max(cell.1, s.1))
+    }
+}
+
+/// Places a grid's blocks from (`x`, `y`), and says how large it is. All columns are as wide.
+priv fn set_grid(mut g: Grid, x: f64, y: f64, cell: (f64, f64)) -> (f64, f64) {
+    let gap = 8.0f64
+    let n = g.columns
+    if n == 0 { for b in g.blocks { n += b.over } }
+    n = std.num.max(n, 1)
+    let wide = cell.0
+    // What holds a grid of its own needs room for that.
+    for k in 0..g.blocks.len() {
+        if g.blocks[k].inner.is_empty() { continue }
+        let s = set_grid(mut g.blocks[k].inner[0], 0.0, 0.0, cell)
+        g.blocks[k].w = s.0 + 16.0
+        g.blocks[k].h = s.1 + 16.0
+        let over = std.num.min(g.blocks[k].over, n).to_f64()
+        wide = std.f64.max(wide, (g.blocks[k].w - (over - 1.0) * gap) / over)
+    }
+    let (at, top, tall, right) = (0u64, y, 0.0f64, x)
+    let row: u64 = 0
+    for k in 0..=g.blocks.len() {
+        let over = if k < g.blocks.len() { std.num.min(g.blocks[k].over, n) } else { n }
+        if k == g.blocks.len() || at + over > n {
+            for j in row..k { g.blocks[j].h = tall; g.blocks[j].y = top }
+            if k > row { top += tall + gap }
+            if k == g.blocks.len() { break }
+            row = k
+            at = 0
+            tall = 0.0
+        }
+        g.blocks[k].x = x + at.to_f64() * (wide + gap)
+        tall = std.f64.max(tall, if g.blocks[k].inner.is_empty() { cell.1 } else { g.blocks[k].h })
+        g.blocks[k].w = over.to_f64() * (wide + gap) - gap
+        right = std.f64.max(right, g.blocks[k].x + g.blocks[k].w)
+        at += over
+    }
+    (right - x, std.f64.max(top - y - gap, 0.0))
+}
+
+priv fn draw_grid(g: Grid, x: f64, y: f64, w: Wardrobe, look: Look, mut all: Vec<Block>, mut p: page.Page, mut book: layout.Book) needs { layout.FontFiles } {
+    for b in g.blocks {
+        if b.empty { continue }
+        let t = w.look("default", Tint {})
+        for c in b.spot.classes { t = w.look(c, t) }
+        t = over(t, w.on(b.spot.name))
+        let (left, top) = (x + b.x, y + b.y)
+        all.push(Block { spot: b.spot.clone(), x: left, y: top, w: b.w, h: b.h })
+        if b.inner.len() > 0 {
+            p.ops.push(fill_rect(left, top, b.w, b.h, 5.0, t.fill ?? look.subtle))
+            p.ops.push(stroke_of(rect_path(left, top, b.w, b.h, 5.0), t.width ?? 0.75, t.stroke ?? look.line, t.dash))
+            draw_grid(b.inner[0], left + 8.0, top + 8.0, w, look, mut all, mut p, mut book)
+            continue
+        }
+        put_shape(mut p, b.spot.shape, left, top, b.w, b.h, t.fill ?? mixed(look.accent, look.paper, 0.1), Outline { color: t.stroke ?? mixed(look.accent, look.paper, 0.62), width: t.width ?? 1.0, dashed: t.dash })
+        let (dx, dy) = middle_of(b.spot.shape, b.w, b.h)
+        put_label(label_lines(b.spot.label, ink_on(t, look), false, std.f64.max(b.w - 8.0, 30.0), mut book), left + b.w / 2.0 + dx, top + b.h / 2.0 + dy, mut p)
+    }
+}
+
+/// A straight arrow from the edge of one box to the edge of another.
+priv fn beeline(mut p: page.Page, a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), e: Edge, look: Look, mut book: layout.Book) needs { layout.FontFiles } {
+    let (ax, ay, bx, by) = (a.0 + a.2 / 2.0, a.1 + a.3 / 2.0, b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+    let far = std.f64.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+    if far < 1.0 { return }
+    let (ux, uy) = ((bx - ax) / far, (by - ay) / far)
+    let (from, to) = (reach(a, ux, uy), reach(b, ux, uy))
+    if from + to >= far { return }
+    let (sx, sy, tx, ty) = (ax + ux * from, ay + uy * from, bx - ux * to, by - uy * to)
+    let (back, on) = (if e.tail == .None { 0.0f64 } else { 5.0f64 }, if e.head == .None { 0.0f64 } else { 5.0f64 })
+    p.ops.push(line_op(sx + ux * back, sy + uy * back, tx - ux * on, ty - uy * on, if e.thick { 2.2 } else { 1.1 }, look.muted, e.dashed))
+    head(mut p, look, tx, ty, ux, uy, e.head)
+    head(mut p, look, sx, sy, -ux, -uy, e.tail)
+    if e.label != "" {
+        let l = label_lines(e.label, look.text, false, 130.0, mut book)
+        let (x, y) = ((sx + tx) / 2.0, (sy + ty) / 2.0)
+        p.ops.push(fill_rect(x - l.1 / 2.0 - 2.0, y - l.2 / 2.0, l.1 + 4.0, l.2, 2.0, look.paper))
+        put_label(l, x, y, mut p)
+    }
+}
+
+/// How far a box's edge is from its middle, that way.
+priv fn reach(a: (f64, f64, f64, f64), ux: f64, uy: f64) -> f64 { std.f64.min(a.2 / 2.0 / std.f64.max(std.f64.abs(ux), 0.0001), a.3 / 2.0 / std.f64.max(std.f64.abs(uy), 0.0001)) }
+
+// ---- services ----
+
+priv struct Service { name: str, label: str, icon: str, group: str, x: i64 = 0, y: i64 = 0, set: bool = false, dot: bool = false }
+
+/// `db(database)[Database] in api`, as the name, the icon, the words and the group.
+priv fn service_of(s: str) -> (str, str, str, str) {
+    let (rest, group) = cut_at(s, " in ") ?? (s.clone(), "")
+    let words = ""
+    if cut_at(rest, "[") is .Some(x) { words = clean_label(x.1.replace("]", "")); rest = x.0 }
+    let icon = ""
+    if cut_at(rest, "(") is .Some(x) { icon = x.1.replace(")", ""); rest = x.0 }
+    (rest.trim().clone(), icon, words, group)
+}
+
+/// `db:L`, `L:db` or `db{group}:L`, as the name, the side, and whether it's the group that's meant.
+priv fn side_of_service(s: str, left: bool) -> Option<(str, i64, i64)> {
+    let .Some((a, b)) = cut_at(s, ":") else { return .None }
+    let (name, side) = if left { (a, b) } else { (b, a) }
+    let (dx, dy): (i64, i64) = match side { "L" => (-1, 0), "R" => (1, 0), "T" => (0, -1), "B" => (0, 1), _ => { return .None } }
+    .Some((name.replace("{group}", "").trim().clone(), dx, dy))
+}
+
+priv fn architecture(mut source: Source, look: Look, mut book: layout.Book) -> Option<page.Page> needs { layout.FontFiles } {
+    let all: Vec<Service> = []
+    let groups: Vec<(str, str, str)> = []
+    let ties: Vec<(u64, i64, i64, u64, i64, i64, bool, bool, str)> = []
+    let title = source.title.clone()
+    for i in 1..source.lines.len() {
+        source.at = i
+        let s = source.lines[i]
+        if after(s, "title") is .Some(x) { title = clean_label(x); continue }
+        if is_styling(s) { continue }
+        if after(s, "group") is .Some(x) { let g = service_of(x); if g.0 == "" { return .None }; groups.push((g.0.clone(), if g.2 == "" { g.0.clone() } else { g.2.clone() }, g.3.clone())); continue }
+        if after(s, "service") is .Some(x) { let g = service_of(x); if g.0 == "" { return .None }; all.push(Service { name: g.0.clone(), label: g.2.clone(), icon: g.1.clone(), group: g.3.clone() }); continue }
+        if after(s, "junction") is .Some(x) { let g = service_of(x); if g.0 == "" { return .None }; all.push(Service { name: g.0.clone(), label: "", icon: "", group: g.3.clone(), dot: true }); continue }
+        // `a:R -[words]-> L:b`
+        let .Some((left, rest)) = cut_at(s, " ") else { return .None }
+        let .Some((sign, right)) = cut_at(rest, " ") else { return .None }
+        let words = ""
+        if cut_at(rest, "[") is .Some(x) { if cut_at(x.1, "]") is .Some(y) { words = clean_label(y.0); let z = cut_at(y.1, " ") ?? (y.1, ""); sign = "${x.0}${z.0}"; right = z.1 } }
+        if !sign.contains("--") { return .None }
+        let .Some(a) = side_of_service(left, true) else { return .None }
+        let .Some(b) = side_of_service(right, false) else { return .None }
+        let (from, to): (Option<u64>, Option<u64>) = (.None, .None)
+        for k in 0..all.len() { if all[k].name == a.0 { from = .Some(k) }; if all[k].name == b.0 { to = .Some(k) } }
+        let .Some(f) = from else { return .None }
+        let .Some(t) = to else { return .None }
+        ties.push((f, a.1, a.2, t, b.1, b.2, sign.starts_with("<"), sign.ends_with(">"), words))
+    }
+    source.at = source.lines.len()
+    if all.is_empty() || all.len() > 100 { return .None }
+    // Each goes a step from the one it's joined to, on the side it says.
+    let taken: Set<(i64, i64)> = Set.new<(i64, i64)>()
+    let low: i64 = 0
+    for start in 0..all.len() {
+        if all[start].set { continue }
+        let todo: Vec<(u64, i64, i64)> = [(start, 0, low)]
+        let from: u64 = 0
+        while from < todo.len() {
+            let (k, x, y) = todo[from]
+            from += 1
+            if all[k].set { continue }
+            while taken.contains((x, y)) { if all[k].group == all[start].group { x += 1 } else { y += 1 } }
+            let _ = taken.insert((x, y))
+            all[k].x = x
+            all[k].y = y
+            all[k].set = true
+            low = std.num.max(low, y + 1)
+            for t in ties {
+                if t.0 == k { todo.push((t.3, x + (if t.1 != 0 { t.1 } else { -t.4 }), y + (if t.2 != 0 { t.2 } else { -t.5 }))) }
+                if t.3 == k { todo.push((t.0, x + (if t.4 != 0 { t.4 } else { -t.1 }), y + (if t.5 != 0 { t.5 } else { -t.2 }))) }
+            }
+        }
+    }
+    let (minx, miny, maxx, maxy) = (all[0].x, all[0].y, all[0].x, all[0].y)
+    for s in all { minx = std.num.min(minx, s.x); miny = std.num.min(miny, s.y); maxx = std.num.max(maxx, s.x); maxy = std.num.max(maxy, s.y) }
+    let (wide, high) = (120.0f64, 112.0f64)
+    let p = page.Page { w: (maxx - minx + 1).to_f64() * wide + 50.0, h: 0.0 }
+    let top = put_title(title, look, mut p, mut book) + 24.0
+    p.h = top + (maxy - miny + 1).to_f64() * high + 14.0
+    let at = [(25.0 + ((s.x - minx).to_f64() + 0.5) * wide, top + ((s.y - miny).to_f64() + 0.42) * high) for s in all]
+    for g in 0..groups.len() {
+        let box: Option<(f64, f64, f64, f64)> = .None
+        let deep = 0.0f64
+        for k in 0..all.len() {
+            let own = all[k].group.clone()
+            let steps = 0.0f64
+            for _ in 0..20u64 {
+                if own == "" || own == groups[g].0 { break }
+                let up = ""
+                for h in groups { if h.0 == own { up = h.2.clone() } }
+                own = up
+                steps += 1.0
+            }
+            if own != groups[g].0 { continue }
+            deep = std.f64.max(deep, steps)
+            let (x, y) = at[k]
+            let o = box ?? (x, y, x, y)
+            box = .Some((std.f64.min(o.0, x), std.f64.min(o.1, y), std.f64.max(o.2, x), std.f64.max(o.3, y)))
+        }
+        let .Some(o) = box else { continue }
+        let pad = 42.0 + deep * 6.0
+        let (x, y) = (o.0 - pad, o.1 - pad - 6.0 - deep * 8.0)
+        p.ops.push(stroke_of(rect_path(x, y, o.2 - o.0 + 2.0 * pad, o.3 - o.1 + 2.0 * pad + 16.0 + deep * 12.0, 5.0), 1.0, look.muted, true))
+        put_left(label_lines(groups[g].1, look.muted, true, 200.0, mut book), x + 6.0, y + 9.0, mut p)
+    }
+    for t in ties {
+        let (a, b) = (at[t.0], at[t.3])
+        let (ha, hb) = (if all[t.0].dot { 0.0f64 } else { 21.0f64 }, if all[t.3].dot { 0.0f64 } else { 21.0f64 })
+        let (ax, ay) = (a.0 + t.1.to_f64() * ha, a.1 + t.2.to_f64() * ha)
+        let (bx, by) = (b.0 + t.4.to_f64() * hb, b.1 + t.5.to_f64() * hb)
+        // Straight, or round one corner.
+        let (cx, cy) = if t.1 != 0 { (if t.4 != 0 { (ax + bx) / 2.0 } else { bx }, ay) } else { (ax, if t.5 != 0 { (ay + by) / 2.0 } else { by }) }
+        let (dx, dy) = if t.1 != 0 { (cx, by) } else { (bx, cy) }
+        p.ops.push(stroke_of([.Move { x: ax, y: ay }, .Line { x: cx, y: cy }, .Line { x: dx, y: dy }, .Line { x: bx, y: by }], 1.3, look.muted, false))
+        if t.6 { head(mut p, look, ax, ay, -t.1.to_f64(), -t.2.to_f64(), .Arrow) }
+        if t.7 { head(mut p, look, bx, by, -t.4.to_f64(), -t.5.to_f64(), .Arrow) }
+        if t.8 != "" { let l = label_lines(t.8, look.text, false, 90.0, mut book); let (x, y) = ((ax + bx) / 2.0, (ay + by) / 2.0); p.ops.push(fill_rect(x - l.1 / 2.0 - 1.0, y - l.2 / 2.0, l.1 + 2.0, l.2, 0.0, look.paper)); put_label(l, x, y, mut p) }
+    }
+    for k in 0..all.len() {
+        let (x, y) = at[k]
+        if all[k].dot { p.ops.push(dot_op(x, y, 2.5, look.muted)); continue }
+        let shape: Shape = if all[k].icon == "database" { .Store } else if all[k].icon == "cloud" || all[k].icon == "internet" { .Cloud } else if all[k].icon == "disk" { .Tube } else if all[k].icon == "server" { .Divided } else { .Box }
+        put_shape(mut p, shape, x - 20.0, y - 20.0, 40.0, 40.0, mixed(look.accent, look.paper, 0.14), Outline { color: mixed(look.accent, look.paper, 0.62) })
+        let l = label_lines(if all[k].label == "" { all[k].name } else { all[k].label }, look.text, false, wide - 10.0, mut book)
+        p.ops.push(fill_rect(x - l.1 / 2.0 - 1.0, y + 23.0, l.1 + 2.0, l.2, 0.0, look.paper))
+        put_label(l, x, y + 23.0 + l.2 / 2.0, mut p)
+    }
+    .Some(p)
+}

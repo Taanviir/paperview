@@ -27,6 +27,8 @@ Slides use the fonts that came inside the file.
 
 Videos and sounds in slides have a play sign. Click one and it opens in the player. **Back to** at the left leads to the slides again.
 
+Paperview colours code in about 40 languages, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
+
 GIFs play. A moving WebP or PNG shows its first picture. Blurs and soft shadows in an SVG are left out.
 
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
@@ -215,9 +217,16 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 | Ctrl+D | A cursor at the next same word |
 | Alt+↑ Alt+↓ | Move the line |
 | Ctrl+/ | Comment the line out, or back in |
+| Shift+Alt+↑ Shift+Alt+↓ | Copy the line |
+| Ctrl+Shift+K | Delete the line |
+| Ctrl+Alt+G | Go to a line |
+| Ctrl+click | One more cursor |
+| Alt+drag | Select a column |
 | Tab, Shift+Tab | Indent, and back |
 | Enter | New line, as far in as this one. In code, further in after an opening bracket |
 | Alt+Z | Wrap long lines |
+
+To fold a block or what's under a heading, point at the line numbers and click the arrow. Find (Ctrl+F) can match case, whole words or a regular expression. After a regular expression, `$1` in the replacement stands for its first group.
 
 In code, a bracket or quote you open is closed for you, and typing the closing one goes past it. With something selected, it goes around that.
 
@@ -259,7 +268,7 @@ A file opened from either is a copy that goes when Paperview closes, so it can't
 
 ## Markdown
 
-Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams. Pictures from the web show as their description.
+Paperview draws tables, task lists, footnotes, coloured code, pictures on your PC and Mermaid diagrams. Under a diagram it can't read, it says on which line. Pictures from the web show as their description.
 
 ## Web pages
 

@@ -9,6 +9,8 @@ pub struct CodeColors {
     pub value: svg.Rgba8
     pub string: svg.Rgba8
     pub comment: svg.Rgba8
+    /// Tags in HTML and CSS.
+    pub tag: svg.Rgba8
     pub added: svg.Rgba8
     pub removed: svg.Rgba8
 }
@@ -33,7 +35,7 @@ pub fn light() -> Look {
         subtle: hex(0xf3f3f5), rule: hex(0xe4e4e8), line: hex(0xd4d4d8)
         code: CodeColors {
             keyword: hex(0xd73a49), title: hex(0x6f42c1), value: hex(0x005cc5), string: hex(0x032f62)
-            comment: hex(0x6a737d), added: hex(0x22863a), removed: hex(0xb31d28)
+            comment: hex(0x6a737d), tag: hex(0x22863a), added: hex(0x22863a), removed: hex(0xb31d28)
         }
     }
 }
@@ -44,7 +46,7 @@ pub fn dark() -> Look {
         subtle: hex(0x2e2e34), rule: hex(0x38383f), line: hex(0x3a3a42)
         code: CodeColors {
             keyword: hex(0xff7b72), title: hex(0xd2a8ff), value: hex(0x79c0ff), string: hex(0xa5d6ff)
-            comment: hex(0x8b949e), added: hex(0xaff5b4), removed: hex(0xffdcd7)
+            comment: hex(0x8b949e), tag: hex(0x7ee787), added: hex(0xaff5b4), removed: hex(0xffdcd7)
         }
     }
 }
@@ -63,7 +65,7 @@ priv fn side_of(width: f64) -> f64 { if width >= 500.0 { 42.0 } else { 27.0 } }
 
 priv fn page_width(width: f64) -> f64 { if width >= 120.0 && width <= 10_000.0 { width } else if width > 10_000.0 { 10_000.0 } else { 120.0 } }
 
-priv fn fill_rect(x: f64, y: f64, w: f64, h: f64, round: f64, color: svg.Rgba8) -> page.Op {
+pub fn fill_rect(x: f64, y: f64, w: f64, h: f64, round: f64, color: svg.Rgba8) -> page.Op {
     let path = svg.path_buf_new(10)
     svg.build_rect_path(mut path, x, y, w, h, round, round)
     .Fill { cmds: move path.cmds, rule: .NonZero, paint: .Solid { color } }
@@ -83,36 +85,21 @@ priv fn tone_color(tone: syntax.Tone, look: Look, own: svg.Rgba8) -> svg.Rgba8 {
         .Number | .Constant | .Property => look.code.value
         .StringLit => look.code.string
         .Comment | .Info => look.code.comment
+        .Parameter => look.code.tag
         .Addition => look.code.added
         .Deletion => look.code.removed
         _ => own
     }
 }
 
-/// A lexer for a language name or file extension, if there is one. Languages close to one it
-/// knows borrow that.
-pub fn lexer_for(name: str) -> Option<syntax.Lexer> {
-    let low = std.text.ascii_lower_str(name)
-    let known = match low {
-        "jsonl" | "geojson" | "webmanifest" => "json"
-        "java" | "cs" | "csharp" | "c#" | "go" | "golang" | "kt" | "kotlin" | "swift" | "dart" | "scala" | "php" => "ts"
-        "ino" | "glsl" | "hlsl" => "c"
-        "bashrc" | "profile" | "env" => "sh"
-        "pyw" | "pyi" => "py"
-        _ => low.clone()
-    }
-    let lexer = syntax.start(known)
-    if lexer.language == .Plain { .None } else { .Some(lexer) }
-}
-
 /// Adds one line of code to a paragraph in its colours.
-pub fn add_code(mut lexer: Option<syntax.Lexer>, line: str, style: layout.Style, look: Look, mut spans: Vec<syntax.Span>, mut p: layout.Para) {
+pub fn add_code(mut lexer: Option<Coder>, line: str, style: layout.Style, look: Look, mut spans: Vec<syntax.Span>, mut p: layout.Para) {
     if lexer is .None || line.len() == 0 {
         p.text(line, style)
         return
     }
     spans.clear()
-    lex(mut lexer, line, mut spans)
+    code_line(mut lexer, line, mut spans)
     let from: u64 = 0
     let color = style.color
     let at: u64 = 0
@@ -120,6 +107,12 @@ pub fn add_code(mut lexer: Option<syntax.Lexer>, line: str, style: layout.Style,
         let start = line.floor_char_boundary(std.num.min<u64>(std.num.max<u64>(s.start, at), line.len()))
         let end = line.floor_char_boundary(std.num.min<u64>(std.num.max<u64>(s.end, start), line.len()))
         if end <= start { continue }
+        // What's between two of them is in no colour of its own.
+        if start > at && color != style.color {
+            p.text(line[from..at], layout.Style { color, ..style.clone() })
+            from = at
+            color = style.color
+        }
         let ink = if s.tone is .Space { color } else { tone_color(s.tone, look, style.color) }
         if ink != color {
             if start > from { p.text(line[from..start], layout.Style { color, ..style.clone() }) }
@@ -128,12 +121,10 @@ pub fn add_code(mut lexer: Option<syntax.Lexer>, line: str, style: layout.Style,
         }
         at = end
     }
+    if at < line.len() && at > from && color != style.color {
+        p.text(line[from..at], layout.Style { color, ..style.clone() })
+        from = at
+        color = style.color
+    }
     if from < line.len() { p.text(line[from..], layout.Style { color, ..style.clone() }) }
-}
-
-priv fn lex(mut lexer: Option<syntax.Lexer>, line: str, mut spans: Vec<syntax.Span>) {
-    let .Some(l) = lexer else { return }
-    let mine = l
-    syntax.lex_line(mut mine, line, mut spans)
-    lexer = .Some(mine)
 }

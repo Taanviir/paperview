@@ -2,8 +2,21 @@ namespace textpage
 
 priv fn drawn(code: str) -> Option<page.Page> needs { layout.FontFiles } {
     let b = layout.Book.new(font.Library.new())
-    diagram(code, light(), mut b)
+    match diagram(code, light(), mut b) { .Drawn { p } => .Some(p), _ => .None }
 }
+
+/// The line said to be wrong. 0 when the code is only shown, or drawn.
+priv fn wrong_line(code: str) -> u64 needs { layout.FontFiles } {
+    let b = layout.Book.new(font.Library.new())
+    match diagram(code, light(), mut b) { .Wrong { line } => line, _ => 0 }
+}
+
+priv fn chart_of(lines: Vec<str>) -> Option<Chart> {
+    let s = prepare(std.text.join(lines, "\n"))
+    if s.lines[0].starts_with("graph") { read_chart(mut s) } else if s.lines[0].starts_with("state") { read_states(mut s) } else if s.lines[0].starts_with("er") { read_tables(mut s) } else { read_classes(mut s) }
+}
+
+priv fn says(p: page.Page) -> str { std.text.join([s.text.clone() for s in p.spans], "|") }
 
 priv fn spot(p: page.Page, text: str) -> (f64, f64) { for s in p.spans { if s.text.contains(text) { return (s.x + s.w / 2.0, s.y) } }; (-1.0, -1.0) }
 
@@ -40,10 +53,12 @@ test "a sequence keeps its order, from left to right and down" {
 
 test "what isn't understood stays as code" {
     provide { layout.FontFiles.None } {
-        for code in ["sankey-beta\na,b,1", "pie\n\"a\": lots", "gantt\nA: after b, 2d", "gantt\nexcludes 2026-01-01\nA: 2026-01-01, 2d", "stateDiagram\nstate A {", "classDiagram\nclass A {", "erDiagram\nA ||--|| ", "journey\nA: 9: Me", "gitGraph\ncheckout nowhere", "quadrantChart\nA: [2, 0]", "xychart-beta\nbar [a]", "mindmap\n  a\n  b", "timeline\n : x", "graph TD\nA -->", "graph TD\nend", "sequenceDiagram\nA B C", ""] { assert drawn(code).is_none() }
+        for code in ["venn-beta\nset A", "pie\n\"a\": lots", "gantt\nA: after b, 2d", "gantt\nexcludes someday\nA: 2026-01-01, 2d", "stateDiagram\nstate A {", "classDiagram\nclass A {", "erDiagram\nA ||--|| ", "journey\nA: 9: Me", "gitGraph\ncheckout nowhere", "quadrantChart\nA: [2, 0]", "xychart-beta\nbar [a]", "mindmap\n  a\n  b", "timeline\n : x", "graph TD\nA -->", "graph TD\nend", "sequenceDiagram\nA B C", ""] { assert drawn(code).is_none() }
         let b = layout.Book.new(font.Library.new())
         let r = provide { Pictures.None } { markdown("```mermaid\npie\n```\n", light(), 615.0, mut b) }
         assert words(r.doc) == "pie" && r.code.len() == 1
+        let bad = provide { Pictures.None } { markdown("```mermaid\ngraph TD\nA --> B\nA[x\n```\n", light(), 615.0, mut b) }
+        assert words(bad.doc).contains("This diagram has an error on line 3")
     }
 }
 
@@ -107,13 +122,13 @@ test "a label may hold signs written as entities, and semicolons" {
         let .Some(p) = drawn("graph LR\nA[\"a &lt; b\"] --> B[say #quot;hi#quot;]; B --> C[\"x; y\"]") else { assert false; return }
         assert spot(p, "a < b").0 > 0.0 && spot(p, "say \"hi\"").0 > 0.0 && spot(p, "x; y").0 > 0.0
         assert spot(p, "a < b").0 < spot(p, "say").0 && spot(p, "say").0 < spot(p, "x; y").0
-        let .Some(c) = read_chart(["graph LR", "A -->|5\" pipe| B; B --> C;"]) else { assert false; return }
+        let .Some(c) = chart_of(["graph LR", "A -->|5\" pipe| B; B --> C;"]) else { assert false; return }
         assert c.spots.len() == 3
     }
 }
 
 test "an arrow to a group joins what is in it" {
-    let .Some(c) = read_chart(["graph LR", "z --> one", "subgraph one", "a --> b", "end", "subgraph two [Second part]", "d", "end", "one --> two"]) else { assert false; return }
+    let .Some(c) = chart_of(["graph LR", "z --> one", "subgraph one", "a --> b", "end", "subgraph two [Second part]", "d", "end", "one --> two"]) else { assert false; return }
     assert [s.name.clone() for s in c.spots] == ["z", "a", "b", "d"]
     assert [(c.spots[e.from].name.clone(), c.spots[e.to].name.clone()) for e in c.edges] == [("z", "a"), ("a", "b"), ("b", "d")]
     assert [g.0.clone() for g in c.groups] == ["one", "Second part"]
@@ -129,7 +144,7 @@ test "half-typed notes stay as code" {
 
 test "an arrow between states has its words after a colon, spaced or not" {
     for (line, name, label) in [("A --> B:go", "B", "go"), ("A --> B : go: on", "B", "go: on"), ("A --> B:::big:go", "B", "go"), ("A --> B:::big", "B", ""), ("A --> B: go", "B", "go")] {
-        let .Some(c) = read_states(["stateDiagram-v2", line.clone()]) else { assert false; return }
+        let .Some(c) = chart_of(["stateDiagram-v2", line.clone()]) else { assert false; return }
         assert c.spots.len() == 2 && c.spots[1].name == name && c.edges[0].label == label
     }
 }
@@ -174,9 +189,9 @@ test "an invisible link places its boxes and draws no line" {
 }
 
 test "a box may be named like a word for styling" {
-    let .Some(s) = read_states(["stateDiagram-v2", "[*] --> link", "link --> B", "title --> C", "B --> C", "style B fill:#fff", "accTitle: x --> y"]) else { assert false; return }
+    let .Some(s) = chart_of(["stateDiagram-v2", "[*] --> link", "link --> B", "title --> C", "B --> C", "style B fill:#fff", "accTitle: x --> y"]) else { assert false; return }
     assert [(s.spots[e.from].label.clone(), s.spots[e.to].label.clone()) for e in s.edges] == [("", "link"), ("link", "B"), ("title", "C"), ("B", "C")]
-    let .Some(t) = read_tables(["erDiagram", "link ||--o{ user : has", "title }o..|| user : of", "title Who--what"]) else { assert false; return }
+    let .Some(t) = chart_of(["erDiagram", "link ||--o{ user : has", "title }o..|| user : of", "title Who--what"]) else { assert false; return }
     assert [x.name.clone() for x in t.spots] == ["link", "user", "title"] && t.edges.len() == 2
 }
 
@@ -190,7 +205,7 @@ test "types in types, and a sign for who may see a member" {
 }
 
 test "a class named again keeps its kind" {
-    let .Some(c) = read_classes(["classDiagram", "class A~T~ {", "<<interface>>", "}", "A~T~ <|-- B", "B <|-- C", "class C[\"Sea\"]"]) else { assert false; return }
+    let .Some(c) = chart_of(["classDiagram", "class A~T~ {", "<<interface>>", "}", "A~T~ <|-- B", "B <|-- C", "class C[\"Sea\"]"]) else { assert false; return }
     assert [s.label.clone() for s in c.spots] == ["«interface»\nA<T>", "B", "Sea"]
 }
 
@@ -223,5 +238,179 @@ test "bars and lines are read without a space too" {
         let .Some(p) = drawn("xychart-beta\nbar[90, 100]\nline [2, 4]") else { assert false; return }
         assert spot(p, "100").0 > 0.0
         assert drawn("xychart-beta\nline[1, 2]").is_some() && drawn("xychart-beta\nbar [1, 2]\nbars [3, 4]").is_none()
+    }
+}
+
+test "the line with the mistake is named, and what can't be drawn yet isn't one" {
+    provide { layout.FontFiles.None } {
+        assert wrong_line("graph TD\nA --> B\n\nA[x --> B") == 4
+        assert wrong_line("floowchart TD\nA --> B") == 1
+        assert wrong_line("---\ntitle: x\n---\nsequenceDiagram\nA->>B: x\nwhat") == 6
+        assert wrong_line("gantt\nA: a, after b, 2d\nB: b, after a, 2d") == 2
+        assert wrong_line("venn-beta\nset A") == 0 && wrong_line("graph TD") == 0 && wrong_line("") == 0
+    }
+}
+
+test "labels lose their quotes and tags, and keep their signs" {
+    assert clean_label("\"a<br/>b #35; &hearts;\"") == "a\nb # \u{2665}"
+    assert clean_label("<b>x</b> List<int>") == "\u{1}x\u{1} List<int>"
+    assert clean_label("\"`**b** and *i* 2*3 a_b_c`\"") == "\u{1}b\u{1} and \u{2}i\u{2} 2*3 a_b_c"
+    assert clean_label("fa:fa-car Car") == "Car" && clean_label("#x; & <") == "#x; & <"
+}
+
+test "flowcharts read lean boxes, short arrow ends, named arrows and labels over lines" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("flowchart LR\n A[/Para/] --> B[\\Alt\\] --> C[/Trap\\] --> D[\\Down/]\n D--xE\n D--oF") else { assert false; return }
+        let all = says(p)
+        for w in ["Para", "Alt", "Trap", "Down", "E", "F"] { assert spot(p, w).0 > 0.0 }
+        assert !all.contains("xE") && !all.contains("oF") && !all.contains("-->")
+        let .Some(q) = drawn("flowchart LR\n accDescr {\n many\n lines\n }\n A[\"one\ntwo\"] e1@--> B@{ shape: cyl, label: \"DB, x\" }\n e1@{ animate: true }") else { assert false; return }
+        assert spot(q, "one").1 < spot(q, "two").1 && spot(q, "DB, x").0 > spot(q, "one").0 && !says(q).contains("e1")
+        assert wrong_line("flowchart LR\nA@{ shape: nothing }") == 2
+        let .Some(r) = drawn("---\ntitle: T\n---\n%%{init: {\n'theme': 'dark'\n}}%%\ngraph LR\nA-->B") else { assert false; return }
+        assert spot(r, "T").1 < spot(r, "A").1 && spot(r, "T").0 > 0.0
+    }
+}
+
+test "a group goes its own way when nothing in it is joined to the rest" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("flowchart LR\nsubgraph one\ndirection TB\na1 --> a2\nend\none --> b") else { assert false; return }
+        assert std.f64.abs(spot(p, "a1").0 - spot(p, "a2").0) < 1.0 && spot(p, "a1").1 < spot(p, "a2").1 && spot(p, "b").0 > spot(p, "a2").0
+        let .Some(q) = drawn("flowchart LR\nsubgraph one\ndirection TB\na1 --> a2\nend\na1 --> b") else { assert false; return }
+        assert spot(q, "a1").0 < spot(q, "a2").0
+        let deep = "flowchart LR\n"
+        for i in 0..100u64 { deep.push("subgraph g$i\ndirection ${if i % 2 == 0 { "TB" } else { "LR" }}\nx$i --> y$i\n") }
+        for _ in 0..100u64 { deep.push("end\n") }
+        let _ = drawn(deep)
+    }
+}
+
+test "a sequence has boxes, people who come and go, both-way arrows and its own count" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("sequenceDiagram\ntitle: Talk\nautonumber 10 5\nbox Aqua Team\nparticipant A\nparticipant DB@{ \"type\": \"database\" }\nend\nA<<->>DB: both; DB->>A: back\ncreate participant C\nA->>C: new\ndestroy C\nC-xA: bye\nlink A: x @ y") else { assert false; return }
+        let all = says(p)
+        for w in ["Talk", "Team", "10. both", "15. back", "20. new", "25. bye"] { assert spot(p, w).1 > 0.0 }
+        assert !all.contains("type") && !all.contains("<<")
+        let times: u64 = 0
+        for s in p.spans { if s.text == "C" { times += 1; assert s.y > spot(p, "15. back").1 } }
+        assert times == 1
+        assert wrong_line("sequenceDiagram\nbox x\nparticipant A\nA->>B: x") == 4
+    }
+}
+
+test "tables can be joined in words, and class names can have spaces" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("erDiagram\nA one or more to zero or many B : has\nC only one optionally to many(1) D : x\nE u--o{ F : y") else { assert false; return }
+        assert spot(p, "A").1 < spot(p, "has").1 && spot(p, "has").1 < spot(p, "B").1 && spot(p, "D").1 > spot(p, "C").1
+        let .Some(q) = drawn("classDiagram\nclass `My Class` {\n+x\n}\n`My Class` --> B") else { assert false; return }
+        assert spot(q, "My Class").1 > 0.0 && spot(q, "B").1 > spot(q, "My Class").1 && q.spans.len() == 3
+    }
+}
+
+test "a plan waits for what comes later, and knows its weekend" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("gantt\ndateFormat YYYY-MM-DD\nFirst : a, 2024-01-01, until b\nSecond : b, 2024-01-10, 5d\nThird : after b a, 2d\nNow : vert, v, 2024-01-04, 0d") else { assert false; return }
+        assert spot(p, "First").1 > 0.0 && spot(p, "Third").0 > spot(p, "First").0
+        assert drawn("gantt\ndateFormat x\nA : 1700000000000, 3s").is_some()
+        let off: Vec<i64> = [1, 2]
+        // Thursday 4 January 2024 and two days, with Friday and Saturday off.
+        let one: Vec<Task> = [Task { name: "", id: "", start: "2024-01-04", end: "2d", line: 0 }]
+        let from = start_of(one, 0, "YYYY-MM-DD") ?? 0.0
+        assert end_time(one, 0, from, "YYYY-MM-DD", off, []) == .Some(from + 4.0)
+        assert end_time(one, 0, from, "YYYY-MM-DD", [], [from.to_i64() + 1]) == .Some(from + 3.0)
+    }
+}
+
+test "a history can go down or up, from a branch of any name, and bars can lie" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("%%{init: {'gitGraph': {'mainBranchName': 'trunk'}}}%%\ngitGraph TB:\ncommit id: \"one\"\nbranch dev\ncommit id: \"two\"\ncheckout trunk\nmerge dev") else { assert false; return }
+        assert spot(p, "one").1 < spot(p, "two").1 && spot(p, "trunk").0 < spot(p, "dev").0 && spot(p, "trunk").1 < spot(p, "one").1
+        let .Some(q) = drawn("gitGraph BT:\ncommit id: \"one\"\ncommit id: \"two\"") else { assert false; return }
+        assert spot(q, "one").1 > spot(q, "two").1 && spot(q, "main").1 > spot(q, "one").1
+        let .Some(o) = drawn("gitGraph\ncommit\nbranch b order: 3\nbranch c order: 2") else { assert false; return }
+        assert spot(o, "main").1 < spot(o, "c").1 && spot(o, "c").1 < spot(o, "b").1
+        let .Some(x) = drawn("xychart horizontal\nx-axis [aa, bb]\nbar [5, 6]") else { assert false; return }
+        assert spot(x, "aa").1 < spot(x, "bb").1 && std.f64.abs(spot(x, "aa").0 - spot(x, "bb").0) < 1.0
+        let .Some(m) = drawn("mindmap\n  root\n    ))Bang((\n    )Cloud(") else { assert false; return }
+        assert says(m) == "root|Bang|Cloud"
+    }
+}
+
+priv fn inks_of(p: page.Page) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for op in p.ops {
+        let paint: Option<page.Paint> = match op { .Fill { paint, .. } => .Some(paint.clone()), .Stroke { paint, .. } => .Some(paint.clone()), .Glyphs { run } => .Some(run.paint.clone()), _ => .None }
+        if paint is .Some(x) { if x is .Solid { color } { out.push((color.r.to_u32() << 16) | (color.g.to_u32() << 8) | color.b.to_u32()) } }
+    }
+    out
+}
+
+test "boxes, arrows and groups have the colours they are given" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("flowchart LR\nA:::hot --> B\nsubgraph g\nC\nend\nclassDef hot fill:#f96,stroke:#123456;\nclassDef cool fill:rgb(1, 2, 3)\nclass B, C cool\nstyle g fill:#efefef\nlinkStyle 0 stroke:#ff0001") else { assert false; return }
+        let all = inks_of(p)
+        for want in [0xff9966u32, 0x123456, 0x010203, 0xefefef, 0xff0001, 0xffffff] { assert all.contains(want) }
+        for code in ["stateDiagram\nclassDef x fill:#010203\nA --> B:::x", "classDiagram\nclass A:::x\nclassDef x fill:#010203", "classDiagram\nclass A\nstyle A fill:#010203", "erDiagram\nA ||--|| B : c\nstyle B fill:#010203", "quadrantChart\nA: [0.1, 0.2] color: #010203"] {
+            let .Some(q) = drawn(code) else { assert false; return }
+            assert inks_of(q).contains(0x010203)
+        }
+        assert tint_of("fill:nothing,,:;stroke-width:-9px").fill.is_none() && names_first("a , b c:d").0.len() == 2 && names_first("a , b c:d").1 == "c:d"
+    }
+}
+
+test "packets, boards and areas are drawn from what they say" {
+    provide { layout.FontFiles.None } {
+        let .Some(p) = drawn("packet-beta\ntitle UDP\n0-15: \"Source\"\n+16: \"Dest\"\n32-70: \"Data\"") else { assert false; return }
+        assert spot(p, "Source").0 < spot(p, "Dest").0 && spot(p, "Data").1 > spot(p, "Dest").1 && spot(p, "31").1 > 0.0
+        assert wrong_line("packet-beta\n0-15: \"a\"\n20-31: \"b\"") == 3
+        let .Some(k) = drawn("kanban\n  Todo\n    [Write docs]\n    id2[Fix]@{ ticket: MC-1, priority: 'High' }\n  Done\n    x") else { assert false; return }
+        assert spot(k, "Todo").0 < spot(k, "Done").0 && spot(k, "Write docs").1 < spot(k, "Fix").1 && spot(k, "MC-1  High").1 > spot(k, "Fix").1
+        let .Some(t) = drawn("treemap-beta\n\"All\"\n    \"Big\": 50\n    \"Small\": 10") else { assert false; return }
+        assert spot(t, "All").1 < spot(t, "Big").1 && spot(t, "Small").0 > 0.0
+        assert wrong_line("treemap-beta\n\"a\": 1\n  \"b\": 2") == 3
+    }
+}
+
+test "blocks keep to their columns, and services to the sides they are joined at" {
+    provide { layout.FontFiles.None } {
+        let .Some(b) = drawn("block-beta\ncolumns 2\na b\nspace d:1\nblock:g:2\n  e[\"in it\"] f\nend\ngo<[\"on\"]>(down)\na --> d\nstyle a fill:#010203") else { assert false; return }
+        assert spot(b, "a").0 < spot(b, "b").0 && spot(b, "a").1 == spot(b, "b").1 && spot(b, "d").0 == spot(b, "b").0 && spot(b, "in it").1 > spot(b, "d").1 && spot(b, "on").1 > spot(b, "in it").1
+        assert inks_of(b).contains(0x010203) && wrong_line("block-beta\nblock\na") == 3
+        let .Some(a) = drawn("architecture-beta\ngroup api(cloud)[API]\nservice db(database)[Database] in api\nservice web(server)[Web] in api\nservice d(disk)[Disk]\ndb:L -- R:web\nd:T --> B:web") else { assert false; return }
+        assert spot(a, "Web").0 < spot(a, "Database").0 && spot(a, "Disk").1 > spot(a, "Web").1 && spot(a, "API").1 > 0.0
+        assert wrong_line("architecture-beta\nservice a\na:L -- R:b") == 3
+    }
+}
+
+test "requirements, C4, flows and radars are drawn from what they say" {
+    provide { layout.FontFiles.None } {
+        let .Some(r) = drawn("requirementDiagram\nrequirement one {\nid: 1\ntext: the text\nverifymethod: test\n}\nelement two {\ntype: sim\n}\ntwo - satisfies -> one") else { assert false; return }
+        assert spot(r, "satisfies").1 > 0.0 && spot(r, "Verification: test").1 > 0.0 && spot(r, "two").1 < spot(r, "one").1
+        let .Some(c) = drawn("C4Context\ntitle Bank\nEnterprise_Boundary(b, \"Edge\") {\nPerson(a, \"Ann, a customer\", \"Pays\", $$tags=\"x\")\nSystemDb_Ext(s, \"Store\")\n}\nRel(a, s, \"Uses\", \"HTTP\")\nUpdateRelStyle(a, s)") else { assert false; return }
+        assert spot(c, "Bank").1 < spot(c, "Edge").1 && spot(c, "Ann, a customer").1 < spot(c, "Uses").1 && spot(c, "Uses").1 < spot(c, "Store").1 && !says(c).contains("tags")
+        let .Some(f) = drawn("sankey-beta\n\nA,\"B, two\",10\n\"B, two\",C,5") else { assert false; return }
+        assert spot(f, "A").0 < spot(f, "B, two").0 && spot(f, "B, two").0 < spot(f, "C").0
+        assert wrong_line("sankey-beta\na,b") == 2 && drawn("sankey-beta\na,b,1\nb,a,1").is_none() && drawn("sankey-beta\na,b,0").is_none()
+        let .Some(x) = drawn("radar-beta\naxis a[\"North\"], b, c\ncurve one[\"First\"]{1, 2, 3}, two{ c: 1, a: 2, b: 3 }\nmax 5") else { assert false; return }
+        assert spot(x, "North").1 < spot(x, "b").1 && spot(x, "First").0 > spot(x, "North").0
+        assert wrong_line("radar-beta\naxis a, b, c\ncurve q{1, 2}") == 3
+    }
+}
+
+/// Every kind, cut off anywhere and with signs out of place.
+test "broken diagrams of any kind are taken as they come" {
+    provide { layout.FontFiles.None } {
+        let all = ["flowchart LR\nA[/é\\] --o|x| B@{ shape: cyl, label: \"é\" }\nsubgraph g [é]\ndirection TB\nC:::x\nend\nclassDef x fill:#f96,stroke:rgb(1,", "sequenceDiagram\nbox é\nactor A as é\nend\ncreate participant B\nA<<->>+B: é; B--xA: #35;\ndestroy B\nNote over A,B: x\nrect rgb(1,2,3)\nend", "gantt\nexcludes weekends\né : a, 2024-01-01, until b\nb : b, after a c, 2d", "gitGraph BT:\ncommit id: \"é\" tag: \"v\"\nbranch b order: 2\ncommit\ncheckout main\nmerge b", "block-beta\ncolumns 3\né:2 b<[\"x\"]>(up)\nblock:g:2\nd((e))\nend\nb-- é -->d", "architecture-beta\ngroup g(c)[é]\nservice a(b)[é] in g\nservice b\na:L -[é]-> R:b", "C4Context\nBoundary(b, \"é\") {\nPerson(a, \"é\", \"x\")\n}\nRel(a, b, \"é\")", "requirementDiagram\nrequirement é {\nid: é\n}\né - copies -> b", "sankey-beta\né,b,1\n\"b\"\"\",c,2", "radar-beta\naxis é[\"é\"], b, c\ncurve é{1,2,3}", "treemap-beta\n\"é\"\n \"b\": 1", "kanban\n é\n  b[é]@{ ticket: é }", "packet-beta\n0-5: \"é\"\n+3: \"b\"", "xychart-beta horizontal\nx-axis é [a, \"é\"]\nbar [1, 2]", "erDiagram\né one or more to 1 b : é\nb {\nint é\n}", "mindmap\n é\n  ))é((\n  )é("]
+        for code in all {
+            let cut: u64 = 0
+            while cut <= code.len() {
+                let _ = drawn(code[..code.floor_char_boundary(cut)].clone())
+                let odd = code[..code.floor_char_boundary(cut)].clone()
+                odd.push("]}:(\"")
+                odd.push(code[code.floor_char_boundary(cut)..])
+                let _ = drawn(odd)
+                cut += 5
+            }
+        }
     }
 }

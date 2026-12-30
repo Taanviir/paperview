@@ -209,3 +209,16 @@ test "each line of a text runs the way its words do, but code starts at the left
         assert c.spans[0].x < 50.0
     }
 }
+
+test "Markdown right after an HTML tag is still Markdown" {
+    provide { layout.FontFiles.None, Pictures.None } {
+        let r = read("<div align=\"center\">\n# Title\n- one\n- [two][x]\n</div>\n\n[x]: http://e.org\n")
+        assert r.headings.len() == 1 && r.headings[0].text == "Title"
+        assert words(r.doc).starts_with("<div align=\"center\">|Title|") && words(r.doc).contains("one") && !words(r.doc).contains("- one")
+        assert r.doc.pages[0].links.len() == 1 && r.doc.pages[0].links[0].url == "http://e.org"
+        assert words(read("<p>\nplain words\n</p>").doc) == "<p> plain words </p>"
+        let deep = ""
+        for _ in 0..3000u64 { deep.push("<p>\n# x\n") }
+        assert read(deep).doc.pages.len() > 0
+    }
+}
