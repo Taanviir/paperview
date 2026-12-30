@@ -877,7 +877,18 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// The keys go to the text, so it has a caret.
-fn caret_shown(s: State) -> bool { s.edit.is_some() && !s.boxed && !s.side_focus && s.quick.is_none() && s.sheet == .None && !is_modal(s) }
+fn caret_shown(s: State) -> bool { s.edit.is_some() && !s.boxed && !s.side_focus && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.frame.active }
+
+/// The caret in the window's pixels, and how high it is. No height when there's none.
+fn caret_place(s: State) -> (i32, i32, i32) {
+    let .Some(d) = s.edit else { return (0, 0, 0) }
+    if !caret_shown(s) { return (0, 0, 0) }
+    let unit = (shown_zoom(s) * 4.0 / 3.0 * s.scale).to_f64()
+    let (row, cell) = d.seen_at(d.e.caret)
+    let left = (side_room(s) * s.scale).to_f64() + (d.gutter() + cell.to_f64() * d.cell - d.side) * unit
+    let top = ((s.win_h - viewer_h(s)) * s.scale).to_f64() + (row.to_f64() * ROW + ABOVE - d.scroll) * unit
+    (left.round().to_i32(), top.round().to_i32(), (ROW * unit).round().to_i32())
+}
 
 priv fn editor(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     v.stack("edit", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>

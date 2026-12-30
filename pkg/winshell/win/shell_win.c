@@ -5,6 +5,7 @@
 #include <commdlg.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
+#include <imm.h>
 #include <windowsx.h>
 #include <wincodec.h>
 #include <shellapi.h>
@@ -896,6 +897,21 @@ static bool g_arrows_turned;
 
 void pv_shell_turn_arrows(uint32_t on) { g_arrows_turned = on != 0u; }
 
+static RECT g_type;
+
+// Where letters go in that Windows doesn't know of, for what's typed in Chinese, Japanese or Korean. No height is nowhere.
+void pv_shell_type_at(int32_t x, int32_t y, int32_t h) { g_type = (RECT){ x, y, x + 1, y + h }; }
+
+static void place_typing(HWND w) {
+    HIMC c = g_type.bottom > g_type.top ? ImmGetContext(w) : NULL;
+    if (c == NULL) return;
+    COMPOSITIONFORM words = { .dwStyle = CFS_POINT, .ptCurrentPos = { g_type.left, g_type.top } };
+    CANDIDATEFORM list = { .dwStyle = CFS_EXCLUDE, .ptCurrentPos = { g_type.left, g_type.bottom }, .rcArea = g_type };
+    (void)ImmSetCompositionWindow(c, &words);
+    (void)ImmSetCandidateWindow(c, &list);
+    (void)ImmReleaseContext(w, c);
+}
+
 static LRESULT CALLBACK making_proc(int code, WPARAM wp, LPARAM lp) {
     if (code == HCBT_CREATEWND) {
         wchar_t name[32];
@@ -1049,6 +1065,11 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     // Blood's window doesn't tell of the plus and minus beside the digits.
     if (msg == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && (wp == VK_ADD || wp == VK_SUBTRACT)) wp = wp == VK_ADD ? VK_OEM_PLUS : VK_OEM_MINUS;
     if (msg == WM_KEYDOWN && g_arrows_turned && (wp == VK_LEFT || wp == VK_RIGHT)) wp = wp == VK_LEFT ? VK_RIGHT : VK_LEFT;
+    if (msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION) {
+        LRESULT r = DefSubclassProc(w, msg, wp, lp);
+        place_typing(w);
+        return r;
+    }
     if (msg == WM_NCDESTROY) { (void)RevokeDragDrop(w); (void)RemoveWindowSubclass(w, drop_proc, id); }
     return DefSubclassProc(w, msg, wp, lp);
 }

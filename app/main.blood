@@ -1949,6 +1949,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     if slanted() is .Some(file) { r.font(SLANTED, file) }
     r.font(HEAVY, page_bold() ?? "Segoe UI Bold")
     let beside_at = std.perf.now_ns()
+    let typing_at: (i32, i32, i32) = (0, 0, 0)
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
         r.set_idle_wait_ms(if (match s.edit { .Some(d) => d.pull.is_some(), .None => false }) { 8 } else if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else if caret_shown(s) { 100 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
@@ -2285,6 +2286,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
             r.invalidate(.Main)
         }
+        let at = caret_place(s)
+        if at != typing_at { typing_at = at; winshell.Host.type_at(at.0, at.1, at.2) }
         let said = said_now(s)
         reader.step(mut s, mut desk, lines)
         if said_now(s) != said { r.invalidate(.Main) }
