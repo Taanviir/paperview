@@ -1,8 +1,8 @@
-# Paperview
+[![Paperview opens files](docs/images/banner.png)](https://taanviir.github.io/paperview/)
 
-A small Windows and Linux app for reading Word documents, PDFs, slides, spreadsheets, pictures, text and code, signing them, and playing videos. No ads, no account, no cloud.
+Word files, PDFs and spreadsheets each want their own program, and often a subscription. This one opens them all, on Windows and Linux. It's free, and there's no account.
 
-![A Word document open in Paperview with a signature and a date on it](docs/images/document.png)
+[Try it on the website](https://taanviir.github.io/paperview/), or install it.
 
 ## Install
 
@@ -16,21 +16,9 @@ curl -fsSL https://taanviir.github.io/paperview/install.sh | sh
 
 That gets the newest version from GitHub, checks that it arrived whole, and installs it. You can [read it first](site/install.sh). [Installing](docs/installing.md) has the other ways, and how to remove it.
 
-## What it is
-
-It's written in [Blood](https://blood-lang.org), and draws your files itself. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
-
-Up to 0.10 it was built on Electron, which puts a whole browser in every app. That made a small viewer a 128 MB download. In Blood it's 6.7 MB, opens files in about half the time and uses less memory:
-
-| | 0.10 | 0.11 |
-| --- | --- | --- |
-| Short Word file | 0.54 s, 210 MB | 0.28 s, 165 MB |
-| PDF of 756 pages | 0.71 s, 405 MB | 0.29 s, 191 MB |
-| Large spreadsheet | 0.68 s, 447 MB | 0.30 s, 145 MB |
-
-That's the time until the file shows and the memory it then uses, on one Windows 11 PC.
-
 ## What it does
+
+![A Word document open in Paperview with a signature and a date on it](docs/images/document.png)
 
 - Opens .docx, .pdf, .pptx, .xlsx, .xls, .ods, .csv, pictures (iPhone photos too), videos, music, emails, zip files, Markdown and web pages. Any other text file opens too, with its code coloured.
 - Finds files and folders by name, and words inside files, from one search (Ctrl+O). It searches folders in WSL too.
@@ -49,6 +37,16 @@ That's the time until the file shows and the memory it then uses, on one Windows
 | Markdown with a diagram | Your signature |
 | --- | --- |
 | ![A Markdown file with a flowchart, a table and a task list](docs/images/markdown.png) | ![The box where you draw a signature](docs/images/signature.png) |
+
+## What it doesn't do
+
+It doesn't edit Word or Excel files, and it doesn't open the old .doc and .ppt ones. Your files stay on your PC: [when it goes online](https://taanviir.github.io/paperview/privacy.html).
+
+## How it's made
+
+It's written in [Blood](https://blood-lang.org), and draws your files itself. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
+
+Up to 0.10 it was built on Electron, which puts a whole browser in every app. Without that, the download went from 128 MB to 6.7, and a PDF of 756 pages opens in 0.29 seconds where it took 0.71.
 
 ## Docs
 

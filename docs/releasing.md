@@ -5,7 +5,7 @@ The maintainer says when. Releases are few, with several changes in each.
 ## Before
 
 1. Set the version in `app/news.blood` and `app/package.blood`, and write what's new in `app/news.blood`. That list is what users see in the app: at most four lines, about what they'd notice.
-2. Bring the docs, the site and the README's pictures in line. The window on the site is made by hand in `site/demo.js`: change it when the app looks different.
+2. Bring the docs, the site and the README's pictures in line. The files on the site are made by hand in `site/index.html` and `site/site.js`.
 3. Test everything: `for p in app pkg/*; do blood test $p; done`. Every line has to start with `ok`.
 4. Commit, so that what you build is what's in Git.
 

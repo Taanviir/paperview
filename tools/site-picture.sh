@@ -1,7 +1,7 @@
 #!/bin/bash
 # site-picture.sh OUT [STEP...]: the website in WebKit on a screen nobody sees, as .work/shots/OUT-NAME.png.
 #
-#   tools/site-picture.sh site js:"document.querySelector('[data-try=sum]').click()" shot:sum
+#   tools/site-picture.sh site wait:1500 js:"document.querySelectorAll('.files button')[2].click()" wait:900 shot:budget
 #
 # Steps: js:CODE wait:MS shot:NAME. WIDTH and HEIGHT are the window's, 1280 by 900 by default: HEIGHT=2600 shows the whole page. DARK=1 is for someone who has dark on. PAGE is another page of the site, and SITE another folder. It says what goes wrong in the page's scripts.
 set -eu

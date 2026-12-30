@@ -54,7 +54,7 @@ It installs beside the real Paperview, under the name Paperview Trial, and takes
 ## The website
 
 ```bash
-tools/site-picture.sh site shot:top js:"document.querySelector('[data-try=sum]').click()" shot:sum
+tools/site-picture.sh site wait:1500 shot:top js:"document.querySelectorAll('.files button')[2].click()" wait:900 shot:budget
 ```
 
-It shows the site in WebKit on Linux, and says what goes wrong in its scripts. `WIDTH=390 HEIGHT=844` is a phone, `DARK=1` someone with dark on.
+It shows the site in WebKit on Linux, and says what goes wrong in its scripts. `WIDTH=390 HEIGHT=844` is a phone, and `PAGE=privacy.html` the other page.

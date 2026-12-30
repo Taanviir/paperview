@@ -28,9 +28,18 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 - A new part looks like what's beside it. Change one thing at a time, and look at it in light and dark, with long names, with nothing in it, and in a narrow window.
 - It has to feel right, not only work: try small turns of the wheel, pinching, dragging and hovering.
 
-## The website
+## The website, and how Paperview shows itself
 
-It's a page with facts and a small Paperview that works. No slogans, no big headline, no rows of icons or feature cards, no numbers to impress. Say what it can't do as well.
+The idea: a computer sees code, and Paperview shows what's in it. So the page is the code of a file, wall to wall in that file's colour, and the window over it has the file as people see it.
+
+- **Paperview opens files.** That's the line. Under it, why you'd want this one program: the others want one each, and often a subscription. Don't name them.
+- **A colour for each kind.** PDF `#e0312a`, Word `#1e62e6`, sheets `#0f8a4c`, slides `#ee6a1f`, pictures `#7a35d6`, videos `#e0218a`, text `#4c5868`, and `#17171b` for Paperview itself. White words on them, no boxes around links.
+- **The letters** are Figtree, bold and close together when large. Code is in the system's monospace.
+- **The window stays still** while files go by inside it, and what's in it works: sign, add up, tick.
+- **Plain words.** No slogans, no rows of icons or feature cards, no numbers to impress. It says what it can't do as well.
+- The app itself stays quiet. None of this goes into its window.
+
+`tools/brand/make.sh` makes the picture for shared links and the banner of the README.
 
 ## Limits it keeps to
 
