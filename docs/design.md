@@ -28,6 +28,10 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 - A new part looks like what's beside it. Change one thing at a time, and look at it in light and dark, with long names, with nothing in it, and in a narrow window.
 - It has to feel right, not only work: try small turns of the wheel, pinching, dragging and hovering.
 
+## The website
+
+It's a page with facts and a small Paperview that works. No slogans, no big headline, no rows of icons or feature cards, no numbers to impress. Say what it can't do as well.
+
 ## Limits it keeps to
 
 - Nothing is cached on the disk. What's kept in memory has a limit and goes after ten minutes: `app/made.blood`.

@@ -14,9 +14,6 @@ const ICON = {
   image: page('#8f58d1', '<path d="m7 18.5 3.3-4.5 2.4 3 1.5-1.8 2.8 3.3z" fill="#fff"/><circle cx="9" cy="10" r=".7" fill="#fff"/>'),
   media: page('#c93f8c', '<path d="M9.8 11.2v6.6l5.2-3.3z" fill="#fff"/>'),
   notes: page('#6f7b8c', '<path d="M7.5 11.5h9M7.5 15h9M7.5 18.5h5"/>'),
-  code: page('#1b8ea6', '<path d="m9.5 11.5-3 3.3 3 3.3M14.5 11.5l3 3.3-3 3.3"/>'),
-  mail: page('#3f6fae', '<path d="M7 11.5h10v7H7z"/><path d="m7 12 5 3.8 5-3.8"/>'),
-  zip: page('#a67a2d', '<path d="M10.5 5h.01M12.5 7.5h.01M10.5 10h.01M12.5 12.5h.01"/><path d="M10 15.5h3v3.5h-3z"/>'),
 };
 const line = (d) => `<svg class="line" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const LINE = {
@@ -357,7 +354,6 @@ function lights(dark) {
   const b = app.querySelector('.lights');
   b.innerHTML = dark ? LINE.sun : LINE.moon;
   b.setAttribute('aria-label', dark ? 'Light' : 'Dark');
-  document.querySelector('[data-try=dark]').textContent = dark ? 'Turn on the lights' : 'Turn off the lights';
 }
 system.addEventListener('change', () => { if (chosen === null) lights(system.matches); });
 app.querySelector('.lights').onclick = () => lights((chosen = !app.classList.contains('dark')));
@@ -371,7 +367,6 @@ const TRY = {
   compare: () => show(file('Plan'), { compare: true }),
   find: () => search('boat'),
   edit: () => show(file('Packing'), { edit: true }),
-  dark: () => lights((chosen = !app.classList.contains('dark'))),
 };
 $('tries').onclick = (e) => {
   const what = e.target.closest('button')?.dataset.try;
@@ -382,6 +377,5 @@ $('tries').onclick = (e) => {
   if (r.top < 0 || r.bottom > innerHeight) win.scrollIntoView({ block: r.height < innerHeight ? 'center' : 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 };
 
-for (const li of document.querySelectorAll('#kinds li')) li.insertAdjacentHTML('afterbegin', ICON[li.dataset.kind]);
 lights(system.matches);
 show(file('Train'));
