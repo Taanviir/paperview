@@ -10,14 +10,21 @@ priv fn drop_preview(mut s: State) {
     s.preview_rev = 0
 }
 
-/// Lays the edited Markdown out as it reads. The old pages' pictures go once the new ones are here.
-priv fn make_preview(mut s: State, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, winshell.Host } {
-    let .Some(d) = s.edit else { return }
-    let o = State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true }
-    let text = d.e.text()
-    drop_preview(mut s)
-    desk.clear()
-    desk.open_text(mut o, std.bytes.of_str(text).view_of(), s.path)
+priv fn blank_preview(s: State) -> State { State { path: s.path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true } }
+
+/// The preview has its half of the window from the start, so nothing moves when it comes.
+priv fn keep_preview_room(mut s: State) { if s.preview.is_empty() && wants_preview(s) { s.preview.push(blank_preview(s)) } }
+
+priv fn wants_preview(s: State) -> bool { s.edit.is_some() && kind_of(s.path) == .Text && ext_of(s.path) != "txt" && has_room(s) }
+
+/// Shows a preview the crew laid out. Its pages have the old ones' pictures until they're drawn.
+priv fn show_preview(mut s: State, move o: State) {
+    for k in 0..s.preview[0].leaves.len() {
+        let old = s.preview[0].leaves[k].image
+        if old.is_none() { continue }
+        if k < o.leaves.len() { o.leaves[k].image = old } else { s.loose.push(old) }
+    }
+    s.preview.clear()
     s.preview.push(move o)
 }
 
@@ -146,7 +153,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
     for d in o.drawn {
         // The window can turn out a little larger or smaller than it was. It shows meanwhile, and is drawn again after.
-        if d.page >= s.leaves.len() || (d.sharp / sharp_for(s, d.page) - 1.0).abs() > 0.3 { continue }
+        if d.page >= s.leaves.len() || d.sharp > sharp_for(s, d.page) * 2.5 || d.sharp * 2.5 < sharp_for(s, d.page) { continue }
         let id = ui.ImageId.none()
         let _ = r.with_window(.Main, { mut w => id = w.upload_image(d.bits.rgba.view_of(), d.bits.w.to_u64(), d.bits.h.to_u64()) })
         s.leaves[d.page].image = id
@@ -210,9 +217,40 @@ priv fn drop_far(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Window
     }
 }
 
+/// How long the window waits for a page after a jump, in milliseconds. Most are drawn sooner, and a white page doesn't flash by.
+priv const PAGE_WAIT: i64 = 25
+
 /// Shows the pages the crew has drawn, and asks for the next.
-priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut crew: Crew, files: std.sync.Channel<Job>) needs { ui.WindowHost } {
+priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut crew: Crew, files: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { std.sys.Clock, ui.WindowHost } {
     drop_far(mut s, mut r)
+    put_pages(mut s, mut r, mut desk, mut crew)
+    let had = crew.drawing.len()
+    loop {
+        let .Some((i, sharp)) = next_page(s, crew.drawing) else { break }
+        crew.drawing.push((i, sharp))
+        let _ = files.try_send(.Page { path: s.path.clone(), i: i, sharp: sharp, turn: s.turn })
+    }
+    if crew.drawing.len() > had && all_blank(s) {
+        let until = std.sys.Clock.wall().ns + PAGE_WAIT * 1000000
+        while all_blank(s) {
+            let left = until - std.sys.Clock.wall().ns
+            if left <= 0 { break }
+            let .Ok(d) = std.sync.Channel.recv_timeout(done, left.to_u64()) else { break }
+            crew.take(move d)
+            put_pages(mut s, mut r, mut desk, mut crew)
+        }
+    }
+    s.drawing = crew.drawing.len()
+}
+
+/// No page in view has been drawn yet.
+priv fn all_blank(s: State) -> bool {
+    let (a, b) = in_view(s, 0.0)
+    for i in a..b { if !s.leaves[i].image.is_none() || s.leaves[i].edits != "" { return false } }
+    a < b
+}
+
+priv fn put_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut crew: Crew) needs { ui.WindowHost } {
     let (near, near_end) = in_view(s, drawn_ahead(s))
     for p in move std.mem.take(mut crew.pages) {
         let was = (p.i, p.sharp)
@@ -241,12 +279,6 @@ priv fn show_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk,
         s.leaves[p.i].px_h = b.h
         r.invalidate(.Main)
     }
-    loop {
-        let .Some((i, sharp)) = next_page(s, crew.drawing) else { break }
-        crew.drawing.push((i, sharp))
-        let _ = files.try_send(.Page { path: s.path.clone(), i: i, sharp: sharp, turn: s.turn })
-    }
-    s.drawing = crew.drawing.len()
 }
 
 /// Pages that look different from the file, as something's gone from them or filled in, are drawn here.
@@ -393,8 +425,9 @@ priv fn said_now(s: State) -> Option<(u64, u64, Phase, Option<(u64, u64)>)> { if
 /// The most pixels across the open picture can be had at.
 priv fn most_across(s: State) -> f32 { let l = s.leaves[0]; l.w * most_share(s.path, l.w.to_u32(), l.h.to_u32()) }
 
-/// How long the window can leave a page or a player alone.
-priv fn player_wait(s: State) -> u64 { if s.spin.is_some() { return 1 }; if s.moving is .Some(m) { if moves(s) { return std.num.clamp(m.wait, 1, 250) } }; if s.clip is .Some(c) { return if c.p.now.playing && c.p.now.has_video { 8 } else { 50 } }; if s.playing is .Some(p) { if p.now.playing && p.now.has_video { 8 } else { 50 } } else if s.web.is_some() { 50 } else { 250 } }
+/// How long the window can leave a page or a player alone. Windows only keeps to less than 16 ms closely, so
+/// it comes in good time for a moving picture's next frame and then waits for that.
+priv fn player_wait(s: State) -> u64 { if s.spin.is_some() { return 1 }; if s.moving is .Some(m) { if moves(s) { return if m.wait > 31 { std.num.min(m.wait - 16, 250) } else { std.num.clamp(m.wait, 1, 15) } } }; if s.clip is .Some(c) { return if c.p.now.playing && c.p.now.has_video { 8 } else { 50 } }; if s.playing is .Some(p) { if p.now.playing && p.now.has_video { 8 } else { 50 } } else if s.web.is_some() { 50 } else { 250 } }
 
 /// What floats over the pages now: left, top, width and height of each.
 priv fn floating(s: State) -> Vec<(f32, f32, f32, f32)> {
@@ -850,6 +883,8 @@ priv struct Crew {
     pages: Vec<Painted> = []
     drawing: Vec<(u64, f32)> = []
     whole: Option<(str, u64, image.Image)> = .None
+    known: Option<Vec<str>> = .None
+    draft: Option<(State, Desk)> = .None
     words: Vec<(str, u64, u64, Vec<(Vec<page.Span>, Vec<page.Link>)>)> = []
     compared: Option<Compared> = .None
     /// The file being read, and the one that has been.
@@ -906,7 +941,7 @@ priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk
         }
         if c.found_new && q.walk == c.walk {
             let old = c.listed_of == c.walking_of
-            if !old {
+            if !old && c.taken == 0 { q.add(c.found) } else if !old {
                 let part: Vec<str> = []
                 for i in c.taken..c.found.len() { part.push(c.found[i].clone()) }
                 q.add(part)
@@ -1001,7 +1036,9 @@ priv fn Crew.take(mut c: Crew, move d: Done) {
         .Unpacked { zip, to, wrong } => c.unpacked = .Some((zip, to, wrong))
         .Said { said } => c.said.push(move said)
         .Changed { news } => c.news.push(move news)
-        .Found { run, files, last } => { if run == c.walk { for f in files { c.found.push(f.clone()) }; c.found_last = last; c.found_new = true } }
+        .Found { run, files, last } => { if run == c.walk { c.found.append_move(move files); c.found_last = last; c.found_new = true } }
+        .Known { found } => c.known = .Some(move found)
+        .Draft { s, desk } => c.draft = .Some((move s, move desk))
         .Sorted { run, worth } => { if run == c.dig { c.sorted.push(move worth) } }
         .Dug { run, hits } => { if run == c.dig { c.dug.push(move hits) } }
         .Ahead { file } => {
@@ -1206,7 +1243,6 @@ priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew
         crew.sheeting += 1
         let _ = files.try_send(.Sheet { path: p.files[t.file].path.clone(), i: t.at, which: x, sharp: sharp, turn: turn })
     }
-    if crew.sheeting > 0 { r.wake_now() }
     s.arrange = .Some(move p)
 }
 
@@ -1240,6 +1276,20 @@ priv fn show_previews(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Cr
         s.folder = .Some(move f)
     }
     crew.previews.clear()
+    r.invalidate(.Main)
+}
+
+/// Hands the editor's new picture to the graphics card.
+priv fn show_editor(mut s: State, mut r: ui.app.Runner<Win, Msg>, drawn: Option<paint.Bitmap>) needs { ui.WindowHost } {
+    let .Some(b) = drawn else { return }
+    if std.mem.take(mut s.edit) is .Some(t) {
+        t.px_w = b.w
+        t.px_h = b.h
+        let _ = r.with_window(.Main, { mut w =>
+            t.image = if t.image.is_none() { w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) } else { w.replace_image(t.image, b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) }
+        })
+        s.edit = .Some(move t)
+    }
     r.invalidate(.Main)
 }
 
@@ -1806,6 +1856,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         std.sync.Channel.close(versions)
         walk.store(0, .Relaxed)
         dig.store(0, .Relaxed)
+        made.with({ mut m => m.closing = true })
         loop { let .Ok(_) = jobs.try_recv() else { break } }
         loop { let .Ok(_) = files.try_recv() else { break } }
         std.sync.Channel.close(jobs)
@@ -1839,6 +1890,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let reader = Reader {}
     let second = Desk { places: places.clone() }
     let known = Known {}
+    let asked_known = false
+    // The preview of what's being edited is being laid out.
+    let drafting = false
+    // The code is about to be laid out again for another width.
+    let refitting = false
     let third = Desk { places: places.clone() }
     let crew = Crew { asked: icon_look(kept.scale.to_f32(), if kept.theme == "" { system } else { kept.theme == "dark" }) }
     let changed_at: i64 = 0
@@ -1917,14 +1973,17 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.scale = kept.scale.to_f32()
     if looking { s.win_w = 940.0; s.win_h = 704.0 } else if kept.inside.len() == 2 && kept.place.len() == 5 { s.win_w = kept.inside[0].to_f32(); s.win_h = kept.inside[1].to_f32() }
     // The file is read while Windows makes the window.
-    if s.todo.len() > 0 { if s.todo[0] is .OpenPath { path, .. } { if read_ahead(path) {
+    if s.todo.len() > 0 { if s.todo[0] is .OpenPath { path, how } { if read_ahead(path) {
         crew.opening = path.clone()
-        let _ = files.try_send(.Open { s: stand_in(s, path), path: path.clone() })
+        let o = stand_in(s, path)
+        o.alone = how.outside && !is_inside(path, s.tree.root)
+        let _ = files.try_send(.Open { s: move o, path: path.clone() })
     } else if kind_of(path) == .Web && !s.web_code && webview.Host.available() {
         // The browser takes longer to start than the window does, so it goes first.
         let begun: Option<webview.Handle> = try webview.Host.open(0, path)
         if begun is .Some(h) { webview.Host.begin(h); s.early = .Some((path.clone(), h)) }
     } } }
+    s.starting = s.todo.len() > 0
     let arrows = false
     let told = bar_spans(s)
     if !looking { let _: Option<()> = try winshell.Host.set_bar(told.view_of()) }
@@ -1936,7 +1995,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     r.font(HEAVY, page_bold() ?? "Segoe UI Bold")
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if is_gliding(s) { 1 } else if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if is_gliding(s) { 1 } else if s.drawing > 0 || crew.sheeting > 0 || finding(s) { 3 } else if drafting { 8 } else if s.zooming { 20 } else if refitting { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         hold_place(mut s)
@@ -2049,10 +2108,16 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             let _ = r.send(mut s, .Main, move m, { mut s, move m, mut c => on(mut s, move m, mut c) })
             r.invalidate(.Main)
         }
+        if !asked_known && ((s.over is .Move(_)) || s.quick.is_some()) {
+            asked_known = true
+            let k = start_known(s.opened)
+            known.found = k.found.clone()
+            let _ = jobs.try_send(.Known { known: move k })
+        }
+        let more_known = false
+        if std.mem.take(mut crew.known) is .Some(all) { known.found = move all; more_known = true }
         if take_panel(mut s) is .Some(p) {
-            start_known(mut known, s.opened)
-            if read_known(mut known) { p.stale = true }
-            if known.at < known.dirs.len() { r.wake_now() }
+            if more_known && p.text.trim() != "" { p.stale = true }
             if p.stale { fill_panel(mut p, s, known); r.invalidate(.Main) }
             let fresh = p.fresh
             p.fresh = false
@@ -2061,9 +2126,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if std.mem.take(mut s.quick) is .Some(q) {
             if q.without == "" {
-                start_known(mut known, s.opened)
-                if read_known(mut known) { q.stale = true }
-                if known.at < known.dirs.len() { r.wake_now() }
+                if more_known && q.query.trim() != "" { q.stale = true }
                 if q.stale {
                     let here = if s.path != "" { s.path.clone() } else { s.tree.root.clone() }
                     let p = Panel { text: q.query.clone(), distro: shown_path(here).1 }
@@ -2187,7 +2250,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
-        if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files) } else { draw_pages(mut s, mut r, mut desk) }
+        if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files, done) } else { draw_pages(mut s, mut r, mut desk) }
         fit_aside(mut s)
         do_aside(mut s, mut second)
         if s.pair {
@@ -2208,9 +2271,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         // Wrapped code is laid out again once the window has stopped changing.
         if s.code && (s.wrap_code || s.diff.is_some()) && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
             if wide_was != viewer_w(s) { wide_was = viewer_w(s); wide_at = std.sys.Clock.wall().ns }
-            if std.sys.Clock.wall().ns - wide_at > 250000000 { s.todo.push(.Reload) }
-            r.wake_now()
-        }
+            refitting = std.sys.Clock.wall().ns - wide_at <= 250000000
+            if !refitting { s.todo.push(.Reload) }
+        } else { refitting = false }
         // The Markdown beside its text, once the typing pauses.
         let rev = match s.edit { .Some(d) => d.e.rev + 1, .None => 0 }
         if rev > 0 && kind_of(s.path) == .Web && has_room(s) {
@@ -2235,12 +2298,21 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
             }
         }
-        if rev == 0 || kind_of(s.path) != .Text || ext_of(s.path) == "txt" || !has_room(s) { if s.preview.len() > 0 { drop_preview(mut s); r.invalidate(.Main) } }
+        if std.mem.take(mut crew.draft) is .Some(x) {
+            drafting = false
+            if s.preview.len() > 0 && x.0.path == s.path { third = move x.1; show_preview(mut s, move x.0); r.invalidate(.Main) }
+        }
+        if !wants_preview(s) { if s.preview.len() > 0 { drop_preview(mut s); r.invalidate(.Main) } }
         else {
             if rev != last_rev { last_rev = rev; changed_at = std.sys.Clock.wall().ns }
-            // The keyboard comes first, so nothing typed while the preview is made gets lost.
-            let due = focus_in == 0 && (s.preview.is_empty() || (s.preview_rev != rev && std.sys.Clock.wall().ns - changed_at > 250000000))
-            if due { third.share_fonts(desk); make_preview(mut s, mut third); s.preview_rev = rev; r.invalidate(.Main) }
+            let first = s.preview.is_empty()
+            keep_preview_room(mut s)
+            if first { s.preview_rev = 0; r.invalidate(.Main) }
+            if !drafting && s.preview_rev != rev && (s.preview_rev == 0 || std.sys.Clock.wall().ns - changed_at > 250000000) {
+                drafting = true
+                s.preview_rev = rev
+                let _ = jobs.try_send(.Draft { s: blank_preview(s), text: (match s.edit { .Some(d) => d.e.text(), .None => "" }), library: desk.library.clone() })
+            }
             follow_preview(mut s)
             if s.preview.try_pop() is .Some(o) { draw_pages(mut o, mut r, mut third); s.preview.push(move o) }
         }
@@ -2270,17 +2342,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         draw_art(mut s, mut r, mut crew, jobs, done)
         fill_cards(mut s, mut r, jobs)
         fill_sheets(mut s, mut r, mut crew, files)
-        if desk.edit_picture(mut s) is .Some(b) {
-            if std.mem.take(mut s.edit) is .Some(t) {
-                t.px_w = b.w
-                t.px_h = b.h
-                let _ = r.with_window(.Main, { mut w =>
-                    t.image = if t.image.is_none() { w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) } else { w.replace_image(t.image, b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) }
-                })
-                s.edit = .Some(move t)
-            }
-            r.invalidate(.Main)
-        }
+        show_editor(mut s, mut r, desk.edit_picture(mut s))
         let said = said_now(s)
         reader.step(mut s, mut desk, lines)
         if said_now(s) != said { r.invalidate(.Main) }
@@ -2332,6 +2394,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         // The pages are asked for further up, so that comes straight after instead of at the next look.
         r.wake_now()
+        s.starting = false
         for t in move std.mem.take(mut s.todo) {
             match move t {
                 .OpenPath { path, how } => {
@@ -2456,6 +2519,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     }
                     desk.for_editing()
                     if s.edit.is_some() { focus_in = 3 }
+                    let had = s.preview.len()
+                    keep_preview_room(mut s)
+                    if s.preview.len() > had { s.preview_rev = 0 }
                 }
                 .EditWatch => watch_edit(mut s)
                 .KeepWork => keep_work(mut s)
@@ -2681,6 +2747,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             kept = move now
         }
         if s.quitting { break }
+        // A sheet or an editor that just opened is drawn before it's first shown, or it would be empty for a moment.
+        if s.folder.is_none() { show_table(mut s, mut r, desk.table_picture(mut s)); show_editor(mut s, mut r, desk.edit_picture(mut s)) }
         // What one thing asked for next is done now, not when the mouse moves again.
         if s.todo.len() > 0 { r.wake_now() }
         r.invalidate(.Main)
