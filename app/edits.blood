@@ -93,8 +93,8 @@ priv fn write_over(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.
 fn save_trouble(e: std.sys.IoError, name: str) -> str {
     if e.path.ends_with(ASIDE) { return "$name was only partly written. All of it is beside it, in ${base_name(e.path)}." }
     // 28 is a full disk to Linux, 39 and 112 to Windows.
-    if e.kind is .Other { code } { if code == 28 || code == 39 || code == 112 { return "$name couldn't be saved: the disk is full. The file is as it was, and your edits are kept." } }
-    "$name couldn't be saved. It may be open in another program, or read-only."
+    if e.kind is .Other { code } { if code == 28 || code == 39 || code == 112 { return "$name couldn't be saved: the disk is full. The file is as it was, and your changes are kept." } }
+    "$name couldn't be saved. It may be open in another app, or read-only."
 }
 
 /// Files bigger than this aren't edited.
@@ -114,7 +114,7 @@ pub fn start_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(s.path, EDIT_LIMIT)
     let .Some(b) = bytes else {
         let there: Option<std.sys.Stat> = try std.sys.Fs.stat(s.path)
-        s.toast = if there is .Some(x) && x.len > EDIT_LIMIT { "Files over 2 MB can't be edited." } else { "${base_name(s.path)} can't be read. It may be gone, or open in another program." }
+        s.toast = if there is .Some(x) && x.len > EDIT_LIMIT { "Files over 2 MB can't be edited." } else { "${base_name(s.path)} can't be read. It may be gone, or open in another app." }
         return
     }
     let .Some((text, format)) = read_text(b.view_of()) else { s.toast = "This file can't be edited without damaging it."; return }
@@ -132,7 +132,7 @@ pub fn start_edit(mut s: State) needs { std.sys.Env, std.sys.Fs } {
             if k.base != d.base { start_clash(mut d, b.view_of()) }
             d.kept = d.e.rev
             s.changed = true
-            s.toast = "Your unsaved edits from last time are back. Ctrl+Z goes to the saved file."
+            s.toast = "Your unsaved changes from last time are back. Ctrl+Z goes to the saved file."
         } else { drop_edits(s.path) }
     }
     s.edit = .Some(move d)
@@ -169,7 +169,7 @@ pub fn save_edit(mut s: State, over: bool) -> bool needs { std.sys.Env, std.sys.
         } else { s.toast = wrong }
     } else {
         d.widen = true
-        s.toast = "This file's old encoding lacks some of these letters. Save again to make it UTF-8."
+        s.toast = "This file is in an old format that can't hold some of these letters. Save again to make it UTF-8."
     }
     s.edit = .Some(move d)
     done
@@ -294,7 +294,7 @@ pub fn save_drafts(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
         let t = State { path: d.path.clone() }
         t.edit = .Some(d.edit)
         if !save_edit(mut t, false) {
-            s.toast = "${base_name(t.path)} couldn't be saved: ${t.toast}"
+            s.toast = if t.toast == "" { "Another app changed ${base_name(t.path)}. Open it to choose what to keep." } else { t.toast.clone() }
             if std.mem.take(mut t.edit) is .Some(e) { s.drafts.push(Draft { path: t.path.clone(), edit: move e }) }
             return false
         }

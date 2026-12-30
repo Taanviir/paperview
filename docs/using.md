@@ -58,7 +58,7 @@ This is only on Windows.
 Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a small window, even while Paperview is closed.
 
 - The up and down arrows still move in File Explorer, and the window follows. The left and right arrows turn the pages when File Explorer shows its files as a list with details. In its other views they go to the next file. After a click in the window they always turn pages.
-- Space or Esc closes it, and so does going to another program. After a click in the window, Enter or **Open** opens the file in Paperview.
+- Space or Esc closes it, and so does going to another app. After a click in the window, Enter or **Open** opens the file in Paperview.
 - Double-click it, press F11 or click the arrows at its top to fill the screen, and again to go back. It opens the next file the same way.
 - With a folder or several files selected, or while you type a name, Space does what it always does.
 - A web page shows as its code.
@@ -82,7 +82,7 @@ Each of the last 300 files opens again at the page and zoom you left it at.
 
 A file you open from outside Paperview, such as from File Explorer or by dropping it on the window, opens by itself, without the sidebar. **Back to** at the left takes you to where you were.
 
-If another program saves the open file, Paperview shows the new version within a couple of seconds.
+If another app saves the open file, Paperview shows the new version within a couple of seconds.
 
 ## The sidebar
 
@@ -130,7 +130,7 @@ Right-click a file and pick **Open beside**, or use the button with two halves i
 
 Ctrl+D asks for a second file and suggests ones with nearly the same name. It works for documents, PDFs, slides, spreadsheets, pictures and text.
 
-The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked. Long PDFs show at once, and the bar at the top says **Comparing…** until their words have been read.
+The older file is on the left. Words only it has are red, and words only the newer one has are green. F7 and Shift+F7 go through the changes. Only text is compared, so a changed picture isn't marked. Long PDFs show at once, and the bar at the top says **Comparing** until their words have been read.
 
 Two workbooks show the same sheet side by side, starting with the first one that differs. A dot marks each sheet that isn't the same in both. Sheets that only the other workbook has come last. Long sheets are compared to their last row.
 
@@ -149,7 +149,7 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 
 In a PDF press **Sign**. In a Word document or a picture press **Mark up**, and the tools show in a bar at the bottom.
 
-- **Sign.** Draw your signature or load a picture of it. **Keep for next time** saves it on this PC, up to eight of them.
+- **Sign.** Draw your signature or load a picture of it. **Save for next time** saves it on this PC, up to eight of them.
 - **Text** and **Date** add words. Type right on the page.
 
 Drag anything you added to move it, and drag a corner to resize it. While it's selected, the bar at the bottom changes how it looks. **On every page** copies a signature or text to the other pages. Delete removes it, and Ctrl+Z takes back a change.
@@ -189,7 +189,7 @@ Press **Edit**, then **Pages**, to see the pages as small pictures. Click one to
 - **Move** them by dragging. A line shows where they'll go. Alt+← and Alt+→ move them one place at a time.
 - **Turn** them with the two arrows, or Ctrl+R and Ctrl+Shift+R.
 - **Delete** them with the bin or the Delete key. One page always stays.
-- **Add PDF** puts all pages of another PDF after the selected ones, or at the end. You can also drop a PDF on the pages, from the sidebar or from another program.
+- **Add PDF** puts all pages of another PDF after the selected ones, or at the end. You can also drop a PDF on the pages, from the sidebar or from another app.
 - **Extract** saves the selected pages as a PDF of their own. The pages here stay as they are.
 - **Undo** with Ctrl+Z, and **redo** with Ctrl+Y.
 
@@ -213,7 +213,7 @@ Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 - You can open other files before saving. A dot marks the ones with changes, and Paperview asks before it closes them.
 - Older files in Arabic, Hebrew, Russian, Chinese, Japanese or Korean often don't say how their letters are stored. Paperview works it out from the text, and saves the file the same way. If a very short file shows the wrong letters, that guess was wrong.
 - Unsaved changes are kept on disk while you type, so they come back after a crash.
-- If another program changed the file too, a bar at the top lets you choose **Keep mine** or **Take disk** for each place, or for all of them.
+- If another app changed the file too, a bar at the top lets you choose **Keep mine** or **Take theirs** for each place, or for all of them.
 
 | Keys | In the editor |
 | --- | --- |

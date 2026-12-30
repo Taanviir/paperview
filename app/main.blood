@@ -129,7 +129,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
             if row_of(s.tree, path) is .None && !is_inside(path, s.tree.root) { show_tree(mut s, open_tree(list_for(s, path, how.step), s.tree.rules)?); uncover(mut s.tree, path)?; note_folder(mut s, s.tree.root.clone()) }
         }
         if row_of(s.tree, path) is .Some(i) { show_row(mut s, i) }
-    } catch { std.sys.IoError { kind, .. } => { let say = "Couldn't open ${base_name(path)}: ${kind}."; if s.path == "" && s.folder.is_none() { s.note = say } else { s.toast = say }; return } }
+    } catch { std.sys.IoError { kind, .. } => { let say = no_reading(base_name(path), kind); if s.path == "" && s.folder.is_none() { s.note = say } else { s.toast = say }; return } }
     if !gone { if led_to(path) is .Some(to) { s.todo.push(.OpenPath { path: to, how: how.clone() }); return } }
     leave_folder(mut s)
     s.sheet = .None
@@ -214,7 +214,7 @@ priv fn check_disk(mut s: State) needs { std.sys.Fs } {
     let state = if now == "" { "gone" } else { now.clone() }
     if s.told == state { return }
     s.told = state
-    s.toast = if now == "" { "${base_name(s.path)} was moved or deleted." } else { "Another program changed ${base_name(s.path)}. Save your changes, then press F5 to see it." }
+    s.toast = if now == "" { "${base_name(s.path)} was moved or deleted." } else { "Another app changed ${base_name(s.path)}. Save your changes, then press F5 to see it." }
 }
 
 /// How long a file that's cut short may still be being written, after its last change.
@@ -809,7 +809,7 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
                 o.copied_n = s.copied_n
                 let laid = lay_letter(mut o)
                 s.copied_n = o.copied_n
-                let .Some(page) = laid else { tell_trouble(mut s, desk, path, "${base_name(path)} can only be shown by itself."); return }
+                let .Some(page) = laid else { tell_trouble(mut s, desk, path, "${base_name(path)} couldn't be opened beside this file."); return }
                 at = page
             }
             let h = webview.Host.open(0, at)?
@@ -828,11 +828,11 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
         } catch { _ => { s.toast = "${base_name(path)} can't be played."; return } }
     } else if kind_of(path) == .Archive {
         o.pack = try read_pack(path)
-        if o.pack.is_none() { tell_trouble(mut s, desk, path, "${base_name(path)} can only be shown by itself."); return }
+        if o.pack.is_none() { tell_trouble(mut s, desk, path, "${base_name(path)} couldn't be opened beside this file."); return }
         s.beside.push(move o)
     } else {
         second.share_fonts(desk)
-        let .Some(x) = read_beside(mut s, mut r, mut second, path, move o) else { tell_trouble(mut s, desk, path, "${base_name(path)} can only be shown by itself."); return }
+        let .Some(x) = read_beside(mut s, mut r, mut second, path, move o) else { tell_trouble(mut s, desk, path, "${base_name(path)} couldn't be opened beside this file."); return }
         x.signable = false
         s.beside.push(move x)
     }
@@ -899,7 +899,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     let stand = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
     let got = read_beside(mut s, mut r, mut second, path, move stand)
     let .Some(o) = move got else { tell_trouble(mut s, desk, path, "${base_name(path)} can't be compared."); return }
-    if o.table.is_some() != s.table.is_some() { s.toast = "${base_name(path)} can't be compared."; return }
+    if o.table.is_some() != s.table.is_some() { s.toast = "A spreadsheet can only be compared with a spreadsheet."; return }
     let when = ""
     if at is .Some(v) { for x in s.versions { if x.0 == v { when = x.1.clone() } } }
     s.head = if before || at.is_some() { "Now" } else { named_over(s.path, path) }
@@ -1561,7 +1561,7 @@ priv fn keep_signature(mut s: State) needs { std.sys.Clock, std.sys.Env, std.sys
             std.sys.Fs.make_dir_all(kept_dir())?
             let png = image.png_encode(image.Image { w: pic.w, h: pic.h, pixels: pic.rgba.clone() })?
             std.sys.Fs.write_atomic(file, png.view_of())?
-        } catch { _ => s.toast = "Your signature couldn't be kept for next time." }
+        } catch { _ => s.toast = "Your signature couldn't be saved for next time." }
         let _: Option<()> = try s.kept.insert(0, KeptInk { file: file, picture: pic.clone() })
         while s.kept.len() > MOST_KEPT { let last = s.kept.len() - 1; forget_kept(mut s, last) }
     }
@@ -1799,7 +1799,7 @@ priv fn save(mut s: State) needs { winshell.Host } {
         return
     }
     if (s.what == .Slides) { ask_file(mut s, .Pdf { of: s.path.clone() }); return }
-    if !s.signable { s.toast = "This kind of file is for reading. Export PDF makes a copy."; return }
+    if !s.signable { s.toast = "There's nothing to save in this file."; return }
     if !s.changed && s.turn == 0 { s.toast = "Nothing to save yet. Add a signature or text first."; return }
     ask_file(mut s, .Copy { of: s.path.clone() })
 }
@@ -2662,7 +2662,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
                 .Aside { path } => { leave_screen(mut s); start_aside(mut s, mut r, mut desk, mut second, path) }
                 .AsideSwap => {
-                    if s.beside.is_empty() || s.changed { if s.changed { s.toast = "Save or drop your changes first." }; continue }
+                    if s.beside.is_empty() || s.changed { if s.changed { s.toast = "Save or undo your changes first." }; continue }
                     let (mine, theirs) = (s.path.clone(), s.beside[0].path.clone())
                     shut_aside(mut s)
                     open_path(mut s, mut r, mut desk, theirs, "", How {}, .None)
@@ -2744,7 +2744,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     let to = join(join(home(), "before"), base_name(s.path))
                     let old = before_of(s.git.exe, s.git.repos[at.0].root, f.before)
                     let kept: Option<()> = match old { .Some(b) => try keep_before(to, b), .None => .None }
-                    if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "What it was before couldn't be read." }
+                    if kept.is_some() { s.todo.push(.Compare { path: to }) } else { s.toast = "The last commit's version couldn't be read." }
                 }
                 .UndoMove => undo_move(mut s)
                 .Word { at } => {
@@ -2874,7 +2874,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if got is .Some(i) {
                         let img = if path == s.path { turn_picture(i, s.turn) } else { i.clone() }
                         if path == s.path { let _: Option<()> = try stamp_picture(mut img, s.stamps, 0, 0.75) }
-                        try { winshell.Host.set_clipboard_picture(winshell.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() })?; s.toast = "Image copied." } catch { e => s.toast = e.text("the picture") }
+                        try { winshell.Host.set_clipboard_picture(winshell.Picture { w: img.w, h: img.h, rgba: img.pixels.clone() })?; s.toast = "Picture copied." } catch { e => s.toast = e.text("the picture") }
                     } else { s.toast = "${base_name(path)} can't be read." }
                 }
                 .DragOut { paths } => { let _: Option<()> = try winshell.Host.drag_out(paths) }
