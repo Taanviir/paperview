@@ -130,12 +130,11 @@ priv fn is_fresh(a: ReadLine, b: ReadLine, wide: f64, soft: bool) -> bool {
     b.top - a.bottom > 0.8 * std.f64.min(ha, hb) || ended && a.right < wide * 0.85
 }
 
-/// A word that was split over two lines, which is one word again without its hyphen.
-fn is_split(a: str, b: str) -> bool {
-    let t = a.trim_view()
-    if !t.ends_with("-") || t.len() < 2 || !is_small(opener(b)) { return false }
-    let c = std.text.decode_char(t, t.floor_char_boundary(t.len() - 2)).c
-    is_small(c) || c != std.text.lower_char(c)
+/// Where the hyphen is that only split a word over two lines: "recog-", "nition".
+fn split_at(a: str, b: str) -> Option<u64> {
+    let .Some(at) = hyphen_of(a, b.trim_view()) else { return .None }
+    let c = std.text.decode_char(a, a.floor_char_boundary(at - 1)).c
+    if is_small(opener(b)) && (is_small(c) || c != std.text.lower_char(c)) { .Some(at) } else { .None }
 }
 
 /// The text of page `i`, with the page before when a sentence of that runs into it, and the one after
@@ -163,7 +162,7 @@ fn text_to_read(s: State, i: u64) -> (str, Vec<Run>) {
         for r in rows {
             if before is .Some(a) {
                 if a.page == r.page && is_fresh(a, r, wide, soft) { text.push("\n") }
-                else if a.para.is_none() && is_split(a.text, r.text) { text = text[0..text.trim_end_view().len() - 1].clone() }
+                else if a.para.is_none() && split_at(text, r.text) is .Some(at) { text = text[0..at].clone() }
                 else if !text.ends_with(" ") && !(a.para.is_some() && a.para == r.para && a.text.ends_with("-")) { text.push(" ") }
             }
             let left = dots_at(r.text) ?? r.text.len()

@@ -155,10 +155,29 @@ pub fn around(line: str, at: u64, n: u64) -> str {
     "$a${line[from..to].clone().trim()}$b"
 }
 
+priv fn first_tab(s: str) -> Option<u64> { let at: Option<u64> = try s.find("\t"); at }
+
 priv fn Deep.look(mut d: Deep, path: str, line: str, place: str, mut found: u64) {
     if found >= MOST_FROM_ONE || d.hits.len() >= MOST_HITS { return }
     for (at, to) in wanted(d.query).all(line, 0, 1) {
         d.hits.push(DeepHit { path: path.clone(), line: around(line, at, to - at), place: place.clone() })
+        found += 1
+    }
+}
+
+/// The same in the lines of a PDF's page, also where it runs over a line's end.
+fn Deep.look_page(mut d: Deep, path: str, lines: Vec<str>, place: str, mut found: u64) {
+    if lines.is_empty() { return }
+    let spans = [page.Span { text: lines[i].clone(), x: 0.0, y: i.to_f64() * 2.0, w: 0.0, h: 1.0 } for i in 0..lines.len()]
+    let last: Option<u64> = .None
+    for r in found_in(wanted(d.query), spans.view_of(), 0) {
+        if last == .Some(r.from.span) { continue }
+        if found >= MOST_FROM_ONE || d.hits.len() >= MOST_HITS { return }
+        last = .Some(r.from.span)
+        let text = lines[r.from.span].clone()
+        let end = r.to.at
+        for k in r.from.span + 1..r.to.span + 1 { text.push(" "); end = text.len() + r.to.at; text.push(lines[k]) }
+        d.hits.push(DeepHit { path: path.clone(), line: around(text, r.from.at, end - r.from.at), place: place.clone() })
         found += 1
     }
 }
@@ -175,13 +194,13 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.tasks.Tasks, 
         while w.page < stop {
             let got: Option<page.Page> = try f.page(w.page, mut doc)
             if got is .Some(p) {
-                let line = ""
+                let lines: Vec<str> = [""]
                 for k in 0..p.spans.len() {
-                    if k > 0 && new_line(p.spans[k - 1], p.spans[k]) { d.look(path, line, "page ${w.page + 1}", mut found); w.words.push("${w.page + 1}\t$line\n"); line = "" }
-                    line.push(p.spans[k].text)
+                    if k > 0 && new_line(p.spans[k - 1], p.spans[k]) { lines.push("") }
+                    lines[lines.len() - 1].push(p.spans[k].text)
                 }
-                d.look(path, line, "page ${w.page + 1}", mut found)
-                w.words.push("${w.page + 1}\t$line\n")
+                for line in lines { w.words.push("${w.page + 1}\t$line\n") }
+                d.look_page(path, lines, "page ${w.page + 1}", mut found)
             }
             w.page += 1
         }
@@ -193,9 +212,12 @@ pub fn Deep.step(mut d: Deep, mut w: DeepWork) -> bool needs { std.tasks.Tasks, 
     let kind = kind_of(path)
     if kind == .Image || kind == .Media || kind == .Archive { return true }
     if kind == .Pdf && w.known is .Some(all) {
+        let lines: Vec<str> = []
+        let on = ""
         for line in all.split("\n") {
-            let tab: Option<u64> = try line.find("\t")
-            if tab is .Some(k) { d.look(path, line[k + 1..line.len()].clone(), "page ${line[0..k]}", mut found) }
+            let k = first_tab(line) ?? 0
+            if line[0..k] != on { d.look_page(path, lines, "page $on", mut found); lines.clear(); on = line[0..k].clone() }
+            if k > 0 { lines.push(line[k + 1..line.len()].clone()) }
         }
         return true
     }

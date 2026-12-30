@@ -76,3 +76,16 @@ test "past the most, what's first in the list stays" {
     d.add([(0, DeepHit { path: "first", line: "a", place: "" })])
     assert d.hits.len() == 2000 && d.hits[0].path == "first" && d.from.len() == 2000
 }
+
+test "a phrase over a line's end in a PDF is found, the first time and from memory" {
+    for query in ["annual report", "recognition", "the com"] {
+        let d = Deep { query: query.clone() }
+        let found: u64 = 0
+        d.look_page("/a.pdf", ["The annual", "report of the", "company and its recog-", "nition"], "page 1", mut found)
+        assert d.hits.len() == 1 && d.hits[0].place == "page 1" && found == 1
+        let again = Deep { query: query.clone(), files: ["/a.pdf"] }
+        let w = DeepWork { known: .Some("1\tnothing\n2\tThe annual\n2\treport of the\n2\tcompany and its recog-\n2\tnition\n") }
+        provide { std.tasks.PoolTasks, std.sys.MemFs } { while again.step(mut w) {} }
+        assert again.hits.len() == 1 && again.hits[0].place == "page 2" && again.hits[0].line == d.hits[0].line
+    }
+}

@@ -41,6 +41,8 @@ Ctrl+F searches the open file. Enter or F3 goes to the next match, and Shift+F3 
 
 Arabic words are found with or without their vowel signs, and however their alef, yeh or teh marbuta is written. That goes for the search inside files too.
 
+In a PDF, a word that a hyphen splits over two lines is found whole, and so is a phrase that goes on in the next line, also inside files.
+
 ## Quick look from File Explorer
 
 This is only on Windows.
