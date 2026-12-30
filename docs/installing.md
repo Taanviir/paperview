@@ -1,16 +1,16 @@
 # Installing
 
-This version isn't released yet, so you [build it yourself](development.md). `build/installer.sh` makes the files for Windows in `dist/`, and `build/build-linux.sh` those for Linux in `dist/linux/`.
+The files are with the [latest release](https://github.com/Taanviir/paperview/releases/latest). To make them yourself, see [Development](development.md).
 
 ## Windows: the installer
 
-Run `Paperview-Blood-Setup.exe`. Windows warns the first time, because the app isn't signed. Click "More info", then "Run anyway".
+Run `Paperview-Setup.exe`. Windows warns the first time, because the app isn't signed. Click "More info", then "Run anyway".
 
-It installs for your Windows user, without admin rights, into `%LOCALAPPDATA%\Programs\Paperview Blood`. It adds:
+It installs for your Windows user, without admin rights, into `%LOCALAPPDATA%\Programs\Paperview`. It adds:
 
-- Paperview Blood under "Open with" for the file types it opens
-- "Open with Paperview Blood" in the right-click menu of .docx, .pdf and .pptx files
-- "Open folder in Paperview Blood" when you right-click a folder, or empty space inside one. On Windows 11 that's under "Show more options".
+- Paperview under "Open with" for the file types it opens
+- "Open with Paperview" in the right-click menu of .docx, .pdf and .pptx files
+- "Open folder in Paperview" when you right-click a folder, or empty space inside one. On Windows 11 that's under "Show more options".
 - Start menu and desktop shortcuts
 - an entry in Windows Settings, under Apps
 
@@ -18,14 +18,14 @@ Windows doesn't let an app make itself the default. **Settings** in Paperview ha
 
 ## Windows: the zip
 
-`Paperview-Blood-portable.zip` runs without installing. Extract it and open `Paperview Blood.exe`.
+`Paperview-portable.zip` runs without installing. Extract it and open `Paperview.exe`.
 
 ## Linux
 
 There are three files, for Ubuntu 24.04, Debian 13, Fedora 39 or anything newer:
 
-- **.deb**, for Ubuntu, Debian and Mint: `sudo apt install ./Paperview-Blood-amd64.deb`
-- **.rpm**, for Fedora: `sudo dnf install ./Paperview-Blood-x86_64.rpm`
+- **.deb**, for Ubuntu, Debian and Mint: `sudo apt install ./Paperview-amd64.deb`
+- **.rpm**, for Fedora: `sudo dnf install ./Paperview-x86_64.rpm`
 - **AppImage**, for the rest. Make it executable and open it.
 
 The first two also install what plays videos (GStreamer) and shows web pages and emails (WebKitGTK). The AppImage uses the ones you have. Without them everything else still works.
@@ -36,7 +36,7 @@ Some things work only on Windows: Quick look, updating by itself, and choosing f
 
 ## Updates
 
-Paperview looks for a new release when you click **Check for updates** in Settings. It only takes a release that has this version's installer, and there is none yet.
+Paperview looks for a new release when you click **Check for updates** in Settings.
 
 In an installed copy you can switch on **Update automatically**. It then asks GitHub when it starts and every six hours, and puts a new version in when you close Paperview.
 
@@ -44,10 +44,18 @@ An installed copy downloads the update, checks that it arrived whole, and shows 
 
 ## Your settings
 
-Settings, signatures, earlier versions and unsaved edits are in `%APPDATA%\Paperview Blood`, or `~/.config/Paperview Blood` on Linux.
+Settings, signatures, earlier versions and unsaved edits are in `%LOCALAPPDATA%\Paperview`, or `~/.local/share/Paperview` on Linux.
+
+## Coming from 0.10 or older
+
+Up to 0.10, Paperview was another program, built on Electron. It finds this one as an update, or you run the installer over it. The first time it starts, this one brings over your theme, signatures, pinned folders, earlier versions of files, unsaved text, agents and their comments, and whether quick look and automatic updates were on.
+
+These start over: hidden folders, the width of the sidebar, the speed and voice of Read aloud, and where you were in each file. What you'd put on a page or filled in and not saved when it crashed doesn't come along either, so open that file and save it before you update.
+
+The older one's own copy stays in `%APPDATA%\Paperview`, or `~/.config/Paperview` on Linux, and nothing writes to it. To go back, uninstall Paperview without ticking the box and install [0.10.0](https://github.com/Taanviir/paperview/releases/tag/v0.10.0). Then switch **Agents** off and on, if you use them. Once you're sure, you can delete that folder.
 
 ## Removing it
 
 If you switched on **Agents**, switch it off in Settings first: uninstalling leaves Claude Code, Codex and Pi set up to start Paperview.
 
-On Windows, uninstall it in Windows Settings, under Apps. Tick "My signatures, earlier versions and settings" to delete those too. If you used the zip, switch off **Quick look** first, then delete its folder and `%APPDATA%\Paperview Blood`.
+On Windows, uninstall it in Windows Settings, under Apps. Tick "My signatures, earlier versions and settings" to delete those too. If you used the zip, switch off **Quick look** first, then delete its folder and `%LOCALAPPDATA%\Paperview`.

@@ -245,6 +245,10 @@ int32_t pv_lx_erase(const uint8_t *s, size_t n) {
     return nftw(t, erase_one, 32, FTW_DEPTH | FTW_PHYS | FTW_MOUNT) == 0 ? 0 : errno == 0 ? EIO : errno;
 }
 
+int32_t pv_lx_share_file(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n) {
+    g_autofree char *a = g_strndup((const char *)from, from_n), *b = g_strndup((const char *)to, to_n);
+    return link(a, b) == 0 ? 0 : errno;
+}
 int32_t pv_lx_make_folder(const uint8_t *s, size_t n) { g_autofree char *t = g_strndup((const char *)s, n); return mkdir(t, 0777) == 0 ? 0 : errno; }
 
 int32_t pv_lx_move(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n) {
@@ -315,7 +319,7 @@ int32_t pv_lx_recent(const uint8_t *s, size_t n) {
     bool ok = !g_file_test(list, G_FILE_TEST_EXISTS) || g_bookmark_file_load_from_file(b, list, NULL);
     if (ok) {
         g_bookmark_file_set_mime_type(b, uri, mime != NULL ? mime : "application/octet-stream");
-        g_bookmark_file_add_application(b, uri, "Paperview Blood", "paperview-blood %u");
+        g_bookmark_file_add_application(b, uri, "Paperview", "paperview %u");
         ok = g_bookmark_file_to_file(b, list, NULL);
     }
     g_bookmark_file_free(b);

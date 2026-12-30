@@ -55,7 +55,7 @@ priv fn ready(on: bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoErro
 }
 
 test "what an agent asks reaches the Paperview that's open" {
-    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), FarDoor(true, true, ["{\"id\":9,\"value\":{}}", "{\"id\":1,\"value\":{\"path\":\"C:\\\\work\\\\a.md\"}}", "nonsense", "{\"id\":2,\"error\":\"There is no file at C:\\\\b\"}", "gone"]) } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), FarDoor(true, true, ["{\"id\":9,\"value\":{}}", "{\"id\":1,\"value\":{\"path\":\"C:\\\\work\\\\a.md\"}}", "nonsense", "{\"id\":2,\"error\":\"There is no file at C:\\\\b\"}", "gone"]) } {
         ready(true)?
         serve([call(1, "show_file", "{\"path\":\"a.md\"}"), call(2, "show_file", "{\"path\":\"C:\\\\b\"}"), call(3, "whats_open", "{}"), call(4, "show_file", "{\"path\":\"\"}")])
         let (_, asked, out) = FarSide.all()
@@ -69,7 +69,7 @@ test "what an agent asks reaches the Paperview that's open" {
 
 test "a closed Paperview is opened for what shows something" {
     for (on, opens, tool, want) in [(true, true, "show_file", "Paperview shows C:\\\\a."), (true, true, "whats_open", "Paperview is closed. show_file"), (true, false, "show_files", "Paperview was closed, and did not open."), (false, true, "show_file", "Agents are switched off in Paperview.")] {
-        provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), FarDoor(false, opens, ["{\"id\":1,\"value\":{\"path\":\"C:\\\\a\"}}"]) } {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), FarDoor(false, opens, ["{\"id\":1,\"value\":{\"path\":\"C:\\\\a\"}}"]) } {
             ready(on)?
             serve([call(1, tool, "{\"path\":\"C:\\\\a\"}")])
             let (started, asked, out) = FarSide.all()
@@ -81,7 +81,7 @@ test "a closed Paperview is opened for what shows something" {
 }
 
 test "a cancelled request isn't answered" {
-    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), FarDoor(true, true, ["late", "late", "{\"id\":1,\"value\":{}}", "{\"id\":2,\"value\":{}}"]) } {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), FarDoor(true, true, ["late", "late", "{\"id\":1,\"value\":{}}", "{\"id\":2,\"value\":{}}"]) } {
         ready(true)?
         let cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":"
         serve([call(7, "whats_open", "{}"), call(8, "whats_open", "{}"), call(9, "whats_open", "{}"), "${cancel}8}}", "${cancel}7}}", "{"])
@@ -92,7 +92,7 @@ test "a cancelled request isn't answered" {
 }
 
 test "switching agents on and off" {
-    provide { std.sys.MemFs, winshell.Host.Memory, winshell.Programs.None, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app"), ("CODEX_HOME", "/codex")])?) } {
+    provide { std.sys.MemFs, winshell.Host.Memory, winshell.Programs.None, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("CODEX_HOME", "/codex")])?) } {
         assert agent_settings() == AgentSettings {}
         std.sys.Fs.make_dir_all("/codex")?
         let setup = agent_setup()
@@ -112,10 +112,10 @@ test "switching agents on and off" {
 }
 
 test "the way in is written down while agents are on" {
-    provide { std.sys.MemFs, winshell.Host.Memory, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, winshell.Host.Memory, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         assert start_agents()
         let link = std.json.decode<agents.Link>(std.sys.Fs.read_text(join(agents_dir(), "link.json"))?)?
-        assert link.pipe == "\\\\.\\pipe\\paperview-blood-${"07".repeat(12)}" && link.key == "07".repeat(32)
+        assert link.pipe == "\\\\.\\pipe\\paperview-${"07".repeat(12)}" && link.key == "07".repeat(32)
         stop_agents()
         assert !std.sys.Fs.exists(join(agents_dir(), "link.json"))? && winshell.MemoryControl.calls() == ["agents_listen", "agents_stop"]
     }

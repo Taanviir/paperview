@@ -1,0 +1,54 @@
+namespace paperview
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.make_dir_all(dir_name(path))?; std.sys.Fs.write(path, std.bytes.of_str(text))? }
+
+test "what the older Paperview had comes along once, and stays there too" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/local"), ("APPDATA", "/roaming"), ("HOME", "/home")])?), winshell.Host.Memory } {
+        let old = "/roaming/Paperview"
+        put("$old/Preferences", "{}")?
+        put("$old/theme.json", "\"dark\"")?
+        put("$old/pins.json", "[\"/docs\",\"/mine\"]")?
+        put("$old/access.json", "[\"/first\",\"/docs\",\"/gone\"]")?
+        put("/docs/a.txt", "x")?
+        put("$old/updates-on", "")?
+        put("$old/signatures/1797511460965.png", "ink")?
+        put("$old/unsaved/abc.json", "{\"path\":\"/docs/a.txt\",\"text\":\"new\",\"base\":\"b\",\"format\":{\"encoding\":\"utf-8\"}}")?
+        put("$old/history/blobs/aa", "one")?
+        put("$old/history/index.json", "{\"/docs/a.txt\":[{\"time\":1798210651168.2979,\"seen\":1798225411896,\"size\":3,\"blob\":\"aa\"},{\"time\":1.5,\"seen\":2,\"size\":3,\"blob\":\"lost\"}]}")?
+        put("$old/agents/comments.json", "[{\"id\":\"7\",\"path\":\"/docs/a.txt\",\"by\":{\"key\":\"claude\",\"name\":\"Claude\"},\"text\":\"Hm.\",\"anchor\":{\"line\":2,\"endLine\":3,\"quote\":[\"x\"],\"before\":[],\"after\":[],\"box\":true}},{\"id\":\"8\",\"path\":\"/b.png\",\"by\":{\"key\":\"\",\"name\":\"Me\"},\"text\":\"y\",\"anchor\":null}]")?
+        put("$old/agents/settings.json", "{\"on\":true,\"places\":[{\"agent\":\"codex\",\"dir\":\"/c\"},{\"agent\":\"claude\",\"distro\":\"Ubuntu\",\"dir\":\"/w\"}],\"exe\":\"/p.exe\",\"version\":\"0.10.0\",\"setup\":\"s\"}")?
+
+        let kept = Settings { pins: ["/mine".clone()] }
+        bring_over(mut kept)
+        assert kept.brought && kept.set_up && kept.theme == "dark" && kept.pins == ["/mine", "/docs"] && kept.auto_update && !kept.quick_look
+        assert kept.opened == ["/gone", "/docs", "/first"] && kept.folder == "/docs"
+        assert std.sys.Fs.read_text("/local/Paperview/signatures/1797511460965.png")? == "ink"
+        let left = std.sys.Fs.read_text("/local/Paperview/edits/abc.json")?
+        assert std.json.decode<Kept>(left)?.text == "new"
+        let s = open_store("/local/Paperview/history")
+        assert s.on && s.index.files.len() == 1 && s.index.files[0].all == [Version { time: 1798210651168, seen: 1798225411896, size: 3, blob: "aa" }]
+        assert std.sys.Fs.read_text("/local/Paperview/history/blobs/aa")? == "one"
+        let said = read_comments()
+        assert said.len() == 2 && said[0].anchor.line == 2 && said[0].anchor.end_line == 3 && said[0].anchor.boxed && said[0].by.name == "Claude" && said[1].anchor == Anchor {}
+        let a = agent_settings()
+        assert a.on && a.connected.places.len() == 2 && a.connected.places[1].distro == "Ubuntu" && must_connect(a, AgentSetup { exe: "/new.exe", dir: "", usual: [], distros: [] })
+
+        // Not again, also when something's been taken away here since.
+        std.sys.Fs.remove("/local/Paperview/signatures/1797511460965.png")?
+        kept.pins.clear()
+        bring_over(mut kept)
+        assert kept.pins.is_empty() && !std.sys.Fs.exists("/local/Paperview/signatures/1797511460965.png")? && std.sys.Fs.exists("$old/signatures/1797511460965.png")?
+    }
+}
+
+test "without an older Paperview, or with a damaged one, it starts as it would" {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/local"), ("APPDATA", "/roaming"), ("HOME", "/home")])?), winshell.Host.Memory } {
+        let kept = Settings {}
+        bring_over(mut kept)
+        assert kept == Settings { brought: true }
+        for name in ["Preferences", "theme.json", "pins.json", "access.json", "history/index.json", "agents/comments.json", "agents/settings.json"] { put("/roaming/Paperview/$name", "{oops")? }
+        kept.brought = false
+        bring_over(mut kept)
+        assert kept == Settings { brought: true, set_up: true } && read_comments().is_empty() && !open_store("/local/Paperview/history").on
+    }
+}

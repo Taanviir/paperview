@@ -142,7 +142,7 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 - A version is kept when Paperview finds a file changed: when you open it, while it's open, and in your pinned folders, which it checks every ten minutes at most when you come back to its window. It can't bring back a version it never saw.
 - It keeps documents, PDFs, slides, spreadsheets, web pages, text, Markdown and pictures you opened, up to 50 MB each. It doesn't keep code, which Git does better.
 - Every version stays for a day after it's replaced, then the last one of each day for 30 days, in 2 GB at most.
-- They're on this PC, in `%APPDATA%\Paperview Blood\history`. Switching history off deletes all of them.
+- They're on this PC, in `%LOCALAPPDATA%\Paperview\history`. Switching history off deletes all of them.
 
 ## Signing and marking up
 
@@ -299,7 +299,7 @@ Shift+F5 shows one page at a time on the whole screen. Arrow keys or Space move,
 Link the `paperview` command once:
 
 ```bash
-ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Paperview Blood/wsl/paperview" ~/.local/bin/paperview
+ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Paperview/wsl/paperview" ~/.local/bin/paperview
 ```
 
 Then `paperview .` opens the current folder, and `paperview contract.docx` opens a file. `paperview app.js:120` opens one at a line.
@@ -308,7 +308,7 @@ Then `paperview .` opens the current folder, and `paperview contract.docx` opens
 
 Claude Code, Codex and Pi can show you files in Paperview, comment on them, and see what you have open when you say "this". It's off until you switch on **Agents** in Settings (Ctrl+,). That connects the ones you have, on Windows and in WSL. Restart the sessions you have open.
 
-Paperview adds a plugin to Claude Code (`skills/paperview-blood` in its folder), an extension to Pi (`extensions/paperview-blood.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview. Other agents in WSL that speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`. Paperview on Linux has no agents.
+Paperview adds a plugin to Claude Code (`skills/paperview` in its folder), an extension to Pi (`extensions/paperview.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview. Other agents in WSL that speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`. Paperview on Linux has no agents.
 
 Then talk to the agent as usual: "show me the contract", "show me what you changed", "fix what I selected".
 

@@ -36,17 +36,31 @@ pub struct Settings {
     pub quick_look: bool = false
     /// New versions are looked for without being asked.
     pub auto_update: bool = false
+    /// What the older Paperview had was looked for, and brought over.
+    pub brought: bool = false
     /// The version that ran last, to say once what's new.
     pub version: str = ""
 }
 
-/// Where Paperview keeps its settings and the signature.
+/// What this copy goes by. One under the name of the update test keeps everything apart from an installed Paperview.
+pub fn app_name() -> str needs { std.sys.Env } {
+    let given = std.os.argv0_bytes()
+    let path: Option<str> = match given { .Some(b) => try b.to_str(), .None => .None }
+    if stem_of(path ?? "") == TRIAL { TRIAL } else { "Paperview" }
+}
+
+priv const TRIAL: str = "Paperview Trial"
+
+priv fn stem_of(path: str) -> str { let n = base_name(path); if n.lower().ends_with(".exe") { n[0..n.len() - 4].clone() } else { n } }
+
+/// Where Paperview keeps its settings and the signature. The older Paperview, before 0.11, has its own in APPDATA or
+/// ~/.config, which `bring_over` reads and nothing writes to.
 pub fn home() -> str needs { std.sys.Env } {
     // Set to nothing, one of these counts as not set.
-    for name in ["APPDATA", "XDG_CONFIG_HOME"] { if std.sys.Env.var(name) is .Some(dir) { if dir != "" { return join(dir, "Paperview Blood") } } }
+    for name in ["LOCALAPPDATA", "XDG_DATA_HOME"] { if std.sys.Env.var(name) is .Some(dir) { if dir != "" { return join(dir, app_name()) } } }
     let home = std.sys.Env.var("HOME") ?? ""
-    join(if home == "" { "." } else { join(home, ".config") }, "Paperview Blood")
- }
+    join(if home == "" { "." } else { join(join(home, ".local"), "share") }, app_name())
+}
 
 /// Settings that are missing or damaged start afresh.
 pub fn read_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
@@ -62,5 +76,5 @@ pub fn write_settings(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std
 }
 
 pub fn settings_of(s: State) -> Settings {
-    Settings { theme: s.theme.clone(), sidebar: s.sidebar, folder: whole_list(s).root.clone(), file: if s.alone && s.alone_from != "" { if s.alone_from.ends_with("\\") { "" } else { s.alone_from.clone() } } else { came_from(s, s.path) ?? s.path.clone() }, recent: s.recent.clone(), spots: s.spots.clone(), pins: s.pins.clone(), opened: s.opened.clone(), folds: folds_now(s), rules: s.tree.rules.clone(), wide: s.side_wide.to_f64(), info: s.info, quick_look: s.quick_look, auto_update: s.auto_update, web_code: s.web_code, wrap_code: s.wrap_code, volume: s.volume, muted: s.muted, no_cues: s.no_cues, aloud_speed: s.aloud_speed, aloud_voice: s.aloud_voice.clone(), set_up: !(s.over is .Setup(_)), scale: s.scale.to_f64(), inside: [s.win_w.to_f64(), s.win_h.to_f64()], version: VERSION }
+    Settings { brought: true, theme: s.theme.clone(), sidebar: s.sidebar, folder: whole_list(s).root.clone(), file: if s.alone && s.alone_from != "" { if s.alone_from.ends_with("\\") { "" } else { s.alone_from.clone() } } else { came_from(s, s.path) ?? s.path.clone() }, recent: s.recent.clone(), spots: s.spots.clone(), pins: s.pins.clone(), opened: s.opened.clone(), folds: folds_now(s), rules: s.tree.rules.clone(), wide: s.side_wide.to_f64(), info: s.info, quick_look: s.quick_look, auto_update: s.auto_update, web_code: s.web_code, wrap_code: s.wrap_code, volume: s.volume, muted: s.muted, no_cues: s.no_cues, aloud_speed: s.aloud_speed, aloud_voice: s.aloud_voice.clone(), set_up: !(s.over is .Setup(_)), scale: s.scale.to_f64(), inside: [s.win_w.to_f64(), s.win_h.to_f64()], version: VERSION }
 }

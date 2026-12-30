@@ -8,10 +8,10 @@ priv fn listed_release(tag: str, name: str, url: str, digest: str) -> str { "{\"
 
 test "only this program's own installer with a checksum counts as an update" {
     let sha = "sha256:${"ab".repeat(32)}"
-    let good = "https://github.com/Taanviir/paperview/releases/download/v9.1.0/Paperview-Blood-Setup.exe"
+    let good = "https://github.com/Taanviir/paperview/releases/download/v9.1.0/Paperview-Setup.exe"
     let .Some(.Some(f)) = newest("[${listed_release("v9.0.0", SETUP_FILE, good, sha)},${listed_release("v9.1.0", SETUP_FILE, good, sha)}]") else { assert false; return }
     assert f.version == "9.1.0" && f.sha == "ab".repeat(32)
-    for bad in [listed_release("v9.0.0", "Paperview-Setup.exe", good, sha), listed_release("v9.0.0", SETUP_FILE, good, ""), listed_release("v9.0.0", SETUP_FILE, "https://evil.example/x.exe", sha), listed_release("v0.1.0", SETUP_FILE, good, sha)] {
+    for bad in [listed_release("v9.0.0", "Paperview-portable.zip", good, sha), listed_release("v9.0.0", SETUP_FILE, good, ""), listed_release("v9.0.0", SETUP_FILE, "https://evil.example/x.exe", sha), listed_release("v0.1.0", SETUP_FILE, good, sha)] {
         let .Some(got) = newest("[$bad]") else { assert false; return }
         assert got.is_none()
     }
@@ -19,7 +19,7 @@ test "only this program's own installer with a checksum counts as an update" {
 }
 
 test "a download that isn't what GitHub said is thrown away" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), winshell.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Host.Memory } {
         let s = State { installed: true }
         let u = Updater {}
         // Nothing is asked for until the user says so.
@@ -41,7 +41,7 @@ test "a download that isn't what GitHub said is thrown away" {
 }
 
 test "a new version is put in on closing, once it's checked, and isn't fetched twice" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), winshell.Host.Memory } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), winshell.Host.Memory } {
         let sha = hash_of(b"the installer")
         let list = "[${listed_release("v9.0.0", SETUP_FILE, "https://github.com/Taanviir/paperview/releases/download/v9.0.0/$SETUP_FILE", "sha256:$sha")}]"
         std.sys.Fs.make_dir_all(dir_name(setup_file()))?

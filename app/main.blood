@@ -1738,10 +1738,11 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
         if whole is .None { if asked_for(a) is .OpenPath { path, how } { if how.line > 0 { let real: Option<str> = try std.sys.Fs.resolve(path); if real is .Some(r) { whole = .Some("$r:${how.line}") } } } }
         args.push(whole ?? a.clone())
     } }
-    let first: Option<bool> = try winshell.Host.single_instance(if looking { "Paperview Blood Look" } else { "Paperview Blood" }, args.view_of())
+    let first: Option<bool> = try winshell.Host.single_instance(if looking { "${app_name()} Look" } else { app_name() }, args.view_of())
     if first == .Some(false) { return 0 }
     if !looking { winshell.Guard.begin(log_file(), "Paperview $VERSION", match stopped { .Some(x) => if x.times > 2 { 1 } else { x.times }, .None => 0 }) }
     let kept = read_settings()
+    if !kept.brought { bring_over(mut kept); let _: Option<()> = try write_settings(kept) }
     let system: Option<bool> = try winshell.Host.dark_mode()
     let fonts: Option<Vec<str>> = try winshell.Host.system_fonts()
     let files = fonts ?? []
@@ -1843,7 +1844,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let iconed = false
     let focus_in: u64 = 0
     s.kept = read_kept()
-    s.copies = join(if s.linux { home() } else { std.sys.Env.var("TEMP") ?? home() }, if looking { "Paperview Blood look" } else { "Paperview Blood files" })
+    s.copies = join(if s.linux { home() } else { std.sys.Env.var("TEMP") ?? home() }, if looking { "${app_name()} look" } else { "${app_name()} files" })
     // What a crash left.
     let _: Option<()> = try winshell.Host.erase(s.copies)
     s.git.exe = find_git()
@@ -2642,6 +2643,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     if s.web is .Some(w) { let _: Option<()> = try webview.Host.close(w.handle) }
     let _: Option<()> = try winshell.Host.erase(s.copies)
     clear_before()
+    drop_old_updates()
     updater.put_in(s)
     0
 }

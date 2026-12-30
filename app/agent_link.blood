@@ -41,6 +41,12 @@ pub fn agent_settings() -> AgentSettings needs { std.sys.Env, std.sys.Fs } { Age
 /// Notes what the user wants. `switch_agents` then does it.
 pub fn want_agents(on: bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } { write_in(agents_dir(), "settings.json", std.json.encode(AgentsOn { on: on }))? }
 
+/// Agents were on in the older Paperview, at these places.
+pub fn take_agents(places: Vec<agents.Place>) needs { std.sys.Env, std.sys.Fs } {
+    let _: Option<()> = try want_agents(true)
+    let _: Option<()> = try write_in(agents_dir(), "connected.json", std.json.encode(Connected { places: places.clone() }))
+}
+
 pub fn agent_setup() -> AgentSetup needs { std.sys.Env, winshell.Host } {
     let exe: Option<str> = try winshell.Host.program()
     let shares: Option<Vec<str>> = try winshell.Host.wsl_distros()
@@ -81,7 +87,7 @@ pub fn start_agents() -> bool needs { std.sys.Env, std.sys.Fs, winshell.Host } {
     let random: Option<Vec<u8>> = try winshell.Host.random(44)
     let .Some(bytes) = random else { return false }
     // The seed for the names of temporary files starts with this process's number.
-    let link = agents.Link { pipe: "\\\\.\\pipe\\paperview-blood-${std.enc.hex_str(bytes.view_of()[0..12])}", key: std.enc.hex_str(bytes.view_of()[12..44]), pid: std.sys.Fs.temp_seed("").0.to_u64() }
+    let link = agents.Link { pipe: "\\\\.\\pipe\\paperview-${std.enc.hex_str(bytes.view_of()[0..12])}", key: std.enc.hex_str(bytes.view_of()[12..44]), pid: std.sys.Fs.temp_seed("").0.to_u64() }
     let listens: Option<()> = try winshell.Host.agents_listen(link.pipe, link.key)
     if listens.is_none() { return false }
     let told: Option<()> = try write_in(agents_dir(), "link.json", std.json.encode(link))

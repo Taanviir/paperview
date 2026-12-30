@@ -16,6 +16,7 @@ int32_t pv_lx_open(const uint8_t *uri, size_t n, uint32_t is_path);
 int32_t pv_lx_reveal(const uint8_t *path, size_t n);
 int32_t pv_lx_trash(const uint8_t *path, size_t n);
 int32_t pv_lx_erase(const uint8_t *path, size_t n);
+int32_t pv_lx_share_file(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n);
 int32_t pv_lx_make_folder(const uint8_t *path, size_t n);
 // Never replaces anything. A file can go to another disk, a folder can't.
 int32_t pv_lx_move(const uint8_t *from, size_t from_n, const uint8_t *to, size_t to_n);

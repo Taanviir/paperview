@@ -22,6 +22,7 @@ uint32_t pv_shell_drives(void);
 uint32_t pv_shell_folder(uint32_t which);
 uint32_t pv_shell_names(const uint16_t *pattern, size_t pattern_n);
 
+uint32_t pv_shell_share_file(const uint16_t *from, size_t from_n, const uint16_t *to, size_t to_n);
 uint32_t pv_shell_make_folder(const uint16_t *path, size_t path_n);
 uint32_t pv_shell_drop_folder(const uint16_t *path, size_t path_n);
 uint32_t pv_shell_move(const uint16_t *from, size_t from_n, const uint16_t *to, size_t to_n, uint32_t copy_files);

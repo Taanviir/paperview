@@ -9,6 +9,7 @@
 #include <servprov.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <wchar.h>
 
 #include "../shell_abi.h"
@@ -17,16 +18,25 @@
 #define NEED(ok) do { if (!(ok)) return ERROR_INVALID_PARAMETER; } while (0)
 #define RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
-#define APP L"Paperview Blood"
-#define WATCHER APP L" Quick Look Watcher"
-#define VIEWER APP L" Look.messages" // as `single_instance` names it
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-#define RUN_NAME APP L" Quick Look"
 #define KIND 0x50565348u              // MESSAGE_KIND of shell_win.c
 #define CLOSED (WM_APP + 1u)
 #define PATH_MOST 32768u
 
 enum { SPACE = 1, ESCAPE_KEY = 2, SETTLE = 1 };
+
+// What this copy goes by, as `app_name` in app/settings.blood has it. VIEWER is as `single_instance` names it.
+static wchar_t WATCHER[64], LOCK[64], VIEWER[64], RUN_NAME[64];
+static void name_all(void) {
+    static wchar_t at[PATH_MOST];
+    DWORD n = GetModuleFileNameW(NULL, at, PATH_MOST);
+    const wchar_t *own = n > 0u && n < PATH_MOST ? wcsrchr(at, L'\\') : NULL;
+    const wchar_t *app = own != NULL && _wcsicmp(own, L"\\Paperview Trial.exe") == 0 ? L"Paperview Trial" : L"Paperview";
+    (void)swprintf_s(WATCHER, 64u, L"%ls Quick Look Watcher", app);
+    (void)swprintf_s(LOCK, 64u, L"Local\\%ls Quick Look Watcher", app);
+    (void)swprintf_s(VIEWER, 64u, L"%ls Look.messages", app);
+    (void)swprintf_s(RUN_NAME, 64u, L"%ls Quick Look", app);
+}
 
 static HWND g_me, g_from;       // this part's own window, and the one the file was picked in
 static bool g_has;              // the Space key
@@ -206,7 +216,8 @@ static LRESULT CALLBACK watch_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 
 uint32_t pv_shell_look_watch(const uint16_t *exe, size_t exe_n) {
     NEED(exe && exe_n > 1u && exe[exe_n - 1u] == 0u);
-    HANDLE lock = CreateMutexW(NULL, FALSE, L"Local\\" WATCHER);
+    name_all();
+    HANDLE lock = CreateMutexW(NULL, FALSE, LOCK);
     if (lock == NULL || GetLastError() == ERROR_ALREADY_EXISTS) return 0u;
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return ERROR_GEN_FAILURE;
     g_exe = W(exe);
@@ -246,6 +257,7 @@ static void end_all(void) {
 // Has the watcher start with Windows, and now. Or ends it, and doesn't any more.
 uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on) {
     NEED(exe && exe_n > 1u && exe_n < PATH_MOST && exe[exe_n - 1u] == 0u);
+    name_all();
     HKEY run = NULL;
     LSTATUS rc = RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0u, NULL, 0u, KEY_SET_VALUE, NULL, &run, NULL);
     if (rc != ERROR_SUCCESS) return (uint32_t)rc;
@@ -271,9 +283,10 @@ uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on) {
     return (uint32_t)rc;
 }
 
-void pv_shell_look_end(void) { end_all(); }
+void pv_shell_look_end(void) { name_all(); end_all(); }
 
 void pv_shell_look_closed(void) {
+    name_all();
     HWND w = FindWindowExW(HWND_MESSAGE, NULL, WATCHER, NULL);
     if (w != NULL) (void)PostMessageW(w, CLOSED, 0u, 0);
 }

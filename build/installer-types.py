@@ -1,7 +1,7 @@
 """Writes the installer's part for each type of file: what opens it, and its icon."""
 import sys, pathlib
-out = pathlib.Path(sys.argv[1])
-APP, C = "Paperview Blood", "Software\\Classes"
+out, APP = pathlib.Path(sys.argv[1]), sys.argv[2]
+C = "Software\\Classes"
 TYPES = {
     "word": {"docx": "Word Document"}, "pdf": {"pdf": "PDF Document"}, "slides": {"pptx": "PowerPoint Presentation"},
     "sheet": {"xlsx": "Excel Workbook", "xlsm": "Excel Macro-Enabled Workbook", "xls": "Excel 97-2003 Workbook", "ods": "OpenDocument Spreadsheet", "csv": "CSV File", "tsv": "TSV File"},
@@ -23,6 +23,10 @@ for icon, types in TYPES.items():
         reg(me + "\\DefaultIcon", "", f"$INSTDIR\\icons\\{icon}.ico")
         reg(me + "\\shell\\open\\command", "", f'"$INSTDIR\\{APP}.exe" "%1"')
         gone.append(f'DeleteRegKey HKCU "{me}"')
+        # Chosen with "Choose an app on your PC", a type gets an entry from Windows that has no icon but the program's own.
+        own, opens = f"{C}\\{ext}_auto_file", f'"$INSTDIR\\{APP}.exe" "%1"'
+        for lines, does in ((add, f"WriteRegStr HKCU \"{own}\\DefaultIcon\" \"\" '$INSTDIR\\icons\\{icon}.ico'"), (gone, f'DeleteRegKey HKCU "{own}\\DefaultIcon"')):
+            lines += [f'ReadRegStr $R0 HKCU "{own}\\shell\\open\\command" ""', f"${{If}} $R0 == '{opens}'", "  " + does, "${EndIf}"]
         if ext not in OFFERED:
             reg(f"{C}\\.{ext}\\OpenWithProgids", f"{APP}.{ext}", "")
             gone.append(f'DeleteRegValue HKCU "{C}\\.{ext}\\OpenWithProgids" "{APP}.{ext}"')

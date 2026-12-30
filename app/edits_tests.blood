@@ -9,7 +9,7 @@ priv fn editing(path: str) -> State needs { std.sys.Env, std.sys.Fs } {
 priv fn put_in(mut s: State, text: str) { send(mut s, .EditType { text: text.clone() }) }
 
 test "saving changes the edited word and nothing else" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.write("/n.txt", std.bytes.of_str("one\r\ntwo\r\n"))?
         let s = editing("/n.txt")
         put_in(mut s, "X")
@@ -22,7 +22,7 @@ test "saving changes the edited word and nothing else" {
 }
 
 test "edits left behind by a crash come back, and undo leads to the saved file" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.write_text("/n.txt", "saved")?
         let s = editing("/n.txt")
         put_in(mut s, "un")
@@ -38,7 +38,7 @@ test "edits left behind by a crash come back, and undo leads to the saved file" 
 }
 
 test "another program's change isn't written over without asking" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.write_text("/n.txt", "first")?
         let s = editing("/n.txt")
         put_in(mut s, "my ")
@@ -53,7 +53,7 @@ test "another program's change isn't written over without asking" {
 }
 
 test "without edits of ours, another program's change is taken over" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.write_text("/n.txt", "first")?
         let s = editing("/n.txt")
         std.sys.write_text("/n.txt", "second")?
@@ -64,7 +64,7 @@ test "without edits of ours, another program's change is taken over" {
 }
 
 test "letters an old encoding lacks are asked about before the file becomes UTF-8" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.write("/n.txt", [0x63, 0x61, 0x66, 0xe9])?
         let s = editing("/n.txt")
         put_in(mut s, "شاي ")
@@ -82,7 +82,7 @@ test "dropping the edits throws their copy away" {
 }
 
 test "typing, keys and the mouse reach the editor, and not the app" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.write_text("/n.txt", "hello\nworld")?
         let s = editing("/n.txt")
         let w = ui.Scene.open<Msg>(1024, 1000.0, 800.0)
@@ -121,7 +121,7 @@ test "two versions are settled place by place" {
 }
 
 test "each file keeps its unsaved edits while another is open, and all can be saved" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.write_text("/d/a.txt", "one")?
         let s = State { path: "/d/a.txt" }
@@ -176,14 +176,14 @@ layer SaveCut: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Env } {
 }
 
 test "saving is safe whenever the power goes" {
-    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), SaveCut } {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?), SaveCut } {
         let s = std.sim.sim_fs_cut_sweep()?
         assert s.passed()
     }
 }
 
 test "saving through a link changes the file it leads to, and leaves the link" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.write_text("/d/real.txt", "a longer text")?
         std.sys.Fs.symlink("/d/real.txt", "/d/link.txt")?
@@ -196,7 +196,7 @@ test "saving through a link changes the file it leads to, and leaves the link" {
 }
 
 test "edits go along with a file that's moved or renamed" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.write_text("/d/a.txt", "old")?
         let s = editing("/d/a.txt")
@@ -214,7 +214,7 @@ test "edits go along with a file that's moved or renamed" {
 }
 
 test "a file that was deleted while it was edited is written again" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.write_text("/d/n.txt", "first")?
         let s = editing("/d/n.txt")
@@ -228,7 +228,7 @@ test "a file that was deleted while it was edited is written again" {
 }
 
 test "a second change by another program while the first is settled asks again" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.write_text("/n.txt", "first")?
         let s = editing("/n.txt")
         put_in(mut s, "my ")
@@ -256,7 +256,7 @@ test "closing waits for a copy that's being saved" {
 }
 
 test "a file that's gone isn't called too big to edit" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         assert editing("/gone.txt").toast.contains("can't be read")
         std.sys.write_text("/big.txt", "x".repeat(EDIT_LIMIT + 1))?
         assert editing("/big.txt").toast.contains("2 MB")
@@ -270,7 +270,7 @@ test "what's said about a failed save tells a full disk and a half-written file 
 }
 
 test "line endings that change on the disk are kept, each line's own" {
-    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+    provide { std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app")])?) } {
         std.sys.write_text("/n.txt", "one\r\ntwo\r\n")?
         let s = editing("/n.txt")
         // Nothing unsaved: the new text is taken over with its endings.

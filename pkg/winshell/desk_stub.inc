@@ -7,6 +7,7 @@ int32_t pv_lx_open(const uint8_t *s, size_t n, uint32_t p) { (void)s; (void)n; (
 int32_t pv_lx_reveal(const uint8_t *s, size_t n) { (void)s; (void)n; return -1; }
 int32_t pv_lx_trash(const uint8_t *s, size_t n) { (void)s; (void)n; return -1; }
 int32_t pv_lx_erase(const uint8_t *s, size_t n) { (void)s; (void)n; return -1; }
+int32_t pv_lx_share_file(const uint8_t *a, size_t n, const uint8_t *b, size_t m) { (void)a; (void)n; (void)b; (void)m; return -1; }
 int32_t pv_lx_make_folder(const uint8_t *s, size_t n) { (void)s; (void)n; return -1; }
 int32_t pv_lx_move(const uint8_t *a, size_t an, const uint8_t *b, size_t bn) { (void)a; (void)an; (void)b; (void)bn; return -1; }
 int32_t pv_lx_folder(uint32_t w) { (void)w; return -1; }

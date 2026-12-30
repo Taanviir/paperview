@@ -4,11 +4,9 @@ A small Windows and Linux app for reading Word documents, PDFs, slides, spreadsh
 
 ![A Word document open in Paperview with a signature and a date on it](docs/images/document.png)
 
-## Status
+## What it is
 
-This branch is Paperview rewritten in [Blood](https://blood-lang.org), and it isn't released. The [latest release](https://github.com/Taanviir/paperview/releases/latest) is still the older app, built on Electron. Until this one replaces it, it calls itself Paperview Blood and keeps its own folder and settings, so both can be installed.
-
-It's one 16 MB program without a browser inside. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
+It's written in [Blood](https://blood-lang.org). It's one 16 MB program without a browser inside. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.
 
 ## What it does
 

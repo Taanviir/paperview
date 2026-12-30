@@ -5,7 +5,11 @@ ManifestDPIAware true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
-!define APP "Paperview Blood"
+; Another name is for the update test, which installs beside the real one.
+!ifndef APP
+  !define APP "Paperview"
+  !define ID "paperview"
+!endif
 !define EXE "$INSTDIR\${APP}.exe"
 !define C "Software\Classes"
 !define UN "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
@@ -13,7 +17,7 @@ ManifestDPIAware true
 Name "${APP}"
 BrandingText "${APP} ${VERSION}"
 OutFile "${OUT}"
-InstallDir "$LOCALAPPDATA\Programs\${APP}"
+InstallDir "$LOCALAPPDATA\Programs\${ID}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ShowInstDetails nevershow
@@ -74,10 +78,82 @@ Var Closed
 
 ; So would what agents started, which stays as long as they do. Only a version that knows how to end that writes this file.
 !macro EndAgents
-  ${If} ${FileExists} "$APPDATA\${APP}\agents\settings.json"
+  ${If} ${FileExists} "$LOCALAPPDATA\${APP}\agents\settings.json"
   ${AndIf} ${FileExists} "${EXE}"
     nsExec::Exec '"${EXE}" --mcp --end'
     Pop $0
+  ${EndIf}
+!macroend
+
+; Whether a version before 0.11 has its window open. What agents started from it has none.
+Function OldWindow
+  StrCpy $R2 0
+  StrCpy $R3 0
+  ${Do}
+    FindWindow $R3 "Chrome_WidgetWin_1" "" 0 $R3
+    ${If} $R3 == 0
+      ${ExitDo}
+    ${EndIf}
+    System::Call 'user32::IsWindowVisible(p R3)i.r0'
+    ${If} $0 != 0
+      System::Call 'user32::GetWindowThreadProcessId(p R3, *i .r1)'
+      System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r1)p.r2'
+      StrCpy $3 ""
+      System::Call 'kernel32::QueryFullProcessImageNameW(p r2, i 0, w .r3, *i ${NSIS_MAX_STRLEN})'
+      System::Call 'kernel32::CloseHandle(p r2)'
+      ${If} $3 == "${EXE}"
+        StrCpy $R2 1
+        ${ExitDo}
+      ${EndIf}
+    ${EndIf}
+  ${Loop}
+  Push $R2
+FunctionEnd
+
+; Up to 0.10, Paperview was another program, with an uninstaller of its own. That takes its files away, waits for what
+; agents started from it to end, and leaves what the user made and pinned. The app brings that over when it starts.
+!macro TakeOver
+  ${If} ${FileExists} "$INSTDIR\Uninstall ${APP}.exe"
+  ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+    ; An update waits for it to close. Else it's asked to, and may have a question about unsaved changes.
+    ${If} $Updating == 0
+      nsExec::Exec 'taskkill /im "${APP}.exe"'
+      Pop $0
+    ${EndIf}
+    StrCpy $R1 0
+    ${Do}
+      Call OldWindow
+      Pop $0
+      ${If} $0 == 0
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R1 $R1 + 1
+      ${If} $R1 > 40
+        ${If} ${Silent}
+          Quit
+        ${EndIf}
+        MessageBox MB_RETRYCANCEL "${APP} is still open, perhaps with a question about unsaved changes. Close it, then press Retry." IDRETRY +2
+        Quit
+        StrCpy $R1 20
+      ${EndIf}
+      Sleep 250
+    ${Loop}
+    ; Its quick look runs from its data. The app starts its own if that was on.
+    nsExec::Exec 'taskkill /f /im "${APP} Quick Look.exe"'
+    Pop $0
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP} Quick Look"
+    ; From another place, as it gives up when one of the files is in use, itself too.
+    InitPluginsDir
+    CopyFiles /SILENT "$INSTDIR\Uninstall ${APP}.exe" "$PLUGINSDIR\old.exe"
+    ExecWait '"$PLUGINSDIR\old.exe" /currentuser /S --updated --keep-shortcuts _?=$INSTDIR' $0
+    ${If} ${FileExists} "$INSTDIR\resources\app.asar"
+      ${IfNot} ${Silent}
+        MessageBox MB_OK "The version of ${APP} that's here couldn't be taken away, so nothing was changed. Restart Windows and try again."
+      ${EndIf}
+      Quit
+    ${EndIf}
+    SetOutPath "$TEMP"
+    RMDir /r "$INSTDIR"
   ${EndIf}
 !macroend
 
@@ -96,9 +172,21 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $Closed 1
   ${EndIf}
+  ; How versions before 0.11 say it: silent on closing, and with a window when it's to open again.
+  ClearErrors
+  ${GetOptions} $R8 "--updated" $R9
+  ${IfNot} ${Errors}
+  ${AndIf} ${Silent}
+    ClearErrors
+    ${GetOptions} $R8 "--force-run" $R9
+    ${If} ${Errors}
+      StrCpy $Closed 1
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Section
+  !insertmacro TakeOver
   !insertmacro EndLook
   !insertmacro EndAgents
   !insertmacro WaitClosed Quit
@@ -188,11 +276,13 @@ Section "un.Paperview"
   Delete "$INSTDIR\wsl\paperview"
   RMDir "$INSTDIR\wsl"
   RMDir "$INSTDIR"
-  RMDir /r "$APPDATA\${APP}\update"
+  RMDir /r "$LOCALAPPDATA\${APP}\update"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 ; Not ticked, so signatures and settings stay unless they're to go.
 Section /o "un.My signatures, earlier versions and settings"
+  RMDir /r "$LOCALAPPDATA\${APP}"
+  ; Those of the versions before 0.11.
   RMDir /r "$APPDATA\${APP}"
 SectionEnd

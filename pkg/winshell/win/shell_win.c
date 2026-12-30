@@ -306,6 +306,11 @@ uint32_t pv_shell_make_folder(const uint16_t *path, size_t path_n) {
     return CreateDirectoryW(W(path), NULL) ? 0u : last_error();
 }
 
+uint32_t pv_shell_share_file(const uint16_t *from, size_t from_n, const uint16_t *to, size_t to_n) {
+    NEED(text_ok(from, from_n) && text_ok(to, to_n));
+    return CreateHardLinkW(W(to), W(from), NULL) ? 0u : last_error();
+}
+
 uint32_t pv_shell_drop_folder(const uint16_t *path, size_t path_n) {
     NEED(text_ok(path, path_n));
     return RemoveDirectoryW(W(path)) ? 0u : last_error();
