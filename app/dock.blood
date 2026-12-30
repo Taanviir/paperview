@@ -13,6 +13,10 @@ pub const DOCK_ROOM: f32 = 58.0
 pub enum Part {
     Tool { key: str, art: str, msg: Msg, on: bool }
     Word { key: str, text: str, msg: Msg, main: bool }
+    /// A box to tick, with what it does.
+    Check { key: str, text: str, msg: Msg, on: bool }
+    /// A tool or a word there's no use for now. It keeps its place, so nothing moves when there is.
+    Off { art: str, text: str }
     Both { key: str, art: str, text: str, msg: Msg, on: bool }
     Say { key: str, text: str, w: f32 }
     Field { key: str, hint: str, text: str, w: f32, what: Typed }
@@ -40,6 +44,8 @@ fn part_w(p: Part) -> f32 {
     match p {
         .Tool { key, .. } => if drops(key) { 38.0 } else { 30.0 }
         .Word { text, .. } => wide_of_word(text)
+        .Check { text, .. } => said_wide(text, 13.0).ceil() + 39.0
+        .Off { art, text } => if art != "" { 30.0 } else { wide_of_word(text) }
         .Both { key: "agents", text, .. } => if text == "" { 30.0 } else { wide_as(text) + 38.0 }
         .Both { text, .. } => wide_of_word(text) + 23.0
         .Say { w, .. } => w
@@ -126,26 +132,32 @@ pub fn dock_part_left(s: State, key: str) -> f32 {
     x
 }
 
-fn part_key(p: Part) -> str { match p { .Tool { key, .. } | .Word { key, .. } | .Both { key, .. } | .Say { key, .. } | .Field { key, .. } => key.clone(), .Wheel { fill, .. } => if fill { "wheelfill" } else { "wheel" }, _ => "" } }
+fn part_key(p: Part) -> str { match p { .Tool { key, .. } | .Word { key, .. } | .Both { key, .. } | .Say { key, .. } | .Field { key, .. } | .Check { key, .. } => key.clone(), .Wheel { fill, .. } => if fill { "wheelfill" } else { "wheel" }, _ => "" } }
 
-/// The room for what's said stays the same, so the buttons do too.
+priv fn tool_if(yes: bool, key: str, art: str, act: PageAct) -> Part { if yes { button(key, art, .Pages { act: act }) } else { .Off { art: art.clone(), text: "" } } }
+priv fn word_if(yes: bool, key: str, text: str, act: PageAct) -> Part { if yes { named(key, text, .Pages { act: act }) } else { .Off { art: "", text: text.clone() } } }
+
+/// The room for what's said stays the same, and what can't be done now keeps its place, so nothing moves.
 fn pages_parts(p: Pages, room: f32) -> Vec<Part> {
+    let some = p.now.picked.len() > 0
     let out: Vec<Part> = []
-    if room > 580.0 || p.now.picked.is_empty() && room > 400.0 { out.push(said("says", p.says(), std.f32.max(wide_of_word(p.says()), 150.0))) }
-    if p.now.picked.len() > 0 {
-        out.push(button("pleft", "turnleft", .Pages { act: .Turn { by: 3 } }))
-        out.push(button("pright", "turn", .Pages { act: .Turn { by: 1 } }))
-        out.push(button("pbin", "bin", .Pages { act: .Delete }))
-        out.push(named("extract", "Extract", .Pages { act: .Extract }))
-        out.push(.Split)
-    }
-    if p.undo.len() + p.redo.len() > 0 {
-        out.push(button("pundo", "undo", .Pages { act: .Undo }))
-        out.push(button("predo", "redo", .Pages { act: .Redo }))
-        out.push(.Split)
-    }
-    out.push(named("add", "Add PDF", .Pages { act: .Add }))
+    if room > 580.0 { out.push(said("says", p.says(), std.f32.max(wide_of_word(p.says()), 150.0))) }
+    for x in [
+        tool_if(some, "pleft", "turnleft", .Turn { by: 3 }), tool_if(some, "pright", "turn", .Turn { by: 1 })
+        word_if(some, "extract", "Extract…", .Extract), word_if(some, "delete", "Delete", .Delete)
+        Part.Split, named("add", "Add PDF…", .Pages { act: .Add })
+        tool_if(p.undo.len() > 0, "pundo", "undo", .Undo), tool_if(p.redo.len() > 0, "predo", "redo", .Redo)
+    ] { out.push(x.clone()) }
     out
+}
+
+/// Leaves out what matters least until the rest fits.
+priv fn fitted(move all: Vec<Part>, room: f32) -> Vec<Part> {
+    for key in ["alignright", "aligncenter", "alignleft", "thinner", "thicker", "italic", "bold"] {
+        if parts_w(all) <= room + 16.0 { break }
+        all.retain({ p => part_key(p) != key })
+    }
+    all
 }
 
 /// The changes in turn. Only words and cells are compared, so pictures have none to count.
@@ -169,10 +181,10 @@ pub fn dock_parts(s: State) -> Vec<Part> {
         return player_parts(s, p, room_beside(s).1)
     }
     if s.filling.is_some() && !s.pdf.on { return [] }
-    if s.picked is .Some(k) && s.filling.is_none() { if k < s.stamps.len() { let all = stamp_parts(s, s.stamps[k], room); if all.len() > 0 || s.pdf.on || !marking(s) { return all } } }
+    if s.picked is .Some(k) && s.filling.is_none() { if k < s.stamps.len() { let all = fitted(stamp_parts(s, s.stamps[k], room), room); if all.len() > 0 || s.pdf.on || !marking(s) { return all } } }
     if s.arrange.is_some() { return [] }
     if s.aloud is .Some(a) { return aloud_parts(s, a, room) }
-    if s.pdf.on { return if s.tool is .Sign(_) { [] } else { next_parts(s, room) } }
+    if s.pdf.on { return if s.tool is .Sign(_) { [] } else { fitted(next_parts(s, room), room) } }
     if marking(s) { return markup_parts(s) }
     let out: Vec<Part> = []
     if s.compare is .Some(c) {
@@ -222,7 +234,7 @@ pub fn dock_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let (x, y, w, h) = dock_box(s)
     if s.playing is .Some(p) && s.link.is_none() { player_bar(s, p.now.has_video, all, (x, y, w, h), mut v, l); return }
     v.row("dock", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
-        v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: PART_GAP, align: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v => for i in 0..all.len() { part(s, all[i], i, mut v, l) } }
+        v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: PART_GAP, align: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v => for i in 0..all.len() { part(s, all[i], i, mut v, Look { off: (DOCK_H - PART_H) / 2.0, ..l }) } }
         v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
     }
 }
@@ -298,6 +310,9 @@ priv fn find_count(s: State, f: Find) -> str {
 fn part(s: State, p: Part, i: u64, mut v: ui.View<Msg>, l: Look) {
     let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
     match p {
+        .Tool { key: "bold", art, msg, on } => {
+            act(mut v, "bold", .None, name_of(tip_of("bold", art)), .One { on: on }, false, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, msg.clone()) { mut v => v.text("w", "B", v.style(ui.Style { font: ui.Font.sized(14.0, HEAVY), color: .Some(if on { l.sel_fg } else { l.text }) })) }
+        }
         .Tool { key, art, msg, on } => {
             if !drops(key) { tool_on(mut v, key, art, on, l, msg.clone()); return }
             v.stack(key, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Hug }) { mut v =>
@@ -307,7 +322,7 @@ fn part(s: State, p: Part, i: u64, mut v: ui.View<Msg>, l: Look) {
         }
         .Word { key, text, msg, main } => {
             let white = ui.Color.from_rgb(0xffffff, 1.0)
-            act(mut v, key, .None, if key == "fit" { "Zoom $text" } else if key == "page" { "Page $text" } else { text.clone() }, .Plain, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center }, ui.Style { radius: 7.0, bg: if main { .Some(blue) } else { .None }, hover_bg: .Some(if main { ui.Color.from_rgb(0x3a6fe8, 1.0) } else { l.hover }), pressed_bg: .Some(if main { ui.Color.from_rgb(0x224eb5, 1.0) } else { l.active }) }, msg.clone()) { mut v =>
+            act(mut v, key, .None, if key == "fit" { "Zoom $text" } else if key == "page" { "Page $text" } else { text.clone() }, .Plain, false, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center }, ui.Style { radius: 7.0, bg: if main { .Some(blue) } else { .None }, border: if key == "family" || key == "kind" { .Some(l.line) } else { .None }, border_w: if key == "family" || key == "kind" { 1.0 } else { 0.0 }, hover_bg: .Some(if main { ui.Color.from_rgb(0x3a6fe8, 1.0) } else { l.hover }), pressed_bg: .Some(if main { ui.Color.from_rgb(0x224eb5, 1.0) } else { l.active }) }, msg.clone()) { mut v =>
                 v.text("w", text, if main { strong_of(mut v, 13.0, white) } else { text_of_size(mut v, 13.0, l.text) })
             }
         }
@@ -330,6 +345,8 @@ fn part(s: State, p: Part, i: u64, mut v: ui.View<Msg>, l: Look) {
                 v.text("w", text, text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
             }
         }
+        .Check { key, text, msg, on } => check_box(mut v, key, text, on, l, msg.clone())
+        .Off { art, text } => v.row_at("off", i, ui.Box { w: .Fixed { pt: part_w(p) }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center, style: v.style(ui.Style { opacity: 0.4 }) }) { mut v => if art != "" { icon(mut v, "i", TOOL, l.art, .Tools, tool_at(art)) } else { v.text("w", text, text_of_size(mut v, 13.0, l.text)) } }
         .Say { key, text, w } => v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PART_H }, align: .Center, justify: .Center, style: v.style(ui.Style { clip_children: true }) }) { mut v => v.text("t", text, text_of_size(mut v, 13.0, l.muted)) }
         .Field { key, hint, text, w, what: .Size } => type_box(s, .Size, key, hint, text, .Fixed { pt: w }, 28.0, v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.hover), radius: 6.0, color: .Some(l.text), pad: ui.Insets.xy(std.f32.max((w - wide_as(text) + 3.0) / 2.0, 0.0), 5.0) }), mut v)
         .Field { key, hint, text, w, what } => type_box(s, what, key, hint, text, .Fixed { pt: w }, 30.0, if what == .Stamp && link_wrong(s) { v.style(ui.Style { bg: .Some(l.hover), radius: 7.0, color: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0), border: .Some(ui.Color.from_rgb(0xd93838, 1.0)), border_w: 2.0 }) } else { field_style(mut v, l) }, mut v)

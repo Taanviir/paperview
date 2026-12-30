@@ -1039,6 +1039,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 _ => pdf_act(mut s, act)
             }
             if act == .Replace && s.pdf.swap.is_some() { into_box(mut s); cmds.focus(swap_field()) }
+            // From here Ctrl+Z takes back what was replaced, and not what was typed.
+            if act == .ReplaceAll && s.todo.len() > 0 { s.boxed = false; cmds.focus(area_id()) }
             refocus(s, mut cmds)
         }
         .EditToggle => {
@@ -1238,7 +1240,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(area_id())
         }
         .Enter if s.boxed && s.pdf.sizing.is_some() => { s.pdf.sizing = .None; s.boxed = false; cmds.focus(area_id()) }
-        .Enter if s.boxed && s.pdf.swap.is_some() && s.find.is_none() && !is_modal(s) && s.quick.is_none() => pdf_act(mut s, .ReplaceAll)
+        .Enter if s.boxed && s.pdf.swap.is_some() && s.find.is_none() && !is_modal(s) && s.quick.is_none() => on(mut s, .Pdf { act: .ReplaceAll }, mut cmds)
         .Enter => {
             if s.paging is .Some(typed) {
                 let n: Option<u64> = try std.num.parse_u64(typed.trim())
@@ -1344,7 +1346,12 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.selected is .None && s.agents.pointed != "" && s.aloud.is_none() { s.agents.active = s.agents.pointed.clone(); open_said(mut s) }
             if (s.tool is .Pen) && s.selected.is_some() { on(mut s, .Highlight, mut cmds) }
             if s.pdf.on { if s.pdf.tool is .Mark { how } { if s.selected.is_some() { let _ = mark_selected(mut s, how) } } }
-            if made { into_box(mut s); cmds.focus(dock_field("t")) }
+            if made {
+                // A new field's name gives way to what's typed.
+                if s.picked is .Some(k) { if k < s.stamps.len() { if s.stamps[k].kind is .Field { name, .. } { let all = name.clone(); pick_in_box(mut s, .Stamp, all, 0, all.len()) } } }
+                into_box(mut s)
+                cmds.focus(dock_field("t"))
+            }
         }
         .BarGrab => s.bar_from = s.scroll
         .BarMove { dy } => {
@@ -1799,6 +1806,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !s.signable || s.edit.is_some() || presenting(s) { return }
             s.tip = .None
             s.tool = if marking(s) { .None } else { .Ready }
+            s.boxed = false
             s.picked = .None
         }
         .Pen => { s.tool = if s.tool is .Pen { .Ready } else { .Pen }; if s.tool is .Pen && s.selected.is_some() { on(mut s, .Highlight, mut cmds) } }

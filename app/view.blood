@@ -120,7 +120,12 @@ fn tip_of(key: str, name: str) -> str {
 fn tool(mut v: ui.View<Msg>, key: str, name: str, l: Look, move msg: Msg) { tool_on(mut v, key, name, false, l, move msg) }
 
 /// `on` is for a tool that's in use.
-fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) { icon_button(mut v, key, name, TOOL, ui.Insets.xy(6.5, 6.5), tip_of(key, name), on, l, move msg) }
+fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg: Msg) {
+    // The icon starts on a whole pixel, or its thin lines go grey.
+    let left = (6.5 * l.art.scale).round() / l.art.scale
+    let top = ((l.off + 6.5) * l.art.scale).round() / l.art.scale - l.off
+    icon_button(mut v, key, name, TOOL, ui.Insets { left: left, right: 13.0 - left, top: top, bottom: 13.0 - top }, tip_of(key, name), on, l, move msg)
+}
 
 fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Insets, tip: str, on: bool, l: Look, move msg: Msg) {
     act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 6.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e =>
@@ -1045,6 +1050,7 @@ priv fn held_view(s: State, t: Stamp, unit: f32, mut v: ui.View<Msg>, l: Look) {
     let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
     let (x, y, w, h) = (t.x.to_f32() * unit, t.y.to_f32() * unit, t.w.to_f32() * unit, t.h.to_f32() * unit)
     let up: f32 = 11.0
+    let out: f32 = 0.0
     if t.kind is .Highlight { boxes, .. } {
         for j in 0..boxes.len() { framed(mut v, "on", j, boxes[j], unit, 1.0, ui.Color.from_rgb(0xd9a400, 1.0), 0.0) }
         if boxes.is_empty() { return }
@@ -1057,6 +1063,8 @@ priv fn held_view(s: State, t: Stamp, unit: f32, mut v: ui.View<Msg>, l: Look) {
     } else if !(t.kind is .Shape { form: .Line { .. }, .. }) {
         // Words have a little room around them.
         let (px, py): (f32, f32) = if t.kind is .Text { .. } { (4.0, 3.0) } else { (1.0, 1.0) }
+        up += py
+        out = px
         dashes(s, x - px, y - py, w + 2.0 * px, h + 2.0 * py, blue, mut v)
     }
     for k in handles_of(t) {
@@ -1065,9 +1073,11 @@ priv fn held_view(s: State, t: Stamp, unit: f32, mut v: ui.View<Msg>, l: Look) {
             v.rect("g", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: v.style(ui.Style { bg: .Some(blue), border: .Some(ui.Color.from_rgb(0xffffff, 1.0)), border_w: 1.0 }) })
         }
     }
+    // Clear of the line's end when that's where it would be.
+    if t.kind is .Shape { form: .Line { .. }, .. } { for k in handles_of(t) { if (k.1 - t.x - t.w).abs() < 12.0 && (k.2 - t.y).abs() < 12.0 { up += 18.0 } } }
     if s.held.is_some() { return }
     let right = s.doc.pages[t.page].w.to_f32() * unit - 20.0
-    v.row("take", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.clamp(x + w - 9.0, 0.0, right), top: std.f32.max(y - up, 0.0) } }) { mut v =>
+    v.row("take", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.clamp(x + w + out - 9.0, 0.0, right), top: std.f32.max(y - up, 0.0) } }) { mut v =>
         act(mut v, "del", .None, "Remove", .Plain, false, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, ui.Style { radius: 10.0, bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x44444c, 1.0)) }, .StampRemove) { mut v => icon(mut v, "x", 12.0, l.art, .White, tool_at("close")) }
     }
 }
@@ -1187,11 +1197,23 @@ fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
     }
 }
 
+/// How large the signature's paper is against its full size, and how many of the kept ones go beside and under each other,
+/// so that the buttons under it stay in a small window.
+pub fn pad_fit(s: State) -> (f32, u64, u64) {
+    let w = std.f32.min(s.win_w * 0.94, PAD_W + 40.0) - 40.0
+    let across = std.num.max(((w + 8.0) / 158.0).to_u64(), 1)
+    let rows = (s.kept.len() + across - 1) / across
+    let room = s.win_h - 60.0 - 52.5 - 57.0 - 4.0
+    while rows > 0 && room - rows.to_f32() * 68.0 < 90.0 { rows -= 1 }
+    (std.f32.clamp(std.f32.min(w / PAD_W, (room - rows.to_f32() * 68.0) / PAD_H), 0.2, 1.0), across, rows)
+}
+
 /// Where a signature is drawn, loaded or picked. Its sizes are the original's.
 priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
-    let rows = (s.kept.len() + 3) / 4
+    let (k, across, rows) = pad_fit(s)
+    let (pad_w, pad_h) = (snap(s, PAD_W * k), snap(s, PAD_H * k))
     let blank = p.strokes.is_empty() && p.loaded.is_none()
-    dialog(s, "padview", PAD_W + 40.0, 52.5 + (if rows > 0 { rows.to_f32() * 68.0 + 4.0 } else { 0.0 }) + PAD_H + 57.0, ui.Insets { left: 20.0, right: 20.0, top: 14.0, bottom: 18.0 }, .Escape, mut v, l) { mut v =>
+    dialog(s, "padview", if k < 1.0 { std.f32.min(s.win_w * 0.94, PAD_W + 40.0) } else { PAD_W + 40.0 }, 52.5 + (if rows > 0 { rows.to_f32() * 68.0 + 4.0 } else { 0.0 }) + pad_h + 57.0, ui.Insets { left: 20.0, right: 20.0, top: 14.0, bottom: 18.0 }, .Escape, mut v, l) { mut v =>
         v.row("head", ui.Box { h: .Fixed { pt: if rows > 0 { 30.5 } else { 38.5 } }, align: .Start }) { mut v =>
             v.row("in", ui.Box { h: .Fixed { pt: 28.5 }, align: .Center }) { mut v =>
                 v.text("t", "Signature", v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
@@ -1199,16 +1221,16 @@ priv fn signature_pad(s: State, p: Pad, mut v: ui.View<Msg>, l: Look) {
                 shut_button(mut v, l, .Escape)
             }
         }
-        for r in 0..rows { v.row_at("saved", r, ui.Box { h: .Fixed { pt: 68.0 } }) { mut v => for i in r * 4..std.num.min(r * 4 + 4, s.kept.len()) { saved_ink(s, i, p.over == .Some(i), mut v, l) } } }
+        for r in 0..rows { v.row_at("saved", r, ui.Box { h: .Fixed { pt: 68.0 } }) { mut v => for i in r * across..std.num.min((r + 1) * across, s.kept.len()) { saved_ink(s, i, p.over == .Some(i), mut v, l) } } }
         if rows > 0 { v.row("gap", ui.Box { h: .Fixed { pt: 12.0 } }) { mut _v => } }
-        v.stack("pad", ui.Box { w: .Fixed { pt: PAD_W }, h: .Fixed { pt: PAD_H }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0, border: if s.dark { .None } else { .Some(l.line) }, border_w: if s.dark { 0.0 } else { 1.0 }, clip_children: true }) }) { mut v =>
-            if !s.pad_image.is_none() && !blank && !(p.stale && p.strokes.is_empty()) { v.image("ink", ui.Size { w: PAD_W, h: PAD_H }, s.pad_image) }
-            v.row("line", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 24.0, top: PAD_H * 0.74 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: PAD_W - 48.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xd5d5db, 1.0)) }) }) }
+        v.stack("pad", ui.Box { w: .Fixed { pt: pad_w }, h: .Fixed { pt: pad_h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0, border: if s.dark { .None } else { .Some(l.line) }, border_w: if s.dark { 0.0 } else { 1.0 }, clip_children: true }) }) { mut v =>
+            if !s.pad_image.is_none() && !blank && !(p.stale && p.strokes.is_empty()) { v.image("ink", ui.Size { w: pad_w, h: pad_h }, s.pad_image) }
+            v.row("line", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 24.0, top: pad_h * 0.74 } }) { mut v => v.rect("l", ui.Box { w: .Fixed { pt: pad_w - 48.0 }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xd5d5db, 1.0)) }) }) }
             if blank && !p.down { v.row("hint", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "Draw your signature", text_of_size(mut v, 13.0, ui.Color.from_rgb(0x6b6b73, 1.0))) } }
             v.on_input { move e =>
                 match e.kind {
-                    .Down { button: .Left, .. } => .Send(.PadPoint { x: e.x, y: e.y, down: true })
-                    .Move => if p.down { .Send(.PadPoint { x: e.x, y: e.y, down: false }) } else { .Pass }
+                    .Down { button: .Left, .. } => .Send(.PadPoint { x: e.x / k, y: e.y / k, down: true })
+                    .Move => if p.down { .Send(.PadPoint { x: e.x / k, y: e.y / k, down: false }) } else { .Pass }
                     .Up { .. } => .Send(.PadUp)
                     _ => .Pass
                 }

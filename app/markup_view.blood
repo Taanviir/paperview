@@ -37,7 +37,10 @@ pub fn pdf_tools(s: State) -> Vec<Part> {
 /// The left of a part and the bar it's in: over the page, or under it.
 priv fn part_place(s: State, key: str) -> (f32, f32) {
     let x = side_room(s) + 10.0
-    for p in tools_of(s).start { if key_of(p) == key { return (x, bar_h(s) + tools_h(s) - 2.0) }; x += part_w(p) + PART_GAP }
+    let bar = tools_of(s)
+    for p in bar.start { if key_of(p) == key { return (x, bar_h(s) + ROW_H - 2.0) }; x += part_w(p) + PART_GAP }
+    x = side_room(s) + 10.0
+    for p in bar.more { if key_of(p) == key { return (x, bar_h(s) + tools_h(s) - 2.0) }; x += part_w(p) + PART_GAP }
     let (left, top, _, _) = dock_box(s)
     x = left + DOCK_PAD
     for p in dock_parts(s) { if key_of(p) == key { return (x, top) }; x += part_w(p) + PART_GAP }
@@ -96,6 +99,7 @@ fn word_parts(s: State, look: Wording) -> Vec<Part> {
         let side: Flush = if look.side == .Start { if look.rtl == .Some(true) { .Right } else { .Left } } else { look.side }
         for (key, to) in [("alignleft", Flush.Left), ("aligncenter", Flush.Center), ("alignright", Flush.Right)] { out.push(does(key, key, .Side { to: to }, side == to)) }
     }
+    out.push(said("room", "", 8.0))
     let inks: Vec<(u32, str)> = [(INKS[n], INK_NAMES[n].clone()) for n in 0..INKS.len()]
     colours(mut out, inks, look.rgb)
     out
@@ -103,7 +107,7 @@ fn word_parts(s: State, look: Wording) -> Vec<Part> {
 
 fn stroke_parts(s: State, look: Stroke, closed: bool) -> Vec<Part> {
     let out: Vec<Part> = []
-    if closed { out.push(.Word { key: "outline", text: "Outline", msg: .Pdf { act: .Outline }, main: look.outline }) }
+    if closed { out.push(.Check { key: "outline", text: "Outline", msg: .Pdf { act: .Outline }, on: look.outline }) }
     if look.outline || !closed {
         colours(mut out, strokes(), look.rgb)
         out.push(does("thinner", "less", .Thick { up: false }, false))
@@ -112,7 +116,7 @@ fn stroke_parts(s: State, look: Stroke, closed: bool) -> Vec<Part> {
     }
     if closed {
         out.push(.Split)
-        out.push(.Word { key: "filled", text: "Fill", msg: .Pdf { act: .Fill { rgb: if look.fill.is_some() { .None } else { .Some(0xffffff) } } }, main: look.fill.is_some() })
+        out.push(.Check { key: "filled", text: "Fill", msg: .Pdf { act: .Fill { rgb: if look.fill.is_some() { .None } else { .Some(0xffffff) } } }, on: look.fill.is_some() })
         if look.fill is .Some(now) { colours(mut out, fills(), now, true) }
     }
     out
@@ -124,7 +128,7 @@ pub fn next_parts(s: State, room: f32) -> Vec<Part> {
         let wide = std.f32.clamp((room - 330.0) / 2.0, 80.0, 180.0)
         return [
             .Field { key: "t", hint: "Find", text: w.find.clone(), w: wide, what: .SwapFind }, .Field { key: "by", hint: "Replace with", text: w.by.clone(), w: wide, what: .SwapBy }
-            .Word { key: "case", text: "Match case", msg: .Pdf { act: .Case }, main: w.case }, .Word { key: "whole", text: "Whole words", msg: .Pdf { act: .Whole }, main: w.whole }
+            .Check { key: "case", text: "Match case", msg: .Pdf { act: .Case }, on: w.case }, .Check { key: "whole", text: "Whole words", msg: .Pdf { act: .Whole }, on: w.whole }
             named("all", "Replace all", .Pdf { act: .ReplaceAll })
         ]
     }
@@ -144,7 +148,7 @@ pub fn next_parts(s: State, room: f32) -> Vec<Part> {
 /// What a click does comes first to go when there's no room for all.
 priv fn say_hint(mut out: Vec<Part>, hint: str, room: f32) {
     let wide = wide_of_word(hint)
-    if hint != "" && parts_w(out) + wide + 17.0 <= room + 16.0 { if out.len() > 0 { out.push(.Split) }; out.push(said("hint", hint, wide)) }
+    if hint != "" && parts_w(out) + wide + 17.0 <= room + 16.0 { out.push(said("hint", hint, wide)) }
 }
 
 /// The size its box shows: that of what's selected, or of what comes next.
@@ -176,7 +180,7 @@ pub fn stamp_parts(s: State, t: Stamp, room: f32) -> Vec<Part> {
             field = .Some(("Name", name.clone()))
             if kind == .Pick { rest.push(.Field { key: "c", hint: "Options, with commas between", text: choices.clone(), w: std.f32.clamp(room - 560.0, 90.0, 220.0), what: .Choices }) }
             for k in FIELD_KINDS { if k.0 == kind { rest.push(.Word { key: "kind", text: k.1.clone(), msg: .Pdf { act: .Kinds }, main: false }) } }
-            rest.push(.Word { key: "needed", text: "Required", msg: .Pdf { act: .Needed }, main: needed })
+            rest.push(.Check { key: "needed", text: "Required", msg: .Pdf { act: .Needed }, on: needed })
         }
     }
     let again = match t.kind { .Text { look, .. } => look.was.is_empty(), .Signature => true, _ => false }
