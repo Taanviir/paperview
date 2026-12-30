@@ -376,3 +376,35 @@ test "a deck tells what its slides are called" {
     let z = deck_of([(holder("title", "First &amp; last", "", ""), ""), ("${holder("sldNum", "7", "", "")}${holder("", "Plain", place_at(0, 0, 100, 50, ""), "")}", ""), ("", "")])
     assert opened(z)?.titles() == ["First & last", "Plain", ""]
 }
+
+/// The middle and the top of the last words that are `s`.
+priv fn middle_of(p: page.Page, s: str) -> (f64, f64) {
+    let out: (f64, f64) = (-1.0, -1.0)
+    for x in p.spans { if x.text == s { out = (x.x + x.w / 2.0, x.y) } }
+    out
+}
+
+test "a chart's table has the figures under their categories" {
+    provide { layout.FontFiles.None } {
+        let table = "<c:dTable><c:showHorzBorder val='1'/><c:showOutline val='1'/><c:showKeys val='1'/></c:dTable>"
+        for way in ["col", "bar"] {
+            let doc = page.Doc {}
+            let p = drawn(chart_deck("<c:barChart><c:barDir val='$way'/><c:ser><c:tx><c:v>Sales</c:v></c:tx><c:cat>${numbers_xml("General", ["71", "72", "73"])}</c:cat><c:val>${numbers_xml("0.00", ["1", "2.25", "3"])}</c:val></c:ser>$IDS</c:barChart>$PLAIN_AXES$table"), 0, mut doc)?
+            let (x, y) = middle_of(p, "2.25")
+            assert x > 0.0 && middle_of(p, "1.00").0 < x && middle_of(p, "3.00").0 > x && middle_of(p, "Sales").0 < middle_of(p, "1.00").0
+            if way == "col" { assert near(middle_of(p, "72").0, x) && middle_of(p, "72").1 < y }
+        }
+    }
+}
+
+test "a soft edge and a reflection fade" {
+    provide { layout.FontFiles.None } {
+        let fill = "<a:prstGeom prst='rect'/><a:solidFill><a:srgbClr val='000000'/></a:solidFill>"
+        let look = "<a:effectLst><a:reflection stA='50000' endPos='50000' dist='127000' dir='5400000' sy='-100000' algn='bl'/><a:softEdge rad='127000'/></a:effectLst>"
+        let doc = page.Doc {}
+        let p = drawn(deck_of([(holder("", "", place_at(100, 100, 100, 100, "$fill$look"), ""), "")]), 0, mut doc)?
+        let masks: u64 = 0
+        for op in p.ops { if op is .Mask { masks += 1 } }
+        assert masks == 3
+    }
+}

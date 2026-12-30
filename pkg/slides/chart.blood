@@ -457,17 +457,22 @@ priv fn put_legend(mut d: Deck, mut s: Scene, size: (f64, f64), legend: At, entr
         let x = if one_row { spread[i] } else { box.l + col_w * (i % columns).to_f64() }
         let y = top + row_h / 2.0
         if i % columns == columns - 1 { top += row_h }
-        if entries[i].bar {
-            let box_w = std.f64.min(key, em * 0.55)
-            let q = Canvas { x: x + (key - box_w) / 2.0, y: y - box_w / 2.0, w: box_w, h: box_w }
-            let _ = put_fill(rect_cmds(q.x, q.y, box_w, box_w), .NonZero, entries[i].fill, q, .Plain, mut sh.out)
-            if entries[i].line is .Some(l) { put_line(rect_cmds(q.x, q.y, box_w, box_w), Line { w: std.f64.min(l.w, 1.5), ..l.clone() }, q, mut sh.out) }
-        } else {
-            if entries[i].line is .Some(l) { put_line([.Move { x, y }, .Line { x: x + key, y }], l, back, mut sh.out) }
-            put_mark(entries[i].mark, std.f64.min(em * 0.45, 7.0), entries[i].fill, .None, x + key / 2.0, y, mut sh.out)
-        }
+        put_key(entries[i], x, y, key, em, mut sh)
         put_label(entries[i].label, x + key + gap, y - entries[i].label.h / 2.0, mut s, mut sh.out)
     }
+}
+
+/// How a series is drawn, `key` wide with its middle at `y`.
+priv fn put_key(e: Entry, x: f64, y: f64, key: f64, em: f64, mut sh: Sheet) {
+    if !e.bar {
+        if e.line is .Some(l) { put_line([.Move { x, y }, .Line { x: x + key, y }], l, Canvas { x, y, w: key, h: 1.0 }, mut sh.out) }
+        put_mark(e.mark, std.f64.min(em * 0.45, 7.0), e.fill, .None, x + key / 2.0, y, mut sh.out)
+        return
+    }
+    let side = std.f64.min(key, em * 0.55)
+    let q = Canvas { x: x + (key - side) / 2.0, y: y - side / 2.0, w: side, h: side }
+    let _ = put_fill(rect_cmds(q.x, q.y, side, side), .NonZero, e.fill, q, .Plain, mut sh.out)
+    if e.line is .Some(l) { put_line(rect_cmds(q.x, q.y, side, side), Line { w: std.f64.min(l.w, 1.5), ..l.clone() }, q, mut sh.out) }
 }
 
 /// What to write on a point, or nothing, and how it is placed and set.
@@ -673,18 +678,25 @@ priv fn draw_plot(mut d: Deck, mut s: Scene, mut b: layout.Book, mut c: Chart, a
             match c.axes[i].side { "l" => { q.l += room }, "r" => { q.r -= room }, "t" => { q.t += room }, _ => { q.b -= room } }
         }
     }
+    // A table under the plot has the categories over its columns. Under bars that lie down it stands apart.
+    let figures = figures_of(mut d, mut s, mut b, c, area, box, mut sh)
+    let below: f64 = 0.0
+    if figures is .Some(kept) {
+        let f = kept.clone()
+        if across { below = box.b - q.b + near } else if !inner { q.l = std.f64.max(q.l, box.l + f.side) }
+        set_figures(mut b, c, category_texts(d, c, c.groups[0].cat), if across { box.r - box.l - f.side } else { q.r - q.l }, mut f)
+        if figures_h(f) > (box.b - box.t) * 0.6 { figures = .None } else {
+            if !inner { q.b = std.f64.max(q.b - figures_h(f) - (if across { near } else { 0.0 }), box.t) }
+            figures = .Some(f)
+        }
+    }
     // Category labels depend on how wide the plot came out.
     for i in used {
         if c.axes[i].values || c.axes[i].gone || attr_is(d, kid(d, c.axes[i].node, "tickLblPos"), "val", "none") { continue }
+        if figures.is_some() && !across && i == c.groups[0].cat { continue }
         let n = count_on(c, i)
         let st = text_look(mut d, mut s, sh, c.axes[i].node, "")
-        let texts: Vec<str> = []
-        for x in c.series { if c.groups[x.group].cat == i && x.cats.len() > 0 {
-            texts = x.cats.clone()
-            break
-        } }
-        if texts.len() == 0 { for k in 0..n { texts.push("${k + 1}") } }
-        if c.axes[i].format.len() > 0 && !on(d, kid(d, c.axes[i].node, "numFmt"), "sourceLinked", true) && c.axes[i].format != "General" { retext(d, c, i, mut texts) }
+        let texts = category_texts(d, c, i)
         let up = c.axes[i].side == "l" || c.axes[i].side == "r"
         let skip = std.num.max<u64>(sane(num_val(d, c.axes[i].node, "tickLblSkip", 1.0), 1.0, 10_000.0).to_u64(), 1)
         let slot = (if up { q.b - q.t } else { q.r - q.l }) / n.to_f64()
@@ -747,6 +759,19 @@ priv fn draw_plot(mut d: Deck, mut s: Scene, mut b: layout.Book, mut c: Chart, a
     sh.out.ops.push(.Restore)
     for i in used { put_axis(mut d, mut s, mut b, c, i, p, labels[i], turns[i], titles[i], line_ink, box, mut sh) }
     for x in tags { put_label(x.0, x.1, x.2, mut s, mut sh.out) }
+    if figures is .Some(f) { if across { put_figures(d, mut s, f, box.l + f.side, p.y + p.h + below, box.r - box.l - f.side, mut sh) } else { put_figures(d, mut s, f, p.x, p.y + p.h, p.w, mut sh) } }
+}
+
+/// What the categories of an axis are called.
+priv fn category_texts(d: Deck, c: Chart, axis: u64) -> Vec<str> {
+    let texts: Vec<str> = []
+    for x in c.series { if c.groups[x.group].cat == axis && x.cats.len() > 0 {
+        texts = x.cats.clone()
+        break
+    } }
+    if texts.len() == 0 { for k in 0..count_on(c, axis) { texts.push("${k + 1}") } }
+    if c.axes[axis].format.len() > 0 && !on(d, kid(d, c.axes[axis].node, "numFmt"), "sourceLinked", true) && c.axes[axis].format != "General" { retext(d, c, axis, mut texts) }
+    texts
 }
 
 /// Points of a date axis stand as far apart as their dates.

@@ -73,6 +73,8 @@ priv struct Frame {
     apart: bool = false
     alpha: u32 = 255
     blend: page.Blend = page.Blend.Normal
+    // The layer on top is its mask.
+    masked: bool = false
 }
 
 priv struct Painter {
@@ -406,6 +408,44 @@ priv fn group_start(mut pt: Painter, alpha: f64, blend: page.Blend, apart: bool)
     pt.frames.push(f)
 }
 
+/// What follows in the innermost group is its mask, on a layer of its own.
+priv fn mask_start(mut pt: Painter) {
+    let n = pt.frames.len()
+    while n > 0 && !pt.frames[n - 1].group { n -= 1 }
+    if n == 0 || pt.frames[n - 1].masked { return }
+    let f = pt.frames[n - 1]
+    drop_masks(mut pt, f.masks)
+    pt.frames.truncate(n)
+    pt.st = State { mask: -1, ..f.st }
+    let w = pt.layers[pt.layers.len() - 1].w
+    let len = if f.apart { w * (f.st.clip.y1 - f.st.clip.y0).to_u64() * 4 } else { 0 }
+    if !f.apart || pt.layer_bytes + len > MAX_LAYER_BYTES {
+        pt.st.clip.x1 = pt.st.clip.x0
+        return
+    }
+    pt.layer_bytes += len
+    pt.layers.push(Layer { x0: f.st.clip.x0, y0: f.st.clip.y0, w, px: Vec.filled<u8>(len, 0), used: Box4 { x0: 0, y0: 0, x1: 0, y1: 0 } })
+    pt.frames[n - 1].masked = true
+}
+
+/// Leaves of the layer under the top one what the top one says, and drops that.
+priv fn mask_end(mut pt: Painter) {
+    let popped = try pt.layers.pop()
+    let .Ok(mask) = move popped else { return }
+    pt.layer_bytes -= mask.px.len()
+    let k = pt.layers.len() - 1
+    let b = pt.layers[k].used
+    if is_void(b) { return }
+    for y in b.y0..b.y1 {
+        let o = offset_in(mask, b.x0, y)
+        for i in o..o + (b.x1 - b.x0).to_u64() * 4 {
+            let p = i - i % 4
+            let light = (mask.px[p].to_u32() * 77 + mask.px[p + 1].to_u32() * 150 + mask.px[p + 2].to_u32() * 29 + 128) / 256
+            pt.layers[k].px[i] = div255(pt.layers[k].px[i].to_u32() * light).to_u8()
+        }
+    }
+}
+
 /// Closes the innermost open group, and any saves left open in it. False if there is none.
 priv fn group_end(mut pt: Painter, mut k: Kit) -> bool {
     let n = pt.frames.len()
@@ -415,6 +455,7 @@ priv fn group_end(mut pt: Painter, mut k: Kit) -> bool {
     let f = pt.frames[n - 1]
     leave(mut pt, f)
     if !f.apart { return true }
+    if f.masked { mask_end(mut pt) }
     let popped = try pt.layers.pop()
     let .Ok(top) = move popped else { return true }
     pt.layer_bytes -= top.w * (f.st.clip.y1 - f.st.clip.y0).to_u64() * 4
@@ -465,6 +506,8 @@ priv fn groups_apart(ops: [page.Op]) -> Vec<bool> {
             if blends && open.len() > 0 { out[open[open.len() - 1]] = true }
             open.push(out.len())
             out.push(blends || alpha < 1.0)
+        } else if op is .Mask && open.len() > 0 {
+            out[open[open.len() - 1]] = true
         } else if op is .GroupEnd && open.len() > 0 {
             open.truncate(open.len() - 1)
         }
@@ -573,6 +616,7 @@ priv fn draw(mut pt: Painter, p: page.Page, doc: page.Doc, mut faces: Faces) {
                 group_start(mut pt, alpha, blend, apart[group])
                 group += 1
             }
+            .Mask => mask_start(mut pt)
             .GroupEnd => { let _ = group_end(mut pt, mut faces.kit) }
             _ => if !is_void(pt.st.clip) { mark(mut pt, op, doc, mut faces) }
         }

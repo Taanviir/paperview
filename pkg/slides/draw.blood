@@ -209,6 +209,12 @@ priv fn themed_fill(mut d: Deck, t: Theme, r: At) -> Fill {
 }
 
 priv fn put_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame, shared: Shared) needs { layout.FontFiles } {
+    let from = s.page.ops.len()
+    if draw_shape(mut d, mut s, mut b, a, f, shared) is .Some((mirror, p)) { put_reflection(d, mirror, p, from, mut s.page) }
+}
+
+/// Answers what says how the shape is reflected, if it is.
+priv fn draw_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame, shared: Shared) -> Option<(At, Placement)> needs { layout.FontFiles } {
     let models = models_of(d, s, a)
     let looks: Vec<At> = []
     for m in models { looks.push(kid(d, m, "spPr")) }
@@ -223,12 +229,12 @@ priv fn put_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame
             break
         }
     }
-    if !there(xfrm) { return }
+    if !there(xfrm) { return .None }
     let p = placement(d, xfrm, f)
 
     // A placeholder nobody filled in is not part of the show.
     let theme = s.theme.clone()
-    if holder && !picture && !has_text(d, body) && !there(fill_node(d, looks[0])) && !there(kid(d, looks[0], "ln")) { return }
+    if holder && !picture && !has_text(d, body) && !there(fill_node(d, looks[0])) && !there(kid(d, looks[0], "ln")) { return .None }
 
     // What a shape's own style says comes before what it inherits.
     let style = At {}
@@ -323,6 +329,7 @@ priv fn put_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame
     if there(glow) && (solid || line.is_some()) {
         if color_in(d, theme, glow, effect_ink) is .Some(color) { put_shadow(g.outlines, solid, if line is .Some(l) { l.w } else { 0.0 }, false, Shadow { color, blur: sane(points(d, glow, "rad", 0.0) * 2.0, 0.0, 200.0), dx: 0.0, dy: 0.0 }, mut own) }
     }
+    let bare = own.ops.len()
     if on(d, a, "useBgFill", false) && !there(fill_from) {
         if inverse_of(p.m) is .Some(back) {
             for o in g.outlines {
@@ -366,6 +373,7 @@ priv fn put_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame
     if line is .Some(l) {
         for o in g.outlines { if o.stroke { put_line(o.cmds.clone(), l, canvas, mut own) } }
     }
+    if solid { soften(g.outlines, sane(points(d, kid(d, effects, "softEdge"), "rad", 0.0), 0.0, 500.0), bare, mut own) }
     if own.ops.len() > 0 { merge(move own, p.m, mut s.page) }
 
     let link = kid2(d, props_of(d, a), "cNvPr", "hlinkClick")
@@ -376,7 +384,9 @@ priv fn put_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame
             s.page.links.push(page.Link { x: q.0, y: q.1, w: q.2, h: q.3, url })
         }
     }
-    if !has_text(d, body) { return }
+    let mirror = kid(d, effects, "reflection")
+    let reflected: Option<(At, Placement)> = if there(mirror) { .Some((mirror, p)) } else { .None }
+    if !has_text(d, body) { return reflected }
 
     let src = source_of(d, s, a, models, style, theme)
     let tm = text_matrix(p)
@@ -396,6 +406,7 @@ priv fn put_shape(mut d: Deck, mut s: Scene, mut b: layout.Book, a: At, f: Frame
         if side { box = Sides { r: p.h, b: p.w } }
     }
     put_text(mut d, mut s, mut b, body, src, box, tm)
+    reflected
 }
 
 /// Whether what lies under a fill shows. The shadow of a picture that is not a full box is left out.

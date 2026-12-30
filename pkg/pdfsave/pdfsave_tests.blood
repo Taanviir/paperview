@@ -38,6 +38,7 @@ priv fn picture_at(p: page.Page) -> (f64, f64, f64, f64) {
     for op in p.ops {
         match op {
             .Save | .GroupStart { .. } => saved.push(m)
+            .Mask => {}
             .Restore | .GroupEnd => { m = saved.try_pop() ?? page.identity() }
             .Concat { m: more } => m = page.concat(m, more)
             .Image { m: own, .. } => {
@@ -164,6 +165,20 @@ test "text set in a face reads back from the PDF" {
         for s in back.spans { said.push(s.text) }
         assert said == "AB A"
         assert back.links.len() == 1 && back.links[0].url == "#page=1" && (back.links[0].y - 2.0).abs() < 0.01
+    }
+}
+
+priv fn square(x: f64, c: svg.Rgba8) -> page.Op { .Fill { cmds: [.Move { x, y: 0.0 }, .Line { x: x + 10.0, y: 0.0 }, .Line { x: x + 10.0, y: 20.0 }, .Line { x, y: 20.0 }, .Close], rule: .NonZero, paint: .Solid { color: c } } }
+
+test "a masked group fades in the PDF as on the screen" {
+    provide { std.tasks.PoolTasks } {
+        let ops: Vec<page.Op> = [.GroupStart { alpha: 1.0, blend: .Normal }, square(0.0, svg.rgba(0, 0, 0, 255)), square(10.0, svg.rgba(0, 0, 0, 255)), .Mask, square(0.0, svg.rgba(255, 255, 255, 255)), .GroupEnd]
+        let f = pdfpage.File.open(from_pages(page.Doc { pages: [page.Page { w: 20.0, h: 20.0, ops: move ops }] }, paint.Faces.new(), Extras {}), "")?
+        let doc = page.Doc {}
+        let back = f.page(0, mut doc)?
+        let faces = paint.Faces.new()
+        let b = paint.render(back, doc, mut faces, 1.0, 0, .None)?
+        assert b.rgba[(5 * 20 + 5) * 4] < 10 && b.rgba[(5 * 20 + 15) * 4] > 245
     }
 }
 
