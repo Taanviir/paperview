@@ -1,5 +1,5 @@
 /// Blurs and soft shadows. A filter is taken as copies of the element laid over each other: each may be
-/// moved, blurred and in one colour. Any other effect is left out.
+/// moved, blurred and in one colour. What that can't say is worked out in pixels.blood.
 namespace svgpage
 
 /// A copy of what's filtered.
@@ -164,8 +164,10 @@ fn Art.filtered(mut a: Art, n: u32, name: str, filter: str, look: Look, mut book
     let own = a.ids.get_cloned(id_in(filter))
     let shorthand = !filter.trim().starts_with("url(")
     let found: Option<Vec<Copy>> = if shorthand { short_copies(filter, look) } else if own is .Some(f) && a.nodes[f.to_u64()].name == "filter" { a.copies(f, look, box) } else { .None }
-    let .Some(all) = found else { return false }
-    let any = false
+    let pixels = !shorthand && match own { .Some(f) => a.nodes[f.to_u64()].name == "filter" && !a.as_copies(f), .None => false }
+    if found is .None && !pixels { return false }
+    let all = found ?? [Copy {}]
+    let any = pixels
     for c in all { if !c.plain() { any = true } }
     if !any || a.deep + 8 >= MAX_NESTED || a.doc.images.len() > 200 { return false }
     // Nothing shows outside the filter's own frame.
@@ -204,6 +206,7 @@ fn Art.filtered(mut a: Art, n: u32, name: str, filter: str, look: Look, mut book
     a.body(n, name, look, mut book)
     a.deep -= 8
     let drawn = std.mem.replace(mut a.out, before)
+    if pixels { if own is .Some(f) { if a.put_worked(f, look, box, drawn, (x, y, w, h), zoom, !even, mut book) { a.out.ops.push(.Restore); return true } } }
     for c in all {
         if c.alpha <= 0.0 { continue }
         if c.flat { let ink = c.ink ?? svg.rgba_black(); a.out.ops.push(.Fill { cmds: box_path(x, y, w, h), rule: .NonZero, paint: .Solid { color: faded(svg.Rgba8 { a: 255, ..ink }, c.alpha) } }); continue }

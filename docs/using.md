@@ -29,7 +29,7 @@ Videos and sounds in slides have a play sign. Click one and it opens in the play
 
 Paperview colours code in about 45 languages, LaTeX, Pug, Clojure and Erlang among them, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
 
-Moving GIF, WebP and PNG pictures play. In an SVG, effects other than blurs and shadows are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
+Moving GIF, WebP and PNG pictures play. In an SVG, lighting, tile and sharpening effects are left out. Pictures and PDFs with a colour profile, such as iPhone photos, show the colours they were saved with.
 
 Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Markdown, and 2 MB of a type Paperview doesn't know. Files over 1 GB don't open, except videos and music.
 
