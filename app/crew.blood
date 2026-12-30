@@ -52,7 +52,7 @@ pub enum Done {
     Whole { path: str, turn: u64, picture: Option<image.Image> }
     Page { page: Painted }
     Sheet { path: str, which: u64, turn: u64, bits: Option<paint.Bitmap> }
-    Copied { to: str, good: bool }
+    Copied { to: str, why: str }
     Changed { news: News }
     Said { said: Said }
     Found { run: u64, files: Vec<str>, last: bool }
@@ -150,29 +150,27 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
                 .Git { run: run, here: here, repos: repos }
             }
             .Unpack { zip, file, to } => .Unpacked { zip: zip.clone(), to: to.clone(), wrong: unpack(zip, file, to) }
-            .Copy { what } => .Copied { to: what.to.clone(), good: write_copy(what, places) }
+            .Copy { what } => .Copied { to: what.to.clone(), why: write_copy(what, places) }
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
             .Sheet { path, i, which, sharp, turn } => { let same = match paper { .Some(q) => q.path == path, .None => false }; let p = if same { paint_page(mut paper, places, path, i, sharp, turn) } else { paint_page(mut other, places, path, i, sharp, turn) }; .Sheet { path: path.clone(), which: which, turn: turn, bits: std.mem.take(mut p.bits) } }
-            .Arrange { files, takes, whole, to } => .Copied { to: to.clone(), good: put_together(files, takes, whole, to) }
+            .Arrange { files, takes, whole, to } => .Copied { to: to.clone(), why: put_together(files, takes, whole, to) }
             .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, turn, share) }
         }
         let _ = done.try_send(move out)
     }
 }
 
-/// A file that was changed since its pages were shown isn't what the user arranged.
-priv fn put_together(files: Vec<(str, str)>, takes: Vec<pdfsave.Take>, whole: bool, to: str) -> bool needs { std.sys.Fs } {
+/// What went wrong, or "". A file that was changed since its pages were shown isn't what the user arranged.
+priv fn put_together(files: Vec<(str, str)>, takes: Vec<pdfsave.Take>, whole: bool, to: str) -> str needs { std.sys.Fs } {
     let all: Vec<Vec<u8>> = []
-    for f in files {
-        if f.1 != "" && stamp_of(f.0) != f.1 { return false }
-        let b: Option<Vec<u8>> = try std.sys.Fs.read(f.0)
-        let .Some(x) = b else { return false }
-        all.push(x.clone())
-    }
-    let made: Option<Vec<u8>> = try pdfsave.arrange(all, takes, whole)
-    let .Some(m) = made else { return false }
-    let done: Option<()> = try std.sys.Fs.write_atomic(to, m.view_of())
-    done.is_some()
+    try {
+        for f in files {
+            if f.1 != "" && stamp_of(f.0) != f.1 { return "${f.0} was changed meanwhile" }
+            all.push(std.sys.Fs.read(f.0)?)
+        }
+        std.sys.Fs.write_atomic(to, pdfsave.arrange(all, takes, whole)?.view_of())?
+        ""
+    } catch { std.sys.IoError { kind, path } => "$kind: $path", e => "$e" }
 }
 
 /// What went wrong, or nothing.

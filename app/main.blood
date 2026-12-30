@@ -101,7 +101,7 @@ priv fn release(mut r: ui.app.Runner<Win, Msg>, id: ui.ImageId) needs { ui.Windo
     let _ = r.with_window(.Main, { mut w => w.release_image(id) })
 }
 
-priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, path: str, password: str, how: How, move ready: Option<Opened>) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let gone = match changed_file(s, path) { .Some(f) => f.kind == .Deleted, .None => false }
     try {
         if gone {} else if std.sys.Fs.stat(path)?.kind == .Dir {
@@ -134,6 +134,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     if kind_of(path) == .Web && !pages { stand.web_code = true }
     let o = match move ready { .Some(x) => x, .None => open_file(move stand, Desk { places: desk.places.clone(), library: desk.library.clone() }, path, password) }
     o.give(mut s, mut desk)
+    if s.why != "" { log_trouble(mut s, path, "open", s.why) }
     s.paging = .None
     s.side_over = false
     // The headings' tab takes some of the list's room.
@@ -159,7 +160,7 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
                     s.what = .Picture
                     s.signable = true
                 }
-                .None => s.note = "${base_name(path)} isn't a picture Paperview can read."
+                .None => {}
             }
         }
         .Web if !s.web_code && pages => {
@@ -542,11 +543,18 @@ priv fn go_to(mut s: State, given: str, and_cards: bool) needs { std.sys.Fs } {
     if and_cards { s.todo.push(.Browse { dir: dir.clone() }) }
 }
 
+/// Says why a file couldn't be shown beside the open one, or `other` when it's fine by itself.
+priv fn tell_trouble(mut s: State, desk: Desk, path: str, other: str) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, winshell.Pictures, winshell.Programs } {
+    let o = open_file(stand_in(s, path), Desk { places: desk.places.clone(), library: desk.library.clone() }, path, "")
+    s.toast = if o.s.note == "" { other.clone() } else { o.s.note.clone() }
+    if o.s.why != "" { log_trouble(mut s, path, "open", o.s.why) }
+}
+
 /// Reads a file to lay it out beside the open one. None when it can't be shown there.
 priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: Desk, path: str, move o: State) -> Option<State> needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost, winshell.Pictures } {
     second.clear()
     let bytes: Option<std.bytes.Bytes> = try std.sys.Fs.read_regular_bounded(path, MAX_FILE)
-    let .Some(b) = move bytes else { s.toast = "Couldn't read ${base_name(path)}."; return .None }
+    let .Some(b) = move bytes else { return .None }
     let ok: Option<()> = match kind_of(path) {
         .Word => try second.open_word(mut o, b.into_vec())
         .Pdf => try second.open_pdf(mut o, b.into_vec(), "")
@@ -571,7 +579,7 @@ priv fn read_beside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut second: De
 }
 
 /// Shows a second file beside the open one, each by itself.
-priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Pictures } {
+priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str) needs { winshell.Programs, std.sys.Env, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, ui.WindowHost, media.Player, webview.Host, winshell.Pictures } {
     if s.compare.is_some() { end_compare(mut s) }
     shut_aside(mut s)
     // Two files need the room more than the list does.
@@ -588,7 +596,7 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
                 o.copied_n = s.copied_n
                 let laid = lay_letter(mut o)
                 s.copied_n = o.copied_n
-                let .Some(page) = laid else { s.toast = "${base_name(path)} isn't an email Paperview can read."; return }
+                let .Some(page) = laid else { tell_trouble(mut s, desk, path, "${base_name(path)} can only be shown by itself."); return }
                 at = page
             }
             let h = webview.Host.open(0, at)?
@@ -607,11 +615,11 @@ priv fn start_aside(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk
         } catch { _ => { s.toast = "${base_name(path)} can't be played."; return } }
     } else if kind_of(path) == .Archive {
         o.pack = try read_pack(path)
-        if o.pack.is_none() { s.toast = "${base_name(path)} is damaged, or isn't a zip."; return }
+        if o.pack.is_none() { tell_trouble(mut s, desk, path, "${base_name(path)} can only be shown by itself."); return }
         s.beside.push(move o)
     } else {
         second.share_fonts(desk)
-        let .Some(x) = read_beside(mut s, mut r, mut second, path, move o) else { if s.toast == "" { s.toast = "${base_name(path)} can only be shown by itself." }; return }
+        let .Some(x) = read_beside(mut s, mut r, mut second, path, move o) else { tell_trouble(mut s, desk, path, "${base_name(path)} can only be shown by itself."); return }
         x.signable = false
         s.beside.push(move x)
     }
@@ -649,12 +657,12 @@ priv fn do_aside(mut s: State, mut second: Desk) needs { std.tasks.Tasks, std.sy
 }
 
 /// Lays another file out beside the open one and marks the words that differ.
-priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>) needs { winshell.Programs, std.sys.Clock, std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
     shut_aside(mut s)
     end_compare(mut s)
     let stand = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
     let got = read_beside(mut s, mut r, mut second, path, move stand)
-    let .Some(o) = move got else { if s.toast == "" { s.toast = "${base_name(path)} can't be compared." }; return }
+    let .Some(o) = move got else { tell_trouble(mut s, desk, path, "${base_name(path)} can't be compared."); return }
     if o.table.is_some() != s.table.is_some() { s.toast = "${base_name(path)} can't be compared."; return }
     if s.what != .Picture { for i in 0..s.doc.pages.len() { desk.words(mut s, i) } }
     if o.what != .Picture { for i in 0..o.doc.pages.len() { second.ready(mut o, i) } }
@@ -722,7 +730,7 @@ priv struct Crew {
     runs: Vec<IconRun> = []
     previews: Vec<(str, Option<image.Image>)> = []
     asked: str = ""
-    copied: Option<(str, bool)> = .None
+    copied: Option<(str, str)> = .None
     unpacked: Option<(str, str, str)> = .None
     history: Vec<HistorySaid> = []
     news: Vec<News> = []
@@ -882,7 +890,7 @@ priv fn Crew.take(mut c: Crew, move d: Done) {
         .Preview { path, picture } => c.previews.push((path, move picture))
         .Page { page } => c.pages.push(move page)
         .Sheet { path, which, turn, bits } => c.sheets.push((path, which, turn, move bits))
-        .Copied { to, good } => c.copied = .Some((to, good))
+        .Copied { to, why } => c.copied = .Some((to, why))
         .History { said } => c.history.push(move said)
         .Unpacked { zip, to, wrong } => c.unpacked = .Some((zip, to, wrong))
         .Said { said } => c.said.push(move said)
@@ -1872,7 +1880,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if crew.search(mut s, jobs, walk, dig) { r.invalidate(.Main) }
         show_previews(mut s, mut r, mut crew)
-        if std.mem.take(mut crew.copied) is .Some(c) { copied(mut s, c.0, c.1); r.invalidate(.Main); r.wake_now() }
+        if std.mem.take(mut crew.copied) is .Some(c) { if c.1 != "" { log_trouble(mut s, c.0, "write", c.1) }; copied(mut s, c.0, c.1 == ""); r.invalidate(.Main); r.wake_now() }
         for said in move std.mem.take(mut crew.history) {
             r.invalidate(.Main)
             r.wake_now()

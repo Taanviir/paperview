@@ -1,0 +1,39 @@
+namespace paperview
+
+test "a file that can't be shown says what's wrong with it" {
+    provide { std.sys.MemFs, winshell.Pictures.Memory, winshell.Programs.None, std.tasks.PoolTasks } {
+        let zip = zipped([("word/other.xml", "<a/>")])?
+        let files: Vec<(str, Vec<u8>, str)> = [
+            ("/empty.docx", [], "is empty."),
+            ("/zeros.pdf", Vec.zeroed_u8(5000), "holds nothing but zeros. Copy or download it again."),
+            ("/page.pdf", std.slice.to_vec(b"\r\n<!DOCTYPE html><html><body>Sign in</body></html>"), "is a web page, not a PDF. The download may have failed."),
+            ("/half.docx", std.slice.to_vec(zip.view_of()[0..zip.len() - 30]), "is cut short. Copy or download it again."),
+            ("/pdf.pptx", std.slice.to_vec(b"%PDF-1.7\n1 0 obj\n%%EOF"), "is a PDF under the wrong name, not a presentation."),
+            ("/other.docx", zip.clone(), "isn't a Word document Paperview can read."),
+            ("/old.docx", std.slice.to_vec(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1 old"), "is an older Office file under the wrong name, not a Word document."),
+            ("/bad.png", std.slice.to_vec(b"\x89PNG\r\n\x1a\nnothing"), "isn't a picture Paperview can read."),
+            ("/bad.zip", std.slice.to_vec(b"hello there"), "is damaged, or isn't a zip."),
+        ]
+        for (path, bytes, say) in files {
+            std.sys.Fs.write(path, bytes.clone())?
+            let o = open_file(State {}, Desk {}, path, "")
+            assert o.s.note == "${base_name(path)} $say"
+            assert o.s.why.contains("${bytes.len()} bytes") || bytes.is_empty()
+        }
+        let o = open_file(State {}, Desk {}, "/gone.docx", "")
+        assert o.s.note == "gone.docx isn't there any more. It may have been moved or deleted."
+    }
+}
+
+test "the problem log says why, and starts again when it's full" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        let s = State {}
+        log_trouble(mut s, "/d/a.docx", "open", "Malformed. 12 bytes, starting 504b")
+        log_trouble(mut s, "/d/b.pdf", "open", "NotPdf. 3 bytes, starting 616263")
+        let said = std.sys.Fs.read_text(log_file())?
+        assert s.has_log && said.contains("couldn't open /d/a.docx\r\nMalformed. 12 bytes") && said.contains("/d/b.pdf")
+        std.sys.Fs.write(log_file(), Vec.filled<u8>(300000, 'x'))?
+        log_trouble(mut s, "/d/c.pdf", "open", "NotPdf")
+        assert std.sys.Fs.read_text(log_file())?.len() < 200 && std.sys.Fs.exists(log_file().replace(".log", " (older).log"))?
+    }
+}

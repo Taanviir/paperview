@@ -281,7 +281,7 @@ Then `paperview .` opens the current folder, and `paperview contract.docx` opens
 
 ## If it crashes
 
-Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. **Problem log** in Settings shows what happened. The log stays on your PC, but it can contain file names.
+Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. **Problem log** in Settings shows what happened. It also says why a file wouldn't open or save. The log stays on your PC, but it can contain file names.
 
 What you hadn't saved comes back when you open the file again: text you typed, signatures, what you filled in, and changes to a PDF's pages. At most the last few seconds are missing. This doesn't work for a file from a zip or an email.
 
