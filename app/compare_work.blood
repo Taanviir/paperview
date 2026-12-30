@@ -1,0 +1,81 @@
+/// Comparing PDFs away from the window, as a long one takes seconds to read.
+namespace paperview
+
+/// One of two documents: a PDF still to be read, or the words of another kind of file.
+pub struct Side { path: str = "", password: str = "", turn: u64 = 0, known: Option<Words> = .None }
+
+/// What a comparison came to. `why` says why it couldn't be done.
+pub struct Compared { pub run: u64, pub mine: Vec<Read> = [], pub theirs: Vec<Read> = [], pub hunks: Vec<Hunk> = [], pub why: str = "" }
+
+/// The words and links of a page.
+pub struct Read { pub spans: Vec<page.Span>, pub links: Vec<page.Link> }
+
+fn side_of(s: State, d: Desk) -> Side { if s.what == .Pages { Side { path: s.path.clone(), password: d.secret(), turn: s.turn } } else { Side { known: .Some(words_in(s.doc)) } } }
+
+/// None when it isn't wanted any more.
+fn compare_sides(run: u64, mine: Side, theirs: Side, mine_old: bool, made: std.sync.Mutex<Made>) -> Option<Compared> needs { std.sys.Fs, std.tasks.Tasks } {
+    let out = Compared { run: run }
+    let a = words_of_side(mine, run, made, mut out.mine)
+    let b: Option<Words> = if a.is_some() { words_of_side(theirs, run, made, mut out.theirs) } else { .None }
+    if made.with({ mut m => m.comparing != run }) { return .None }
+    let .Some(x) = a else { out.why = "${base_name(mine.path)} can't be read."; return .Some(move out) }
+    let .Some(y) = b else { out.why = "${base_name(theirs.path)} can't be read."; return .Some(move out) }
+    out.hunks = if mine_old { hunks_of(x, y) } else { hunks_of(y, x) }
+    .Some(move out)
+}
+
+/// None when the file can't be read.
+priv fn words_of_side(side: Side, run: u64, made: std.sync.Mutex<Made>, mut pages: Vec<Read>) -> Option<Words> needs { std.sys.Fs, std.tasks.Tasks } {
+    if side.known is .Some(w) { return .Some(Words { text: w.text.clone(), at: w.at.clone() }) }
+    pages = read_side(side, run, made)
+    if pages.is_empty() { return .None }
+    .Some(words_in(page.Doc { pages: [page.Page { w: 0.0, h: 0.0, spans: p.spans.clone() } for p in pages] }))
+}
+
+/// Every page of a PDF, in order.
+priv fn read_side(side: Side, run: u64, made: std.sync.Mutex<Made>) -> Vec<Read> needs { std.sys.Fs, std.tasks.Tasks } {
+    let parts = std.sync.Channel.unbounded<Done>()
+    read_words(side.path, side.password, side.turn, parts, made, run)
+    let got: Vec<(u64, Vec<Read>)> = []
+    loop {
+        let .Ok(d) = parts.try_recv() else { break }
+        if move d is .Words { from, pages, .. } { got.push((from, [Read { spans: p.0.clone(), links: p.1.clone() } for p in pages])) }
+    }
+    std.sync.Channel.release(move parts)
+    got.sort_by({ a, b => a.0.cmp(b.0) })
+    let out: Vec<Read> = []
+    for g in move got { for p in move g.1 { out.push(move p) } }
+    out
+}
+
+/// Marks what the crew found, if that comparison is still open.
+pub fn take_compared(mut s: State, mut desk: Desk, move x: Compared) {
+    let .Some(c) = std.mem.take(mut s.compare) else { return }
+    if !c.busy || c.run != x.run { s.compare = .Some(move c); return }
+    if x.why != "" { s.compare = .Some(move c); end_compare(mut s); s.toast = x.why.clone(); return }
+    let old = c.open_is_old
+    desk.give_words(mut s, 0, [(p.spans.clone(), p.links.clone()) for p in x.mine])
+    fill_pages(mut s, x.mine)
+    s.differs.clear()
+    if s.beside.try_pop() is .Some(o) {
+        fill_pages(mut o, x.theirs)
+        for h in x.hunks {
+            if (if old { h.old } else { h.new }) is .Some(r) { s.differs.push(r) }
+            if (if old { h.new } else { h.old }) is .Some(r) { o.differs.push(r) }
+        }
+        s.beside.push(move o)
+    }
+    c.busy = false
+    c.hunks = std.mem.take(mut x.hunks)
+    // Whoever has read on meanwhile stays where they are.
+    let stays = c.scroll != s.scroll
+    s.compare = .Some(move c)
+    if !stays { go_hunk(mut s, 0) }
+}
+
+/// A page that hasn't been shown yet has no words.
+priv fn fill_pages(mut s: State, pages: Vec<Read>) {
+    for i in 0..std.num.min(pages.len(), s.doc.pages.len()) {
+        if s.doc.pages[i].spans.is_empty() { s.doc.pages[i].spans = pages[i].spans.clone(); s.doc.pages[i].links = pages[i].links.clone() }
+    }
+}

@@ -29,6 +29,8 @@ pub enum Job {
     Git { run: u64, exe: str, user: str, root: str, place: str, rules: Rules }
     /// The words of every page of the open PDF, for searching it.
     Words { path: str, password: str, turn: u64 }
+    /// What differs between two documents.
+    Compare { run: u64, mine: Side, theirs: Side, mine_old: bool }
     /// Page `i` of the open PDF or slides.
     Page { path: str, i: u64, sharp: f32, turn: u64 }
     /// A page as a small picture. `which` is its place in `Pages.all`.
@@ -55,6 +57,7 @@ pub enum Done {
     Page { page: Painted }
     /// The words of some pages, the first of which is `from`. None when the file couldn't be read.
     Words { path: str, turn: u64, from: u64, pages: Vec<(Vec<page.Span>, Vec<page.Link>)> }
+    Compared { what: Compared }
     Sheet { path: str, which: u64, turn: u64, bits: Option<paint.Bitmap> }
     Copied { to: str, why: str }
     Changed { news: News }
@@ -160,6 +163,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             .Unpack { zip, file, to } => .Unpacked { zip: zip.clone(), to: to.clone(), wrong: unpack(zip, file, to) }
             .Copy { what } => .Copied { to: what.to.clone(), why: write_copy(what, places) }
             .Words { path, password, turn } => { read_words(path, password, turn, done, made); continue }
+            .Compare { run, mine, theirs, mine_old } => { let .Some(x) = compare_sides(run, mine, theirs, mine_old, made) else { continue }; .Compared { what: move x } }
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
             .Sheet { path, i, which, sharp, turn } => { let same = match paper { .Some(q) => q.path == path, .None => false }; let p = if same { paint_page(mut paper, places, path, i, sharp, turn) } else { paint_page(mut other, places, path, i, sharp, turn) }; .Sheet { path: path.clone(), which: which, turn: turn, bits: std.mem.take(mut p.bits) } }
             .Arrange { files, takes, whole, to } => .Copied { to: to.clone(), why: put_together(files, takes, whole, to) }
@@ -170,7 +174,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
 }
 
 /// Parts of the PDF are read side by side, each with a copy of the file.
-priv fn read_words(path: str, password: str, turn: u64, done: std.sync.Channel<Done>, made: std.sync.Mutex<Made>) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn read_words(path: str, password: str, turn: u64, done: std.sync.Channel<Done>, made: std.sync.Mutex<Made>, run: u64 = 0) needs { std.sys.Fs, std.tasks.Tasks } {
     let got: Option<Vec<u8>> = try std.sys.Fs.read(path)
     let .Some(b) = got else { let _ = done.try_send(.Words { path: path.clone(), turn: turn, from: 0, pages: [] }); return }
     let next = std.sync.Atomic.new(0u64)
@@ -182,7 +186,7 @@ priv fn read_words(path: str, password: str, turn: u64, done: std.sync.Channel<D
             f.words_only = true
             loop {
                 let from = next.fetch_add(16, .Relaxed)
-                if from >= f.count() || !made.with({ mut m => m.reading == path }) { break }
+                if from >= f.count() || !made.with({ mut m => if run > 0 { m.comparing == run } else { m.reading == path } }) { break }
                 let pages: Vec<(Vec<page.Span>, Vec<page.Link>)> = []
                 let scrap = page.Doc {}
                 for i in from..std.num.min(from + 16, f.count()) {
