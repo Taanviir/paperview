@@ -711,6 +711,8 @@ pub struct State {
     pub moves: Vec<Vec<(str, str)>> = []
     /// The panel at the right. It shows when there's something to have in it.
     pub right: Right = .None
+    /// The one that was closed last, which is still seen going.
+    pub went: Right = .None
     pub sheet: Sheet = .None
     pub frame: winshell.Frame = winshell.Frame {}
     pub update: Update = .Unknown
@@ -1421,7 +1423,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if inside(s) { if std.mem.take(mut s.quick) is .Some(q) { q.inside = .None; s.quick = .Some(move q) } }
             else if s.quick.is_some() { s.quick = .None }
             else if s.sheet is .Keys { .. } { on(mut s, .Keys, mut cmds) }
-            else if info_shown(s) && info_room(s) == 0.0 && s.find.is_none() { s.right = .None }
+            else if info_shown(s) && info_room(s) == 0.0 && s.find.is_none() { shut_right(mut s) }
             else if panel_shown(s) && info_room(s) == 0.0 && s.find.is_none() { close_said(mut s) }
             else if s.side_over { s.side_over = false }
             else if s.sheet != .None { s.sheet = .None }
@@ -1440,7 +1442,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.aloud.is_some() { s.aloud = .None }
             else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
             else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
-            else if s.right == .Details { s.right = .None }
+            else if s.right == .Details { shut_right(mut s) }
             else if panel_shown(s) { close_said(mut s) }
             else if s.table is .Some(t) && s.compare.is_none() {
                 if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
@@ -2078,7 +2080,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FitToggle => zoom_to(mut s, 1.0, !s.fit)
         .ScrollX { dx } => { s.scroll_x += dx; settle(mut s) }
         .Pan { dx, dy } => { s.scroll_x += dx; s.scroll += dy; settle(mut s) }
-        .Info => { if presenting(s) { return }; if s.right == .Details { s.right = .None } else { open_right(mut s, .Details) }; settle(mut s) }
+        .Info => { if presenting(s) { return }; if s.right == .Details { shut_right(mut s) } else { open_right(mut s, .Details) }; settle(mut s) }
         .Present => {
             s.tip = .None
             if presenting(s) { leave_screen(mut s); return }
@@ -2267,6 +2269,8 @@ pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.over is .Sign(_)) { return
 pub enum Right { None, Details, Agents, Row }
 
 /// Takes the place of what was there. The row that was being read is let go of.
+pub fn shut_right(mut s: State) { s.went = s.right; s.right = .None }
+
 pub fn open_right(mut s: State, what: Right) {
     s.right = what
     if what == .Row { return }
