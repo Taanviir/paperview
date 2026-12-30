@@ -480,19 +480,7 @@ test "back goes on past a file that's gone, and leaves nothing to go forward to"
 /// Two pages, or more, as a file.
 priv fn pdf_of(n: u64) -> Vec<u8> { pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 } for _ in 0..n] }, paint.Faces.new(), pdfsave.Extras {}) }
 
-/// What the loop does for `.Reload`.
-priv fn read_again(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
-    keep_spot(mut s)
-    let path = s.path.clone()
-    let (front, sheet) = (std.mem.take(mut s.folder), s.sheet)
-    open_path(mut s, mut r, mut desk, path, "", How {}, .None)
-    s.folder = move front
-    s.sheet = sheet
-    back_to_spot(mut s)
-    if presenting(s) { show_presented(mut s) }
-}
-
-test "found: a file saved by another program takes away what the user was at" {
+test "a file saved by another program leaves the user at what they were at" {
     provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/a.pdf", pdf_of(5).view_of())?
@@ -501,43 +489,83 @@ test "found: a file saved by another program takes away what the user was at" {
         defer r.close()
         let s = State { win_w: 1100.0, win_h: 800.0, linux: true }
         let desk = Desk {}
+        let second = Desk {}
         open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
         // The find box, the tools for editing, and the dialog a signature's being drawn in.
         send(mut s, .FindOpen)
         send(mut s, .FindText { text: "rent" })
         send(mut s, .CheckDisk)
         assert s.todo.contains(Todo.CheckDisk)
-        read_again(mut s, mut r, mut desk)
-        assert s.find.is_none()
+        read_again(mut s, mut r, mut desk, mut second)
+        assert match s.find { .Some(f) => f.query == "rent", .None => false }
+        send(mut s, .FindClose)
+        // Turned pages stay turned, and the pages in rows stay in rows.
+        turn(mut s, mut r, mut desk, 1)
+        open_pages(mut s, mut desk)
+        read_again(mut s, mut r, mut desk, mut second)
+        assert s.turn == 1 && pages_shown(s)
+        drop_pages(mut s)
+        turn(mut s, mut r, mut desk, 3)
         send(mut s, .EditToggle)
         assert s.pdf.on
-        read_again(mut s, mut r, mut desk)
-        assert !s.pdf.on
+        send(mut s, .Pdf { act: .Pick { tool: .Box } })
+        read_again(mut s, mut r, mut desk, mut second)
+        assert s.pdf.on && s.pdf.tool == .Box
         send(mut s, .Sign)
         send(mut s, .PadPoint { x: 5.0, y: 5.0, down: true })
         s.todo.clear()
         send(mut s, .CheckDisk)
         assert s.todo == [Todo.CheckDisk]
-        read_again(mut s, mut r, mut desk)
+        read_again(mut s, mut r, mut desk, mut second)
         // The signature's dialog and what's drawn in it stay, until it's about another file.
         assert s.over is .Sign(p) && p.strokes.len() == 1
         let other = "/d/a.py"
         open_path(mut s, mut r, mut desk, other, "", How {}, .None)
         assert s.over is .None
         open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
-        // Half written, as while it's being made anew, it takes the good one away.
+        // Half written, as while it's being made anew, it doesn't take the good one away. That's said if it stays so.
         std.sys.Fs.write_atomic("/d/a.pdf", b"%PDF-1.7\n1 0 obj\n"[..])?
-        read_again(mut s, mut r, mut desk)
-        assert s.leaves.is_empty() && s.note != ""
-        // Wrapping the lines of code ends a comparison.
+        read_again(mut s, mut r, mut desk, mut second)
+        assert s.leaves.len() == 5 && s.note == "" && s.toast == ""
+        read_again(mut s, mut r, mut desk, mut second)
+        assert s.leaves.len() == 5 && s.toast.contains("a.pdf")
+        // Something placed since it was asked for isn't lost.
+        s.stamps.push(Stamp { kind: .Note { text: "x" }, page: 0, x: 1.0, y: 1.0, w: 9.0, h: 9.0 })
+        s.changed = true
+        std.sys.Fs.write_atomic("/d/a.pdf", pdf_of(2).view_of())?
+        read_again(mut s, mut r, mut desk, mut second)
+        assert s.stamps.len() == 1 && s.leaves.len() == 5
+        s.changed = false
+        // Two files stay compared while their lines are wrapped.
+        std.sys.Fs.write("/d/b.py", std.bytes.of_str("x = 2\n"))?
         open_path(mut s, mut r, mut desk, "/d/a.py", "", How {}, .None)
         s.code = true
-        s.compare = .Some(Compare { path: "/d/b.py", open_is_old: true })
+        start_compare(mut s, mut r, mut desk, mut second, "/d/b.py", .None, false)
         s.todo.clear()
         send(mut s, .WrapCode)
         assert s.todo == [Todo.Reload]
-        read_again(mut s, mut r, mut desk)
-        assert s.compare.is_none()
+        read_again(mut s, mut r, mut desk, mut second)
+        assert match s.compare { .Some(c) => c.path == "/d/b.py" && c.hunks.len() > 0, .None => false } && s.beside.len() == 1
+    }
+}
+
+/// One empty page with the password "pw".
+priv const LOCKED: str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]>>endobj\n4 0 obj<</Filter/Standard/V 1/R 2/P -4/O<e42ce89dff2d38d81b79fb68ed3da2669d9f7564a1fb495cf57dcfca9ee4bae5>/U<6517bc045e4be0da8ddc41306a67f2457d073a73d2765f98c8734c843e294a76>>>endobj\ntrailer<</Size 5/Root 1 0 R/Encrypt 4 0 R/ID[<30313233343536373839616263646566><30313233343536373839616263646566>]>>\n%%EOF\n"
+
+test "a PDF that was opened with its password doesn't ask for that again" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        std.sys.Fs.make_dir_all("/d")?
+        std.sys.Fs.write("/d/a.pdf", std.bytes.of_str(LOCKED))?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = State { win_w: 1100.0, win_h: 800.0, linux: true }
+        let (desk, second) = (Desk {}, Desk {})
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
+        assert s.password.is_some()
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "pw", How {}, .None)
+        assert s.leaves.len() == 1
+        read_again(mut s, mut r, mut desk, mut second)
+        assert s.leaves.len() == 1 && s.password.is_none()
     }
 }
 
@@ -549,13 +577,14 @@ test "a presentation goes to the last page when the file has become shorter" {
         defer r.close()
         let s = State { win_w: 1100.0, win_h: 800.0, linux: true }
         let desk = Desk {}
+        let second = Desk {}
         open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
         send(mut s, .Present)
         for _ in 0..4u64 { send(mut s, .PresentStep { forward: true }) }
         std.sys.Fs.write_atomic("/d/a.pdf", pdf_of(2).view_of())?
         send(mut s, .CheckDisk)
         assert s.todo.contains(Todo.CheckDisk)
-        read_again(mut s, mut r, mut desk)
+        read_again(mut s, mut r, mut desk, mut second)
         assert slide_at(s) == 1 && s.leaves.len() == 2
         let w = ui.Scene.open<Msg>(4096, 1100.0, 800.0)
         let sh = ui.FakeShell {}

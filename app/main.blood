@@ -205,6 +205,64 @@ priv fn open_path(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, 
     }
 }
 
+/// Whether there's something of the file to see.
+priv fn has_shown(s: State) -> bool { s.leaves.len() > 0 || s.table.is_some() || s.pack.is_some() || s.web.is_some() }
+
+/// Reads the open file again, as when another program saved it. What the user is at stays: only the file changes.
+priv fn read_again(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, ui.WindowHost, media.Player, webview.Host, winshell.Host, winshell.Pictures, winshell.Programs, winshell.Guard } {
+    // Something was added since this was asked for.
+    if s.changed || s.edit.is_some() { return }
+    let path = s.path.clone()
+    let now = stamp_of(path)
+    if shows(s) == .Web && s.letter.is_none() && s.diff.is_none() && !wants_diff(s, path) {
+        if s.web is .Some(w) { let _: Option<()> = try webview.Host.reload(w.handle) }
+        s.seen = now
+        return
+    }
+    let ready: Option<Opened> = .None
+    if now != "" && read_ahead(path) {
+        let o = open_file(stand_in(s, path), Desk { places: desk.places.clone(), library: desk.library.clone() }, path, desk.secret())
+        // Half written it would take the good one away. That's said once it stays so.
+        if has_shown(s) && o.s.note != "" && o.s.password.is_none() {
+            if s.told == now { s.toast = o.s.note.clone(); s.seen = now } else { s.told = now }
+            return
+        }
+        ready = .Some(move o)
+    }
+    keep_spot(mut s)
+    let (turned, across, paging, arranging, tool) = (s.turn, s.scroll_x, s.paging.clone(), s.arrange.is_some(), std.mem.replace(mut s.tool, Tool.None))
+    let (editing, pdf_tool, swap) = (s.pdf.on, s.pdf.tool, std.mem.take(mut s.pdf.swap))
+    let find: Option<Find> = match s.find { .Some(f) => .Some(Find { query: f.query.clone(), now: f.now, placed: true }), .None => .None }
+    let compared: Option<(str, Option<KeptAt>, bool, u64, u64)> = match s.compare { .Some(c) => .Some((c.path.clone(), c.version, c.before, c.on, match s.table { .Some(t) => tab_on(s, t), .None => 0 })), .None => .None }
+    let (front, sheet) = (std.mem.take(mut s.folder), s.sheet)
+    let (down, shut, drawer) = (s.side_scroll, s.root_shut, s.side_over)
+    open_path(mut s, mut r, mut desk, path, "", How {}, move ready)
+    s.side_scroll = down
+    s.root_shut = shut
+    s.side_over = drawer
+    settle_side(mut s)
+    s.seen = now
+    if turned > 0 && s.leaves.len() > 0 { turn(mut s, mut r, mut desk, turned) }
+    if arranging { open_pages(mut s, mut desk) }
+    if editing && can_change(s) { s.pdf.on = true; s.pdf.tool = pdf_tool; s.pdf.swap = move swap }
+    if s.signable { s.tool = move tool }
+    s.paging = paging
+    if compared is .Some((other, version, before, on, tab)) {
+        second.share_fonts(desk)
+        start_compare(mut s, mut r, mut desk, mut second, other, version, before)
+        if s.table.is_some() { beside_tab(mut s, mut desk, mut second, tab) }
+        if std.mem.take(mut s.compare) is .Some(c) { c.on = std.num.min(on, std.num.max(c.hunks.len(), 1) - 1); c.scroll = -1.0; s.compare = .Some(move c) }
+    }
+    s.folder = move front
+    s.sheet = sheet
+    if find is .Some(f) && findable(s) { s.find = .Some(move f) }
+    back_to_spot(mut s)
+    s.scroll_x = across
+    if std.mem.take(mut s.keep_scroll) is .Some(y) { s.scroll = y }
+    settle(mut s)
+    if presenting(s) { show_presented(mut s) }
+}
+
 priv fn drop_far(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
     let (near, near_end) = in_view(s, drawn_ahead(s))
     for i in 0..s.leaves.len() {
@@ -2567,22 +2625,8 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path, .None, s.git.marks.contains(s.path) && dir_name(path) == join(home(), "before")) }
                 .Reload => {
                     crew.let_go(mut s)
-                    keep_spot(mut s)
                     reread_tree(mut s)
-                    let path = s.path.clone()
-                    // What's in front of the file stays there.
-                    let (front, sheet) = (std.mem.take(mut s.folder), s.sheet)
-                    let (down, shut) = (s.side_scroll, s.root_shut)
-                    open_path(mut s, mut r, mut desk, path, "", How {}, .None)
-                    s.folder = move front
-                    s.sheet = sheet
-                    s.side_scroll = down
-                    s.root_shut = shut
-                    settle_side(mut s)
-                    back_to_spot(mut s)
-                    if std.mem.take(mut s.keep_scroll) is .Some(y) { s.scroll = y; settle(mut s) }
-                    if presenting(s) { show_presented(mut s) }
-                    s.seen = stamp_of(s.path)
+                    read_again(mut s, mut r, mut desk, mut second)
                     if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                 }
                 .CheckDisk => {
