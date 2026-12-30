@@ -3,9 +3,11 @@ namespace pdfpage
 
 /// A page as the tree leaves it. `box` is what shows, `turn` counts quarters clockwise, and `res` may be
 /// inherited.
-pub struct PageAt { pub dict: Obj, pub box: Area, pub turn: u64, unit: f64, pub res: Obj, crop: Option<Area> }
+pub struct PageAt { pub dict: Obj, pub box: Area, pub turn: u64, unit: f64, pub res: Obj, crop: Option<Area>, above: Obj = .Null }
 
 priv const MAX_PAGES: u64 = 200_000
+/// The most entries copied to join lists of resources, in all.
+priv const MAX_JOINED: u64 = 2_000_000
 
 pub struct Bookmark {
     pub title: str
@@ -39,13 +41,16 @@ fn File.walk(mut f: File, node: Obj, from: PageAt, depth: u64, mut visited: Map<
     }
     let d = f.get(node)
     let .Dict { .. } = d else { return }
-    let here = PageAt { dict: d, box: from.box, turn: from.turn, unit: from.unit, res: from.res, crop: from.crop }
+    let here = PageAt { dict: d, box: from.box, turn: from.turn, unit: from.unit, res: from.res, crop: from.crop, above: from.above }
     let media = f.nums(f.key(d, b"MediaBox"), 4)
     if box_of(media) is .Some(b) { here.box = b }
     let crop = f.nums(f.key(d, b"CropBox"), 4)
     if box_of(crop) is .Some(c) { here.crop = .Some(c) }
     let res = f.a.find(d, b"Resources")
-    if !(res is .Null) { here.res = res }
+    if !(res is .Null) {
+        if !(from.res is .Null) { here.above = from.res }
+        here.res = res
+    }
     if f.key(d, b"Rotate").num() is .Some(r) { here.turn = (std.f64.rem_euclid(r, 360.0) / 90.0 + 0.5).to_u64() % 4 }
     let kids = f.key(d, b"Kids")
     if kids is .Array { .. } && !f.a.is_name(f.key(d, b"Type"), b"Page") {
@@ -66,6 +71,51 @@ priv fn box_of(v: Vec<f64>) -> Option<Area> {
     let a = Area { x0: std.f64.min(v[0], v[2]), y0: std.f64.min(v[1], v[3]), x1: std.f64.max(v[0], v[2]), y1: std.f64.max(v[1], v[3]) }
     if a.x1 - a.x0 < 1.0 || a.y1 - a.y0 < 1.0 || a.x1 - a.x0 > 1.0e6 || a.y1 - a.y0 > 1.0e6 || a.x0.abs() > 1.0e7 || a.y0.abs() > 1.0e7 { return .None }
     .Some(a)
+}
+
+/// Adds to a page's own fonts, pictures and the rest what only the list above it has. The standard says
+/// a page's own list is the whole of it, but some programs count on both.
+pub fn File.join_resources(mut f: File, i: u64) {
+    let above = f.get(f.pages[i].above)
+    f.pages[i].above = .Null
+    let own = f.get(f.pages[i].res)
+    let .Dict { at: up, n: more } = above else { return }
+    let .Dict { at, n } = own else { return }
+    let base = f.a.tmp.len()
+    for k in at..at + n {
+        let e = f.a.entries[k.to_u64()]
+        let name: Obj = .Name { at: e.key_at, n: e.key_n }
+        let word: Vec<u8> = std.slice.to_vec(f.a.text(name))
+        f.a.tmp.push(name)
+        f.a.tmp.push(e.val)
+        let (mine, theirs) = (f.get(e.val), f.key(above, word))
+        let .Dict { at: a0, n: an } = mine else { continue }
+        let .Dict { at: b0, n: bn } = theirs else { continue }
+        if f.joined + (an + bn).to_u64() > MAX_JOINED { continue }
+        f.joined += (an + bn).to_u64()
+        let had: Map<str, bool> = Map.new<str, bool>()
+        let inner = f.a.tmp.len()
+        for (from, count) in [(a0, an), (b0, bn)] {
+            for j in from..from + count {
+                let x = f.a.entries[j.to_u64()]
+                let key: Obj = .Name { at: x.key_at, n: x.key_n }
+                let said = std.text.from_utf8_lossy(f.a.text(key))
+                if had.contains(said) { continue }
+                had.insert(said, true)
+                f.a.tmp.push(key)
+                f.a.tmp.push(x.val)
+            }
+        }
+        let made = f.a.close_dict(inner)
+        f.a.tmp[f.a.tmp.len() - 1] = made
+    }
+    for k in up..up + std.num.min(more, 100) {
+        let e = f.a.entries[k.to_u64()]
+        let name: Obj = .Name { at: e.key_at, n: e.key_n }
+        let word: Vec<u8> = std.slice.to_vec(f.a.text(name))
+        if f.a.find(own, word) is .Null { f.a.tmp.push(name); f.a.tmp.push(e.val) }
+    }
+    f.pages[i].res = f.a.close_dict(base)
 }
 
 pub fn File.count(f: File) -> u64 { f.pages.len() }
@@ -97,6 +147,7 @@ pub fn File.page(mut f: File, i: u64, mut doc: page.Doc) -> page.Page needs { st
 
 pub fn File.page_without(mut f: File, i: u64, mut doc: page.Doc, move less: Less) -> page.Page needs { std.tasks.Tasks } fails { Error } {
     if i >= f.pages.len() { fail .NoSuchPage { index: i } }
+    f.join_resources(i)
     let p = f.pages[i]
     let (w, h) = f.size(i)
     let base = p.base()
@@ -138,6 +189,7 @@ pub fn File.contents(mut f: File, p: PageAt) -> Vec<u8> {
 /// The letters page `i` shows, in the order they're drawn, without those of notes and fields.
 pub fn File.letters(mut f: File, i: u64) -> Vec<Letter> needs { std.tasks.Tasks } {
     if i >= f.pages.len() { return [] }
+    f.join_resources(i)
     let p = f.pages[i]
     let (w, h) = f.size(i)
     let base = p.base()
@@ -166,6 +218,7 @@ pub fn File.forget(mut f: File) {
 /// where each is a `Named`. Without a face their text has no glyphs, only spans.
 pub fn File.want_fonts(mut f: File, i: u64, mut doc: page.Doc) -> Vec<u32> {
     if i >= f.pages.len() { return [] }
+    f.join_resources(i)
     let p = f.pages[i]
     let visited: Map<u32, bool> = Map.new()
     let used: Vec<u32> = []
@@ -375,6 +428,7 @@ pub fn File.about(mut f: File) -> Vec<(str, str)> {
     out.push(("Title", text_string(f.a.text(f.key(top, b"Title")))))
     out.push(("Subject", text_string(f.a.text(f.key(top, b"Subject")))))
     out.push(("Author", text_string(f.a.text(f.key(top, b"Author")))))
+    out.push(("Made in", text_string(f.a.text(f.key(top, b"Creator")))))
     out.push(("Made by", text_string(f.a.text(f.key(top, b"Producer")))))
     out.push(("Written", text_string(f.a.text(f.key(top, b"CreationDate")))))
     out.push(("Saved", text_string(f.a.text(f.key(top, b"ModDate")))))
@@ -472,14 +526,36 @@ fn File.read_layers(mut f: File) {
     }
     let off = f.key(config, b"OFF")
     for i in 0..std.num.min(f.a.count(off), 100_000) { if f.a.item(off, i) is .Ref(n) { f.hidden.insert(n, true) } }
+    // Some are only for print.
+    let all = f.key(f.key(top, b"OCProperties"), b"OCGs")
+    for i in 0..std.num.min(f.a.count(all), 100_000) {
+        let o = f.a.item(all, i)
+        if o is .Ref(n) { if f.a.is_name(f.key(f.key(f.key(o, b"Usage"), b"View"), b"ViewState"), b"OFF") { f.hidden.insert(n, true) } }
+    }
+}
+
+/// Whether a rule made of And, Or and Not lets its content show.
+fn File.allows(mut f: File, rule: Obj, depth: u64, mut steps: u64) -> bool {
+    steps += 1
+    if depth > 16 || steps > 2_000 { return true }
+    let list = f.get(rule)
+    let .Array { .. } = list else { return !f.off(rule, 3) }
+    let how = f.at(list, 0)
+    if f.a.is_name(how, b"Not") { return !f.allows(f.a.item(list, 1), depth + 1, mut steps) }
+    let any = f.a.is_name(how, b"Or")
+    if !any && !f.a.is_name(how, b"And") { return true }
+    for i in 1..f.a.count(list) { if f.allows(f.a.item(list, i), depth + 1, mut steps) == any { return any } }
+    !any
 }
 
 /// Whether a layer, or a group of layers with a policy, is hidden.
 fn File.off(mut f: File, o: Obj, depth: u64) -> bool {
-    if o is .Null || f.hidden.len() == 0 || depth > 4 { return false }
+    if o is .Null || depth > 4 { return false }
     if o is .Ref(n) && f.hidden.contains(n) { return true }
     let d = f.get(o)
     if !f.a.is_name(f.key(d, b"Type"), b"OCMD") { return false }
+    let rule = f.key(d, b"VE")
+    if rule is .Array { .. } { let steps: u64 = 0; return !f.allows(rule, 0, mut steps) }
     let members = f.a.find(d, b"OCGs")
     if members is .Ref(_) && !(f.get(members) is .Array { .. }) { return f.off(members, depth + 1) }
     let list = f.get(members)
