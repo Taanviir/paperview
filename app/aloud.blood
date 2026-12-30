@@ -8,18 +8,23 @@ pub enum Phase { Asking, Getting { part: f64 }, Reading, Paused }
 
 pub struct Aloud {
     pub page: u64
-    /// The page's words as one text, where each span starts in it, and its sentences.
+    /// Its words as one text, which spans they are, and the sentences that start on it.
     pub text: str = ""
-    pub starts: Vec<u64> = []
+    pub runs: Vec<Run> = []
     pub pieces: Vec<voice.Range> = []
     pub at: u64 = 0
     pub phase: Phase = .Reading
     pub speed: f64 = 1.0
     pub voice: voice.Voice = .AfHeart
-    /// The word being said.
-    pub word: Option<Range> = .None
+    /// The word being said, in `text`.
+    pub word: Option<(u64, u64)> = .None
     /// The sentence was changed by hand, so what's playing is out of date.
     pub jump: bool = false
+    /// It still has to find where to start: from the word picked, or else from the top of what's in
+    /// view. `seen` counts the pages without a word so far.
+    pub fresh: bool = true
+    pub start: Option<Spot> = .None
+    pub seen: u64 = 0
 }
 
 /// What makes the sound.
@@ -42,7 +47,7 @@ pub struct Reader {
 }
 
 /// A sentence to be made into sound.
-pub struct Line { pub page: u64, pub at: u64, pub text: str, pub voice: voice.Voice, pub speed: f64, pub dir: str }
+pub struct Line { pub page: u64, pub at: u64, pub text: str, pub voice: voice.Voice, pub speed: f64, pub dir: str, pub last: bool = false }
 
 /// One that has been. `why` says what went wrong when there's no speech.
 pub struct Said { pub page: u64, pub at: u64, pub voice: str, pub speed: f64, pub speech: Option<voice.Speech> = .None, pub why: str = "" }
@@ -62,6 +67,8 @@ pub fn speak(lines: std.sync.Channel<Line>, done: std.sync.Channel<Done>) needs 
         if std.mem.take(mut speaker) is .Some(k) {
             let made: Option<voice.Speech> = try k.speak(line.text, line.voice, line.speed)
             if made.is_none() { said.why = "This sentence can't be read aloud." }
+            // A paragraph ends in a short rest.
+            if line.last { if std.mem.take(mut made) is .Some(m) { m.samples.append_move(Vec.filled((voice.RATE.to_f64() * 0.3 / line.speed).to_u64(), 0.0f32)); made = .Some(move m) } }
             said.speech = move made
             speaker = .Some(move k)
         }
@@ -109,20 +116,12 @@ priv fn missing() -> Vec<u64> needs { std.sys.Env, std.sys.Fs } {
     out
 }
 
-/// The page's words, with a space where a line ends without one, and a new line where a sentence can't go on:
-/// after a title, a cell or a short line.
+/// The page's words, with a space where a line, a cell or a paragraph ends without one.
 pub fn page_text(p: page.Page) -> (str, Vec<u64>) {
     let text = ""
     let starts: Vec<u64> = []
-    // Where the line or paragraph started.
-    let from: u64 = 0
     for k in 0..p.spans.len() {
-        if k > 0 && p.spans[k - 1].para != p.spans[k].para {
-            // Lines of a text file that were only broken to keep them short go on.
-            let line = text[from..text.len()].trim()
-            if letters_in(line) < 50 || starts_item(p.spans[k].text) { text.push("\n") } else if !text.ends_with(" ") { text.push(" ") }
-            from = text.len()
-        } else if k > 0 && new_line(p.spans[k - 1], p.spans[k]) && !text.ends_with(" ") { text.push(" ") }
+        if k > 0 && (p.spans[k - 1].para != p.spans[k].para || new_line(p.spans[k - 1], p.spans[k])) && !text.ends_with(" ") { text.push(" ") }
         starts.push(text.len())
         text.push(p.spans[k].text)
     }
@@ -132,7 +131,7 @@ pub fn page_text(p: page.Page) -> (str, Vec<u64>) {
 /// A line that starts as an item of a list does.
 priv fn starts_item(s: str) -> bool {
     let t = s.trim()
-    if t.starts_with("•") { return true }
+    for sign in ["•", "▪", "◦", "‣", "– "] { if t.starts_with(sign) { return true } }
     let i: u64 = 0
     while i < t.len() && t.byte(i) >= '0' && t.byte(i) <= '9' { i += 1 }
     if i > 0 { return i < t.len() && (t.byte(i) == '.' || t.byte(i) == ')') && (i + 1 == t.len() || t.byte(i + 1) == ' ') }
@@ -155,81 +154,110 @@ fn no_dots(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// A line's letters with every digit as #, to know a header or a page number on another page.
-priv fn shape_of(p: page.Page, k: u64) -> str {
-    let out = ""
-    let y = p.spans[k].y
-    for x in p.spans { if (x.y - y).abs() < 2.0 { out.push(x.text) } }
-    let b = std.bytes.of_str(out.trim())
-    let v: Vec<u8> = b.view_of().to_vec()
-    for i in 0..v.len() { if v[i] >= '0' && v[i] <= '9' { v[i] = '#' } }
-    std.text.from_utf8_lossy(v.view_of()).replace("##", "#").replace("##", "#")
-}
-
-/// Whether a line is what nobody wants to hear: a page number, or a header or footer that's on
-/// the pages around it too.
-pub fn is_margin(doc: page.Doc, page: u64, k: u64) -> bool {
-    let p = doc.pages[page]
-    let y = p.spans[k].y
-    if y > p.h * 0.1 && y + p.spans[k].h < p.h * 0.9 { return false }
-    let mine = shape_of(p, k)
-    if mine == "#" || mine == "- # -" || mine == "Page #" || mine == "Page # of #" || mine == "# / #" { return true }
-    if letters_in(mine) < 3 { return false }
-    let from = if page > 2 { page - 2 } else { 0u64 }
-    for other in from..std.num.min(page + 3, doc.pages.len()) {
-        if other == page { continue }
-        for n in 0..doc.pages[other].spans.len() {
-            if (doc.pages[other].spans[n].y - y).abs() < 4.0 && shape_of(doc.pages[other], n) == mine { return true }
-        }
-    }
-    false
-}
-
-priv fn load_page(mut a: Aloud, doc: page.Doc, joined: bool, codes: Vec<(u32, f64, f64)>) {
-    let p = page.Page { w: doc.pages[a.page].w, h: doc.pages[a.page].h, spans: doc.pages[a.page].spans.clone() }
-    // The place of every span is kept, so what's left out becomes spaces.
-    if !joined && doc.pages.len() > 1 { for k in 0..p.spans.len() { if is_margin(doc, a.page, k) { p.spans[k].text = " ".repeat(p.spans[k].text.len()) } } }
-    for k in 0..p.spans.len() {
-        let y = p.spans[k].y + p.spans[k].h / 2.0
-        for c in codes { if c.0.to_u64() == a.page && y > c.1 && y < c.2 { p.spans[k].text = " ".repeat(p.spans[k].text.len()); break } }
-    }
-    let (text, starts) = page_text(p)
+/// The sentences that start on the page `a` is at. One from the page before was read with that.
+priv fn load_page(mut a: Aloud, s: State) {
+    let (text, runs) = text_to_read(s, a.page)
     a.pieces = voice.sentences(text)
     a.text = text
-    a.starts = starts
+    a.runs = runs
     a.at = 0
     a.word = .None
+    let page = a.page
+    let from: u64 = a.text.len()
+    let to: u64 = a.text.len()
+    for r in a.runs {
+        if r.page == page && r.at < from { from = r.at }
+        if r.page > page && r.at < to { to = r.at }
+    }
+    a.pieces.retain({ p => p.from >= from && p.from < to })
 }
 
-/// Starts from the selected words, else from the page in view.
+/// Takes `a` to the sentence that has the word at `at`, or else to the first in view.
+priv fn find_start(mut a: Aloud, s: State) {
+    if a.seen > 0 { return }
+    if a.start is .Some(p) { if p.page == a.page { a.at = piece_with(a, p) }; return }
+    let (first, _) = in_view(s, 0.0)
+    if a.page != first { return }
+    let unit = (shown_zoom(s) * 4.0 / 3.0).to_f64()
+    let top = (s.scroll - top_of(s, first)).to_f64() / unit
+    while a.at < a.pieces.len() {
+        let low = 0.0
+        for m in heard_marks(a, s.doc.pages[first], first, a.pieces[a.at].from, a.pieces[a.at].to) { low = std.f64.max(low, m.y + m.h) }
+        if low > top + 4.0 { break }
+        a.at += 1
+    }
+}
+
+priv fn piece_with(a: Aloud, p: Spot) -> u64 {
+    let at: u64 = 0
+    for r in a.runs { if r.page < p.page || r.page == p.page && r.span <= p.span { at = r.at + (if r.page == p.page && r.span == p.span { p.at } else { 0 }) } }
+    let out: u64 = 0
+    for i in 0..a.pieces.len() { if a.pieces[i].from <= at { out = i } }
+    out
+}
+
+/// Starts from the selected words, else from what's in view.
 pub fn start_aloud(mut s: State) {
     if s.doc.pages.is_empty() || (s.what == .Picture) { return }
     let (first, _) = in_view(s, 0.0)
     let from: Option<Spot> = match s.selected { .Some(r) => .Some(r.from), .None => .None }
-    let page = match from { .Some(p) => p.page, .None => first }
-    let a = Aloud { page: page, speed: s.aloud_speed, voice: voice_named(s.aloud_voice) }
-    load_page(mut a, s.doc, (s.what == .Text), s.codes)
-    if from is .Some(p) && p.span < a.starts.len() {
-        let at = a.starts[p.span] + p.at
-        for i in 0..a.pieces.len() { if a.pieces[i].from <= at { a.at = i } }
-    }
+    let a = Aloud { page: match from { .Some(p) => p.page, .None => first }, start: from, speed: s.aloud_speed, voice: voice_named(s.aloud_voice) }
+    load_page(mut a, s)
+    find_start(mut a, s)
     s.selected = .None
     s.aloud = .Some(move a)
+}
+
+/// Finds the first sentence to read, once the pages around it have their words. Answers why there's
+/// nothing to read, or nothing. A long scan takes several turns.
+priv fn Aloud.begin(mut a: Aloud, mut s: State, mut d: Desk) -> str needs { std.tasks.Tasks, std.sys.Fs } {
+    for _ in 0..30 {
+        words_around(mut s, mut d, a.page)
+        load_page(mut a, s)
+        find_start(mut a, s)
+        if a.at < a.pieces.len() {
+            if !sounds_english(a.text) { return "Read aloud only speaks English so far." }
+            a.fresh = false
+            return ""
+        }
+        a.seen += 1
+        if a.seen > s.doc.pages.len() { return if s.what == .Pages { "There is no text to read here. In a scan, the text is part of the picture." } else { "There is no text to read here." } }
+        a.page = (a.page + 1) % s.doc.pages.len()
+    }
+    ""
+}
+
+/// Headers are known by the pages around, and a sentence can go on over the page's end.
+priv fn words_around(mut s: State, mut d: Desk, page: u64) needs { std.tasks.Tasks, std.sys.Fs } {
+    for i in (if page > 2 { page - 2 } else { 0 })..std.num.min(page + 3, s.doc.pages.len()) { d.words(mut s, i) }
 }
 
 /// Goes on from the sentence at a place on a page.
 pub fn aloud_from(mut s: State, at: Spot) {
     let .Some(a) = std.mem.take(mut s.aloud) else { return }
-    if a.phase == .Asking || a.phase is .Getting { .. } || at.page >= s.doc.pages.len() { s.aloud = .Some(move a); return }
-    if a.page != at.page { a.page = at.page; load_page(mut a, s.doc, (s.what == .Text), s.codes) }
-    if at.span < a.starts.len() {
-        let b = a.starts[at.span] + at.at
-        for i in 0..a.pieces.len() { if a.pieces[i].from <= b { a.at = i } }
-    }
+    if a.fresh || a.phase == .Asking || a.phase is .Getting { .. } || at.page >= s.doc.pages.len() { s.aloud = .Some(move a); return }
+    if a.page != at.page { a.page = at.page; load_page(mut a, s) }
+    a.at = piece_with(a, at)
+    // The end of a sentence from the page before.
+    if at.page > 0 && a.runs.len() > 0 && a.runs[0].page < at.page && (a.pieces.is_empty() || !before(spot_of(a, a.pieces[0].from), at) && spot_of(a, a.pieces[0].from) != at) { a.at = 0; aloud_back(mut a, s) }
     a.word = .None
     a.jump = true
     s.aloud = .Some(move a)
 }
+
+/// The sentence before, which can be on an earlier page.
+pub fn aloud_back(mut a: Aloud, s: State) {
+    if a.at > 0 { a.at -= 1; return }
+    let was = a.page
+    while a.page > 0 {
+        a.page -= 1
+        load_page(mut a, s)
+        if a.pieces.len() > 0 { a.at = a.pieces.len() - 1; return }
+    }
+    if was > 0 { a.page = was; load_page(mut a, s) }
+}
+
+priv fn spot_of(a: Aloud, at: u64, more: u64 = 0) -> Spot { let r = a.runs[run_at(a.runs, at, false)]; Spot { page: r.page, span: r.span, at: at - r.at + more } }
 
 priv fn voice_named(name: str) -> voice.Voice {
     for v in [voice.Voice.AfHeart, voice.Voice.AmMichael, voice.Voice.BfEmma] { if v.name() == name { return v } }
@@ -253,6 +281,11 @@ pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Cha
         if r.handle.is_some() { r.stop() }
         // One that was called off still comes to its end, and keeps the only place for a download until then.
         if r.fetching { let how: Option<winshell.Fetch> = try winshell.Host.fetched(); if how != .Some(.Busy) { r.fetching = false; r.wanted.clear() } }
+        return
+    }
+    if a.fresh {
+        let why = a.begin(mut s, mut d)
+        if why == "" { s.aloud = .Some(move a) } else { s.toast = why }
         return
     }
     if a.phase == .Asking { s.aloud = .Some(move a); return }
@@ -289,8 +322,8 @@ pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Cha
     while a.at >= a.pieces.len() {
         if a.page + 1 >= s.doc.pages.len() { r.stop(); return }
         a.page += 1
-        for i in a.page..std.num.min(a.page + 2, s.doc.pages.len()) { d.words(mut s, i) }
-        load_page(mut a, s.doc, (s.what == .Text), s.codes)
+        words_around(mut s, mut d, a.page)
+        load_page(mut a, s)
     }
     let ready = std.mem.take(mut r.next)
     if ready is .Some(n) { if n.page != a.page || n.at != a.at || n.speed != a.speed || n.voice != a.voice.name() { ready = .None } }
@@ -313,7 +346,7 @@ pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Cha
         media.Player.play(h)?
     } catch { _ => { r.stop(); s.toast = "The sound couldn't be played."; return } }
     r.words = n.speech.words.clone()
-    if a.pieces.len() > a.at { show(mut s, piece_range(a, a.at)) }
+    show(mut s, piece_range(a, a.at))
     s.aloud = .Some(move a)
 }
 
@@ -322,22 +355,17 @@ priv fn Reader.ask(mut r: Reader, a: Aloud, i: u64, lines: std.sync.Channel<Line
     let want = (a.page, i, a.speed, a.voice.name())
     if r.asked == .Some(want.clone()) { return }
     let p = a.pieces[i]
-    let _ = lines.try_send(Line { page: a.page, at: i, text: a.text[p.from..p.to].clone(), voice: a.voice, speed: a.speed, dir: voice_dir() })
+    let _ = lines.try_send(Line { page: a.page, at: i, text: a.text[p.from..p.to].clone(), voice: a.voice, speed: a.speed, dir: voice_dir(), last: ends_paragraph(a, i) })
     r.asked = .Some(want)
 }
 
-pub fn piece_range(a: Aloud, i: u64) -> Range {
-    let p = a.pieces[i]
-    Range { from: spot_in(a.starts, a.page, p.from, false), to: spot_in(a.starts, a.page, p.to, true) }
-}
+priv fn ends_paragraph(a: Aloud, i: u64) -> bool { a.text[a.pieces[i].to..a.text.len()].trim_view() == "" || i + 1 < a.pieces.len() && a.text[a.pieces[i].to..a.pieces[i + 1].from].contains("\n") }
 
-priv fn Reader.word_at(r: Reader, a: Aloud, seconds: f64) -> Option<Range> {
+pub fn piece_range(a: Aloud, i: u64) -> Range { Range { from: spot_of(a, a.pieces[i].from), to: spot_of(a, a.pieces[i].to - 1, 1) } }
+
+priv fn Reader.word_at(r: Reader, a: Aloud, seconds: f64) -> Option<(u64, u64)> {
     let base = a.pieces[a.at].from
-    for w in r.words {
-        if seconds >= w.start && seconds < w.end {
-            return .Some(Range { from: spot_in(a.starts, a.page, base + w.from, false), to: spot_in(a.starts, a.page, base + w.to, true) })
-        }
-    }
+    for w in r.words { if seconds >= w.start && seconds < w.end { return .Some((base + w.from, base + w.to)) } }
     .None
 }
 

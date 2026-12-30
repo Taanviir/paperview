@@ -260,7 +260,7 @@ The page can use only the files in its own folder. The internet is off until you
 
 ## Reading aloud
 
-**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from what's in view. If you selected text, it starts there. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your PC.
 
 Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 
