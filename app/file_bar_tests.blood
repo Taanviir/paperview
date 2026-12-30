@@ -1,0 +1,38 @@
+namespace paperview
+
+priv fn pages_of(path: str, wide: f32) -> State {
+    let s = State { path: path.clone(), what: .Word, win_w: 1100.0, win_h: 700.0 }
+    for i in 0..40u64 {
+        s.doc.pages.push(page.Page { w: 600.0, h: 800.0, spans: [page.Span { text: "word $i", x: 50.0, y: 100.0, w: 100.0, h: 12.0 }] })
+        s.leaves.push(Leaf { w: wide, h: wide * 4.0 / 3.0 })
+    }
+    s
+}
+
+test "going to a change brings it in view in both files, however wide their pages are" {
+    let s = pages_of("/d/a.docx", 1600.0)
+    s.beside.push(pages_of("/d/b.docx", 1600.0))
+    s.beside[0].passive = true
+    let at = Range { from: Spot { page: 33, span: 0, at: 0 }, to: Spot { page: 33, span: 0, at: 4 } }
+    s.compare = .Some(Compare { path: "/d/b.docx", hunks: [Hunk { old: .Some(at), new: .None }, Hunk { old: .None, new: .Some(at) }] })
+    for forward in [false, true] {
+        send(mut s, .CompareStep { forward })
+        let (a, b) = in_view(s, 0.0)
+        let (c, d) = in_view(s.beside[0], 0.0)
+        assert a <= 33 && b > 33 && c <= 33 && d > 33
+    }
+    assert s.differ_on == .Some(at) && s.beside[0].differ_on.is_none()
+}
+
+test "the changes since the last commit are stepped through, round and back" {
+    let s = pages_of("/r/a.txt", 800.0)
+    s.what = .Text
+    s.diff = .Some(Diff { root: "/r", id: "1", kind: .Edited, exe: "", steps: [[(2, 10.0, 15.0)], [(30, 10.0, 15.0)]] })
+    assert file_bar_h(s) == 40.0 && says_beside(s) == "Changed since the last commit" && bar_end(s).len() == 3
+    send(mut s, .CompareStep { forward: true })
+    assert (match s.diff { .Some(d) => d.on ?? 9, .None => 9 }) == 0
+    send(mut s, .CompareStep { forward: false })
+    assert (match s.diff { .Some(d) => d.on ?? 9, .None => 9 }) == 1
+    let (a, b) = in_view(s, 0.0)
+    assert a <= 30 && b > 30
+}

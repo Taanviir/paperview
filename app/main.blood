@@ -731,13 +731,17 @@ priv fn do_aside(mut s: State, mut second: Desk) needs { std.tasks.Tasks, std.sy
 }
 
 /// Lays another file out beside the open one and marks the words that differ.
-priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>) needs { winshell.Programs, std.sys.Clock, std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
+priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, mut second: Desk, path: str, at: Option<KeptAt>, before: bool) needs { winshell.Programs, std.sys.Clock, std.tasks.Tasks, std.sys.Env, std.sys.Fs, ui.WindowHost, winshell.Host, winshell.Pictures } {
     shut_aside(mut s)
     end_compare(mut s)
     let stand = State { path: path.clone(), sidebar: false, dark: s.dark, scale: s.scale, passive: true, as_code: s.code, wrap_code: s.wrap_code, win_w: s.win_w, win_h: s.win_h }
     let got = read_beside(mut s, mut r, mut second, path, move stand)
     let .Some(o) = move got else { tell_trouble(mut s, desk, path, "${base_name(path)} can't be compared."); return }
     if o.table.is_some() != s.table.is_some() { s.toast = "${base_name(path)} can't be compared."; return }
+    let when = ""
+    if at is .Some(v) { for x in s.versions { if x.0 == v { when = x.1.clone() } } }
+    s.head = if before || at.is_some() { "Now" } else { named_over(s.path, path) }
+    o.head = if before { "Before" } else if at.is_some() { when } else { named_over(path, s.path) }
     // Only the words of a PDF have to be read first.
     let busy = s.what == .Pages && o.what != .Picture || o.what == .Pages && s.what != .Picture
     if s.what != .Picture && s.what != .Pages { for i in 0..s.doc.pages.len() { desk.words(mut s, i) } }
@@ -753,7 +757,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
         let sheets = sheets_changed(mut desk, mut second)
         let extra: Vec<str> = []
         if s.table is .Some(a) && o.table is .Some(b) { for n in b.names { if !a.names.contains(n) { extra.push(n.clone()) } } }
-        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone(), extra: move extra, version: at })
+        s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, sheets: sheets.clone(), extra: move extra, version: at, before })
         s.beside.push(move o)
         s.find = .None
         let first = match s.table { .Some(t) => if sheets.is_empty() || sheets.contains(t.names[t.active]) { t.active } else { index_of(tab_names(s, t), sheets[0]) ?? t.active }, .None => 0 }
@@ -769,7 +773,7 @@ priv fn start_compare(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: De
     s.mark_rgb = if mine_old { 0xe03131 } else { 0x2f9e44 }
     o.mark_rgb = if mine_old { 0x2f9e44 } else { 0xe03131 }
     s.find = .None
-    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks, version: at, busy: busy, scroll: s.scroll })
+    s.compare = .Some(Compare { path: path.clone(), open_is_old: mine_old, hunks: hunks, version: at, busy: busy, before, scroll: s.scroll })
     s.beside.push(move o)
     follow_beside(mut s)
     go_hunk(mut s, 0)
@@ -2013,6 +2017,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if fresh { let _ = r.send(mut s, .Main, .PanelFocus, { mut s, move m, mut c => on(mut s, move m, mut c) }) }
         }
         if std.mem.take(mut s.quick) is .Some(q) {
+            if q.without != "" && !q.pdfs && q.walk == 0 && q.lately == 0 { q.files = twins_of(q.without); q.lately = q.files.len() }
             if q.without == "" {
                 start_known(mut known, s.opened)
                 if read_known(mut known) { q.stale = true }
@@ -2060,7 +2065,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     if path != s.path { continue }
                     if !good { s.toast = "That version is no longer there."; continue }
                     second.share_fonts(desk)
-                    start_compare(mut s, mut r, mut desk, mut second, to, .Some(at))
+                    start_compare(mut s, mut r, mut desk, mut second, to, .Some(at), false)
                 }
                 .Restored { path, wrong } => {
                     s.toast = if wrong == "" { "Restored. The version it replaced is kept too." } else { wrong.clone() }
@@ -2159,7 +2164,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
         }
         // Wrapped code is laid out again once the window has stopped changing.
-        if s.code && (s.wrap_code || s.diff.is_some()) && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
+        if (s.code && s.wrap_code || s.diff.is_some()) && s.edit.is_none() && s.folder.is_none() && s.compare.is_none() && !presenting(s) && (viewer_w(s) - s.code_w).abs() > 1.0 {
             if wide_was != viewer_w(s) { wide_was = viewer_w(s); wide_at = std.sys.Clock.wall().ns }
             if std.sys.Clock.wall().ns - wide_at > 250000000 { s.todo.push(.Reload) }
             r.wake_now()
@@ -2367,7 +2372,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 }
                 .AsideQuiet { player } => { let _: Option<()> = try media.Player.close(player) }
                 .AsideGone { page } => { let _: Option<()> = try webview.Host.close(page) }
-                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path, .None) }
+                .Compare { path } => { leave_screen(mut s); second.share_fonts(desk); start_compare(mut s, mut r, mut desk, mut second, path, .None, s.git.marks.contains(s.path) && dir_name(path) == join(home(), "before")) }
                 .Reload => {
                     crew.let_go(mut s)
                     keep_spot(mut s)

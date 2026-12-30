@@ -428,6 +428,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     }
                 }
             }
+            head_view(s, s.scroll, mut v, l)
             v.on_input { move e =>
                 if s.passive && !(e.kind is .Wheel { .. }) { return .Pass }
                 match e.kind {
@@ -453,7 +454,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     v.row_ix(0, ui.Box { w: .Fixed { pt: left + k.side }, h: .Fixed { pt: k.side }, justify: .End }) { mut v => v.image("p", ui.Size { w: k.side, h: k.side }, k.image) }
                 }
             } }
-            if !presenting(s) { scrollbar(s, mut v, l) }
+            if !presenting(s) && s.compare.is_none() && !(s.passive && s.head != "") { scrollbar(s, mut v, l) }
             highlight_pop(s, mut v, l)
             if s.noted is .Some(n) { note_bubble(s, n.0, n.1, n.2, mut v, l) }
         }
@@ -530,11 +531,11 @@ priv fn highlight_pop(s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// The sheet, the row being read, and the bar under them.
 priv fn table(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
-    v.row("sheets", ui.Box { h: .Fixed { pt: table_h(s) } }) { mut v =>
+    v.row("sheets", ui.Box { h: .Fixed { pt: table_h(s) + head_h(s) } }) { mut v =>
         if s.compare is .Some(c) {
             for side in 0..2u64 {
                 v.col_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
-                    if (side == 0) == c.open_is_old { cells_view(s, t, mut v, l) } else if s.beside.len() > 0 { if s.beside[0].table is .Some(o) { cells_view(s.beside[0], o, mut v, l) } }
+                    if (side == 0) == c.open_is_old { head_view(s, 0.0, mut v, l); cells_view(s, t, mut v, l) } else if s.beside.len() > 0 { if s.beside[0].table is .Some(o) { head_view(s.beside[0], 0.0, mut v, l); cells_view(s.beside[0], o, mut v, l) } }
                 }
             }
             return
@@ -707,8 +708,10 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
     v.row("two", ui.Box { h: .Fill }) { mut v =>
         for side in 0..2u64 {
             let mine = (side == 0) == c.open_is_old
-            v.col_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
-                if mine { viewer(s, mut v, l) } else if s.beside.len() > 0 { viewer(s.beside[0], mut v, l) }
+            v.stack_ix(side, ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v =>
+                v.col("one", ui.Box { h: .Fill }) { mut v => if mine { viewer(s, mut v, l) } else if s.beside.len() > 0 { viewer(s.beside[0], mut v, l) } }
+                // They move together, so one bar does.
+                if side == 1 { scrollbar(s, mut v, l) }
             }
         }
     }
@@ -800,7 +803,7 @@ priv fn works_now(s: State) -> Vec<str> {
     let now: Vec<str> = ["file"]
     let paged = s.what == .Pages || s.what == .Word || s.what == .Slides
     let pdf = kind_of(s.path) == .Pdf
-    for (name, on) in [("find", findable(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
+    for (name, on) in [("find", findable(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some() || s.diff.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
     now
 }
 
@@ -988,10 +991,12 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
         for r in s.differs {
             if r.from.page > i { break }
             if r.to.page < i { continue }
-            for m in marks(p, i, r) { mark(mut v, "df", n, m, unit, ui.Color.from_rgb(s.mark_rgb, 0.3)); n += 1 }
+            let ink = if s.differ_on == .Some(r) { ui.Color.from_rgb(0xff8c00, 0.6) } else { ui.Color.from_rgb(s.mark_rgb, 0.32) }
+            for m in marks(p, i, r) { mark(mut v, "df", n, m, unit, ink); n += 1 }
             if n > 700 { break }
         }
     }
+    if s.diff is .Some(d) && d.on is .Some(on) { if on < d.steps.len() { for b in d.steps[on] { if b.0 == i { v.row("here", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: snap(s, b.1.to_f32() * unit) } }) { mut v => v.rect("b", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: snap(s, b.2.to_f32() * unit) }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if s.dark { 0x5f8cf5 } else { 0x2b5fd9 }, 1.0)) }) }) } } } } }
     if s.aloud is .Some(a) {
         if a.at < a.pieces.len() && (a.phase == .Reading || a.phase == .Paused) {
             let n: u64 = 0
@@ -1684,6 +1689,7 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
             if side_room(s) > 0.0 && !whole { sidebar(s, mut v, l) }
             v.col("pane", ui.Box { h: .Fill }) { mut v =>
                 tools_view(s, mut v, l)
+                file_bar_view(s, mut v, l)
                 v.row("under", ui.Box { h: .Fill }) { mut v =>
                     v.col("main", ui.Box { h: .Fill }) { mut v =>
                         if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }

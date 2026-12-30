@@ -30,7 +30,13 @@ pub struct Git {
 }
 
 /// What a file is shown beside.
-pub struct Diff { pub root: str, pub id: str, pub kind: GitKind, pub exe: str, pub before: Option<Vec<u8>> = .None, pub unfolded: Vec<u64> = [] }
+pub struct Diff { pub root: str, pub id: str, pub kind: GitKind, pub exe: str, pub before: Option<Vec<u8>> = .None, pub unfolded: Vec<u64> = []
+    /// It has another name now.
+    pub moved: bool = false
+    /// Where on its pages each change is, and the one gone to last.
+    pub steps: Vec<Vec<(u64, f64, f64)>> = []
+    pub on: Option<u64> = .None
+}
 
 pub fn changed_file(s: State, path: str) -> Option<view Changed> {
     let .Some(at) = s.git.marks.get_view(path) else { return .None }
@@ -57,9 +63,9 @@ pub fn diff_for(s: State, path: str) -> Option<Diff> {
     if !wants_diff(s, path) { return .None }
     let .Some(at) = s.git.marks.get_view(path) else { return .None }
     let .Some(f) = changed_file(s, path) else { return .None }
-    let d = Diff { root: s.git.repos[at.0].root.clone(), id: f.before.clone(), kind: f.kind, exe: s.git.exe.clone() }
+    let d = Diff { root: s.git.repos[at.0].root.clone(), id: f.before.clone(), kind: f.kind, exe: s.git.exe.clone(), moved: f.letter == "R" }
     // Read once, while the file stays open.
-    if path == s.path { if s.diff is .Some(now) { if now.id == d.id { d.before = now.before.clone(); d.unfolded = now.unfolded.clone() } } }
+    if path == s.path { if s.diff is .Some(now) { if now.id == d.id { d.before = now.before.clone(); d.unfolded = now.unfolded.clone(); d.on = now.on } } }
     .Some(d)
 }
 

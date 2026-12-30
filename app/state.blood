@@ -667,6 +667,10 @@ pub struct State {
     /// What to mark on the pages, in `mark_rgb`: the words only this file has.
     pub differs: Vec<Range> = []
     pub mark_rgb: u32 = 0
+    /// The one of those gone to last.
+    pub differ_on: Option<Range> = .None
+    /// What's written over it while it's compared.
+    pub head: str = ""
     /// `beside` holds a file of its own, not one that's compared with.
     pub pair: bool = false
     /// This is that file, and where its part of the window starts.
@@ -798,7 +802,7 @@ pub fn shown_zoom(s: State) -> f32 {
 }
 
 /// The page goes on behind what floats over it. Only what waits for an answer takes room.
-pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
+pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - file_bar_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
 
 /// The line over a file that isn't all there.
 pub fn short_bar(s: State) -> f32 { if s.short == "" || s.folder.is_some() || s.edit.is_some() || presenting(s) { 0.0 } else { snap(s, 32.0) } }
@@ -810,9 +814,9 @@ pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
 /// Where the first page starts. One that's smaller than the view sits in its middle.
 priv fn first_top(s: State) -> f32 {
-    if s.leaves.len() != 1 || (s.what == .Text) || presenting(s) { return rim(s) }
+    if s.leaves.len() != 1 || (s.what == .Text) || presenting(s) { return rim(s) + head_h(s) }
     let spare = (clear_h(s) - s.leaves[0].h * shown_zoom(s)) / 2.0
-    if spare > MARGIN { spare } else { MARGIN }
+    if spare > MARGIN && s.head == "" { spare } else { MARGIN + head_h(s) }
 }
 
 /// Where page `i` starts, measured down the scrolled column.
@@ -848,9 +852,8 @@ priv fn past(mut s: State, ask: Past) {
         .Pick => {
             let m: Vec<Entry> = []
             for i in 0..std.num.min(s.versions.len(), 40) { m.push(entry("date", s.versions[i].1, "", .History { ask: .Version { index: i } })) }
-            let (x, y, _, _) = dock_box(s)
+            let (x, y) = when_place(s)
             show_menu(mut s, move m, x, y)
-            if take_menu(mut s) is .Some(k) { k.y = std.f32.max(y - menu_h(k) - 6.0, 6.0); s.over = .Menu(move k) }
         }
         .Forget => s.over = .Sure(Question { ask: "Delete the earlier versions of ${shorten(base_name(s.path), 30)}?", why: "The file stays as it is.", yes: "Delete", then: .Forget })
         .Switch if s.history => s.over = .Sure(Question { ask: "Switch off file history?", why: "This deletes the earlier versions Paperview kept. Your files stay as they are.", yes: "Switch off", then: .Switch })
@@ -1007,16 +1010,15 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CompareWith => {
             if s.compare.is_some() { end_compare(mut s); return }
             shut_aside(mut s)
-            if s.doc.pages.is_empty() && s.table.is_none() || s.tree.root == "" { return }
-            // Another version often has nearly the same name.
-            s.quick = .Some(Quick { query: plain_stem(s.path), without: s.path.clone(), ..start_quick(s.tree.root, s.tree.rules) })
+            if s.doc.pages.is_empty() && s.table.is_none() { return }
+            s.quick = .Some(Quick { without: s.path.clone(), ..start_quick(root_beside(s), s.tree.rules) })
             cmds.focus(quick_field())
         }
         .CompareStep { forward } => {
             if s.compare is .Some(c) {
                 let n = c.hunks.len()
                 if n > 0 { let to = if forward { c.on + 1 } else { c.on + n - 1 }; go_hunk(mut s, to) }
-            }
+            } else { step_diff(mut s, forward) }
         }
         .CompareEnd => end_compare(mut s)
         .Back => { if s.past.try_pop() is .Some(p) { s.ahead.push(stop_of(s)); go_stop(mut s, p, .Back) } }
@@ -1698,7 +1700,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PinMove { from, by } => { let to = from.to_i64() + by; if to >= 0 { move_pin(mut s, from, to.to_u64()) } }
         .AllKeys => s.all_keys = !s.all_keys
-        .BesideAsk => { s.quick = .Some(Quick { beside: true, ..start_quick(s.tree.root, s.tree.rules) }); cmds.focus(quick_field()) }
+        .BesideAsk => { s.quick = .Some(Quick { beside: true, ..start_quick(root_beside(s), s.tree.rules) }); cmds.focus(quick_field()) }
         .BesidePath { path } => s.todo.push(.Aside { path: path.clone() })
         .Aside { act } => { let m: Msg = std.Box.get(act).clone(); on_aside(mut s, move m, mut cmds) }
         .AsideSwap | .AsideShut => {}
@@ -2235,7 +2237,7 @@ pub fn table_point(mut t: TableInfo, x: f64, y: f64, clicks: u32, more: bool) {
     }
 }
 
-pub fn table_h(s: State) -> f32 { viewer_h(s) - tabs_h(s) }
+pub fn table_h(s: State) -> f32 { viewer_h(s) - tabs_h(s) - head_h(s) }
 
 /// How long the open sheet is, and how far it has been moved, both across and down.
 pub fn sheet_long(s: State) -> (f32, f32) {
@@ -2446,6 +2448,9 @@ priv fn card_go(mut s: State, index: u64) {
     else { s.todo.push(.OpenPath { path: path }) }
 }
 
+/// Where to look for a file to put beside the open one: the listed folder, unless it's from elsewhere.
+priv fn root_beside(s: State) -> str { if s.path != "" && !is_inside(s.path, s.tree.root) { dir_name(s.path) } else { s.tree.root.clone() } }
+
 priv fn deep_go(mut s: State, index: u64) {
     let .Some(q) = std.mem.take(mut s.quick) else { return }
     let .Some(d) = q.inside else { return }
@@ -2460,6 +2465,8 @@ pub fn end_compare(mut s: State) {
         if s.table.is_some() && s.compare.is_some() { s.todo.push(.Unmark) }
     }
     s.compare = .None
+    s.head = ""
+    s.differ_on = .None
     s.differs.clear()
     settle(mut s)
 }
