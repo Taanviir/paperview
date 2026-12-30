@@ -154,6 +154,24 @@ priv fn power_of(field: [u8]) -> Option<f64> {
     if power { try std.num.parse_f64_bytes(t) } else { .None }
 }
 
+priv fn is_fault(text: str) -> bool { for code in [0u64, 7, 0x0F, 0x17, 0x1D, 0x24, 0x2A] { if text == error_name(code) { return true } }; false }
+
+/// Marks dates and errors, so that they stand where a spreadsheet has them and stay out of sums. A date at the top of
+/// other things is their heading.
+priv fn read_dates(mut g: Grid) {
+    sort_cells(mut g)
+    let dated: Vec<bool> = [c.kind == .Text && c.style == 0 && is_dated(c.text) for c in g.cells]
+    let second: u64 = 0
+    while second < g.cells.len() && g.cells[second].row == g.cells[0].row { second += 1 }
+    let below: Vec<bool> = Vec.filled<bool>(g.cols, false)
+    for i in second..g.cells.len() { if g.cells[i].row != g.cells[second].row { break }; below[g.cells[i].col] = dated[i] }
+    for i in 0..g.cells.len() {
+        if g.cells[i].kind != .Text || g.cells[i].style != 0 { continue }
+        if is_fault(g.cells[i].text) { g.cells[i].kind = .Error }
+        else if dated[i] && (i >= second || second == g.cells.len() || below[g.cells[i].col]) { g.cells[i].kind = .Number; g.cells[i].style = AS_DATE }
+    }
+}
+
 /// Gives the cells of plain text their numbers. Answers which columns have a decimal comma, and which have both
 /// that and a point, so that nothing can be said of them. Where semicolons part the cells, the comma is for decimals.
 priv fn read_numbers(mut g: Grid, semicolons: bool) -> (Vec<bool>, Vec<bool>) {
