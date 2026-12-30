@@ -978,6 +978,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Reveal => { if s.path != "" { s.todo.push(.Reveal) } }
         .Browse => {
             // With no file behind it, the folder stays.
+            s.tip = .None
             if s.folder.is_some() { if s.path != "" { s.folder = .None }; return }
             s.side_focus = false
             let dir = if s.path != "" { dir_name(s.path) } else { s.tree.root.clone() }
@@ -999,7 +1000,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); f.anchor = index; f.on = index; s.folder = .Some(move f) }
             card_go(mut s, index)
         }
-        .CardScroll { dy } => { if std.mem.take(mut s.folder) is .Some(f) { f.scroll += dy; settle_folder(s, mut f); s.folder = .Some(move f) } }
+        .CardScroll { dy } => { s.tip = .None; if std.mem.take(mut s.folder) is .Some(f) { f.scroll += dy; settle_folder(s, mut f); s.folder = .Some(move f) } }
         .QuickWith { text } => {
             if s.tree.root == "" { return }
             s.quick = .Some(Quick { query: text.clone(), ..start_quick(s.tree.root, s.tree.rules) })
@@ -1732,8 +1733,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(m) = take_menu(mut s) else { return }
             if index < m.entries.len() { if m.entries[index].msg is .Some(x) { on(mut s, x.clone(), mut cmds) } }
         }
-        .SideScroll { dy } => { s.side_scroll += dy; settle_side(mut s) }
-        .PinScroll { dy } => { s.pins_scroll += dy; settle_side(mut s) }
+        .SideScroll { dy } => { s.tip = .None; s.side_scroll += dy; settle_side(mut s) }
+        .PinScroll { dy } => { s.tip = .None; s.pins_scroll += dy; settle_side(mut s) }
         .SideMove { by } => { s.backward = by < 0; side_move(mut s, by) }
         .SideGo => {
             let .Some(i) = side_row(s) else { return }
@@ -1767,7 +1768,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else {
                 next_after(mut s, path)
                 s.tree.rules.paths.push(path.clone())
-                s.toast = "$name is hidden."
+                s.toast = "${shorten(name, 40)} is hidden. Show hidden folders, under ⋯ in its folder, brings it back."
             }
             s.todo.push(.Reread)
         }
@@ -2543,6 +2544,7 @@ pub fn back_to_spot(mut s: State) {
 
 /// Notes that a file was opened, for going back and for the list of recent ones.
 pub fn note_opened(mut s: State, from: str, to: str, step: bool) {
+    s.tip = .None
     if from != "" && from != to && !step {
         s.past.push(from.clone())
         if s.past.len() > 100 { let _ = s.past.try_remove(0) }
