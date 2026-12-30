@@ -77,6 +77,7 @@ pub fn lit_on(s: State, i: u64) -> u64 {
         any = true
         for n in [(m.x * 10.0).to_u64(), (m.y * 10.0).to_u64(), (m.w * 10.0).to_u64(), if on { 1 } else { 0 }] { out = (out ^ n).wrapping_mul(1099511628211) }
     }
+    for m in highlighter(s, i) { any = true; for n in [(m.0.x * 10.0).to_u64(), (m.0.y * 10.0).to_u64(), (m.0.w * 10.0).to_u64(), m.1.to_u64()] { out = (out ^ n).wrapping_mul(1099511628211) } }
     let .Some(f) = s.find else { return if any { out } else { 0 } }
     for k in 0..f.hits.len() {
         let h = f.hits[k]
@@ -93,6 +94,7 @@ pub fn lit_on(s: State, i: u64) -> u64 {
 pub fn light_up(s: State, i: u64, mut rgba: Vec<u8>, w: u64, h: u64) {
     if lit_on(s, i) == 0 || i >= s.doc.pages.len() { return }
     for (m, on, area) in marks_on(s, i) { if !area { marker(mut rgba, w, h, w.to_f64() / s.doc.pages[i].w, m, if on { [255, 219, 100] } else { [255, 238, 182] }) } }
+    for m in highlighter(s, i) { marker(mut rgba, w, h, w.to_f64() / s.doc.pages[i].w, m.0, mark_ink(.Highlight, m.1)) }
     let .Some(f) = s.find else { return }
     let p = s.doc.pages[i]
     let unit = w.to_f64() / p.w
@@ -101,6 +103,13 @@ pub fn light_up(s: State, i: u64, mut rgba: Vec<u8>, w: u64, h: u64) {
         if f.hits[k].to.page < i { continue }
         for m in marks(p, i, f.hits[k]) { marker(mut rgba, w, h, unit, m, if k == f.now { [255, 169, 64] } else { [255, 237, 140] }) }
     }
+}
+
+/// What the user highlighted on page `i`, and in what colour.
+priv fn highlighter(s: State, i: u64) -> Vec<(Mark, u32)> {
+    let out: Vec<(Mark, u32)> = []
+    for t in s.stamps { if t.page == i && t.kind is .Highlight { how: .Highlight, boxes, rgb, .. } { for b in boxes { out.push((b, rgb)) } } }
+    out
 }
 
 priv fn marker(mut rgba: Vec<u8>, w: u64, h: u64, unit: f64, m: Mark, ink: [u64; 3]) {

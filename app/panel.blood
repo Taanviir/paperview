@@ -27,12 +27,13 @@ pub struct Panel {
     pub by_path: bool = false
 }
 
-/// Folders found by name, read a few at a time while the panel is open.
+/// Folders found by name. The crew reads them, once the user looks for one.
 pub struct Known {
     pub found: Vec<str> = []
     pub dirs: Vec<(str, u64)> = []
     pub at: u64 = 0
-    pub started: bool = false
+    /// Where the list is kept for next time.
+    pub kept_in: str = ""
 }
 
 priv const DEPTH: u64 = 7
@@ -339,11 +340,10 @@ pub fn fill_panel(mut p: Panel, s: State, known: Known) needs { std.sys.Fs, wins
     for b in best { p.rows.push(PanelRow { path: b.1.clone(), name: base_name(b.1), note: shown_path(dir_name(b.1)).0 }) }
 }
 
-/// Looks under the home folder and beside folders opened before.
-pub fn start_known(mut k: Known, opened: Vec<str>) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
-    if k.started { return }
-    k.started = true
-    let kept: Option<str> = try std.sys.Fs.read_text(join(home(), "folders.json"))
+/// What was found last time, and where to look now: under the home folder and beside folders opened before.
+pub fn start_known(opened: Vec<str>) -> Known needs { std.sys.Env, std.sys.Fs, winshell.Host } {
+    let k = Known { kept_in: join(home(), "folders.json") }
+    let kept: Option<str> = try std.sys.Fs.read_text(k.kept_in)
     if kept is .Some(t) { let got: Option<Vec<str>> = try std.json.decode<Vec<str>>(t); if got is .Some(v) { k.found = v.clone() } }
     let h = home_dir()
     if h != "" { k.dirs.push((h.clone(), 0)) }
@@ -354,13 +354,12 @@ pub fn start_known(mut k: Known, opened: Vec<str>) needs { std.sys.Env, std.sys.
         for x in k.dirs { if x.0 == up { had = true } }
         if !had { k.dirs.push((up, DEPTH - 3)) }
     }
+    k
 }
 
-/// Reads for a few milliseconds. True when it found folders it didn't know.
-pub fn read_known(mut k: Known) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
-    if k.at >= k.dirs.len() { return false }
-    let until = std.sys.Clock.wall().ns + 12000000
-    let fresh = false
+/// Reads for so many milliseconds. True while there's more to read.
+pub fn Known.read_on(mut k: Known, millis: i64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    let until = std.sys.Clock.wall().ns + millis * 1000000
     while k.at < k.dirs.len() && std.sys.Clock.wall().ns < until {
         let (dir, depth) = (k.dirs[k.at].0.clone(), k.dirs[k.at].1)
         k.at += 1
@@ -368,21 +367,17 @@ pub fn read_known(mut k: Known) -> bool needs { std.sys.Clock, std.sys.Env, std.
         let .Some(entries) = got else { continue }
         for e in entries {
             if !(e.kind is .Dir) || e.hidden || skip_name(e.name) || e.name == "AppData" { continue }
-            let path = join(dir, e.name)
-            if k.dirs.len() < MOST_FOLDERS && depth + 1 < DEPTH { k.dirs.push((path, depth + 1)) }
-            fresh = true
+            if k.dirs.len() < MOST_FOLDERS && depth + 1 < DEPTH { k.dirs.push((join(dir, e.name), depth + 1)) }
         }
     }
-    if k.at >= k.dirs.len() {
-        // The first ones are where the reading started. The list on disk is replaced as a whole.
-        k.found.clear()
-        for d in k.dirs { k.found.push(d.0.clone()) }
+    let more = k.at < k.dirs.len()
+    // The list of last time may have some that aren't reached yet.
+    if !more || k.found.len() < k.dirs.len() { k.found = [d.0.clone() for d in k.dirs] }
+    if !more && k.kept_in != "" {
         let _: Option<()> = try {
-            std.sys.Fs.make_dir_all(home())?
-            std.sys.Fs.write_atomic(join(home(), "folders.json"), std.bytes.of_str(std.json.encode(k.found)).view_of())?
+            std.sys.Fs.make_dir_all(dir_name(k.kept_in))?
+            std.sys.Fs.write_atomic(k.kept_in, std.bytes.of_str(std.json.encode(k.found)).view_of())?
         }
-        return true
     }
-    if fresh && k.found.len() < k.dirs.len() { k.found.clear(); for d in k.dirs { k.found.push(d.0.clone()) } }
-    fresh
+    more
 }

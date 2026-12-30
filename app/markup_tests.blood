@@ -116,3 +116,212 @@ test "the caret goes to the nearest letter, and what's selected is marked a line
     let m = typed_marks(Typing { id: 1, e: move e }, carets)
     assert m.len() == 2 && m[1].y == 10.0
 }
+
+/// A straight line from corner to corner of a box.
+priv fn slope(w: f64, h: f64) -> Stamp { Stamp { id: 1, page: 0, x: 100.0, y: 100.0, w: w, h: h, kind: .Shape { form: .Line { from: Dot { x: 0.0, y: 0.0 }, to: Dot { x: 1.0, y: 1.0 }, arrow: false }, look: Stroke {} } } }
+
+test "a line is taken hold of where it's drawn, also when it's flat, and by its ends once selected" {
+    let s = marking_up()
+    s.stamps.push(slope(200.0, 100.0))
+    assert stamp_at(s.stamps, 0, 200.0, 150.0).is_some() && stamp_at(s.stamps, 0, 280.0, 110.0).is_none()
+    assert stamp_at([slope(200.0, 1.0)], 0, 200.0, 104.0).is_some()
+    assert grab(s, 0, 300.0, 200.0) is .Some(h) && h.grip == .Move
+    s.picked = .Some(0)
+    let .Some(h) = grab(s, 0, 302.0, 201.0) else { assert false; return }
+    assert h.grip == .To
+    drag_stamp(mut s.stamps[0], h, 60.0, 150.0, 600.0, 800.0)
+    assert s.stamps[0].x == 60.0 && s.stamps[0].w == 40.0 && s.stamps[0].h == 50.0
+    let .Some(.Shape { shape: .Line { from, to }, .. }) = pdf_item(s.stamps[0]) else { assert false; return }
+    assert from == (100.0, 100.0) && to == (60.0, 150.0)
+}
+
+test "a drawing keeps its shape when it's made larger" {
+    let t = Stamp { page: 0, x: 0.0, y: 0.0, w: 100.0, h: 50.0, kind: .Shape { form: .Pen { strokes: [] }, look: Stroke {} } }
+    drag_stamp(mut t, Held { index: 0, dx: 0.0, dy: 0.0, grip: .Corner }, 200.0, 10.0, 600.0, 800.0)
+    assert t.w == 200.0 && t.h == 100.0
+}
+
+test "a click on words that are selected types in them" {
+    let s = marking_up()
+    s.stamps.push(Stamp { id: 9, page: 0, x: 100.0, y: 100.0, w: 60.0, h: 16.0, kind: .Text { text: "Hello", look: Wording {} } })
+    for k in 0..2u64 {
+        assert !press_pdf(mut s, 0, 110.0, 108.0, 1)
+        s.held = grab(s, 0, 110.0, 108.0)
+        s.picked = .Some(0)
+        let _ = release_pdf(mut s)
+        assert is_typing(s) == (k == 1)
+        s.held = .None
+    }
+}
+
+test "a size is typed, and one that isn't there yet changes nothing" {
+    let s = marking_up()
+    for (typed, size) in [("1", 12.0f64), ("18", 18.0), ("", 18.0), ("10,5", 10.5)] {
+        send(mut s, .Pdf { act: .Size { text: typed.clone() } })
+        assert s.pdf.words.size == size && size_now(s) == typed
+    }
+    send(mut s, .StampSize { up: true })
+    assert size_now(s) == "12"
+}
+
+test "a link that leads nowhere says so, and Enter waits for a good one" {
+    let s = marking_up()
+    s.stamps.push(Stamp { id: 1, page: 0, x: 10.0, y: 10.0, w: 60.0, h: 16.0, kind: .Link { to: "not here" } })
+    s.picked = .Some(0)
+    s.keyboard = .Box {}
+    send(mut s, .Enter)
+    assert link_wrong(s) && s.picked == .Some(0)
+    send(mut s, .StampText { text: "1" })
+    send(mut s, .Enter)
+    assert s.picked.is_none() && !in_box(s)
+}
+
+test "Escape closes Find before it ends the editing" {
+    let s = marking_up()
+    s.find = .Some(Find {})
+    s.keyboard = .Box {}
+    send(mut s, .Escape)
+    assert s.pdf.on && s.find.is_none()
+}
+
+test "Ctrl+Z takes back a stroke of the signature being drawn, not a change to the file" {
+    let s = marking_up()
+    send(mut s, .Pdf { act: .Pick { tool: .Box } })
+    drag(mut s, (100.0, 100.0), (200.0, 200.0))
+    s.over = .Sign(Pad { strokes: [[(1.0f32, 1.0f32)], [(5.0f32, 5.0f32)]] })
+    send(mut s, .Undo)
+    assert s.stamps.len() == 1 && s.over is .Sign(p) && p.strokes.len() == 1
+}
+
+priv fn new_one(y: f64, kind: NewField) -> Stamp { Stamp { page: 0, x: 50.0, y: y, w: 200.0, h: 20.0, kind: .Field { kind: kind, name: "f$y", choices: "One, Two", needed: false } } }
+
+test "Tab goes through every kind of field, and Space ticks the one it's on" {
+    provide { std.tasks.PoolTasks } {
+        let s = marking_up()
+        let plain = pdfsave.from_pages(page.Doc { pages: [page.Page { w: 600.0, h: 800.0 }] }, paint.Faces.new(), pdfsave.Extras {})
+        let made = pdfsave.add(plain.view_of(), "", pdf_items([new_one(100.0, .Line), new_one(200.0, .Tick), new_one(300.0, .Pick)]).view_of(), paint.Faces.new(), 0)?
+        let f = pdfpage.File.open(move made, "")?
+        s.form = .Some(pdfsave.form(mut f))
+        let _ = press_pdf(mut s, 0, 60.0, 110.0, 1)
+        send(mut s, .Edit { act: .Tab { out: false } })
+        assert !is_typing(s) && s.on_field == .Some((1, 0))
+        send(mut s, .Pdf { act: .PressField })
+        assert field_value(s, 1).len() == 1
+        send(mut s, .Pdf { act: .ToField { back: false } })
+        assert s.on_field == .Some((2, 0))
+        send(mut s, .Pdf { act: .PressField })
+        assert s.over is .Menu(_)
+        send(mut s, .Escape)
+        send(mut s, .Pdf { act: .ToField { back: false } })
+        assert is_typing(s) && s.on_field.is_none()
+        send(mut s, .Edit { act: .Tab { out: true } })
+        assert s.on_field == .Some((2, 0))
+        send(mut s, .Escape)
+        assert s.on_field.is_none() && s.pdf.on
+    }
+}
+
+test "the handle of words is clear of them, and widens them by as much as it's dragged" {
+    let t = Stamp { page: 0, x: 100.0, y: 100.0, w: 60.0, h: 16.0, kind: .Text { text: "Hello", look: Wording {} } }
+    assert handles_of(t)[0].1 > 162.0
+    drag_stamp(mut t, Held { index: 0, dx: 0.0, dy: 0.0, grip: .Side }, handles_of(t)[0].1 + 40.0, 0.0, 600.0, 800.0)
+    let .Text { look, .. } = t.kind else { assert false; return }
+    assert look.width == 100.0
+}
+
+test "after replacing, Ctrl+Z isn't left to the box that was typed in" {
+    let s = marking_up()
+    s.pdf.swap = .Some(Swap { find: "a", by: "b" })
+    s.keyboard = .Box {}
+    send(mut s, .Enter)
+    assert s.todo.contains(.ReplaceInPdf) && !in_box(s)
+}
+
+test "with the signature's panel open, Enter adds it and Delete leaves the file alone" {
+    let s = marking_up()
+    s.stamps.push(slope(100.0, 100.0))
+    s.picked = .Some(0)
+    s.over = .Sign(Pad { strokes: [[(1.0f32, 1.0f32)]] })
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for key in [ui.KeyIn.Delete, ui.KeyIn.Enter] { w.input_with(mut s, .Key { key: key, mods: ui.Mods {} }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c }) }
+    assert s.stamps.len() == 1 && s.todo.contains(.KeepSignature)
+}
+
+test "a size is typed whole while words are being typed on the page" {
+    let s = marking_up()
+    let _ = press_pdf(mut s, 0, 100.0, 100.0, 1)
+    let sink = ui.Cmds<Msg>.new()
+    on(mut s, .Pdf { act: .Size { text: "3" } }, mut sink)
+    assert is_typing(s) && sink.is_empty()
+}
+
+test "a kept signature shows its cross under the mouse, and the cross forgets it" {
+    let s = marking_up()
+    s.kept.push(KeptInk { file: "", picture: page.Picture { w: 10, h: 10, rgba: Vec.filled<u8>(400, 0) } })
+    s.over = .Sign(Pad {})
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let card = ui.key("win").child("padview").child("box").child("saved").index(0).child("one").index(0)
+    let .Some(r) = w.rect_of(card) else { assert false; return }
+    w.input_with(mut s, .Move { x: r.x + 40.0, y: r.y + 40.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.over is .Sign(p) && p.over == .Some(0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: r.x + 148.0, y: r.y + 10.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Up { x: r.x + 148.0, y: r.y + 10.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.todo.contains(.KeptForget { index: 0 })
+}
+
+test "with the question about saving open, Enter answers it and isn't typed on the page" {
+    let s = marking_up()
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(r) = w.rect_of(area_id()) else { assert false; return }
+    w.input_with(mut s, .Down { x: r.x + 400.0, y: r.y + 200.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    w.input_with(mut s, .Up { x: r.x + 400.0, y: r.y + 200.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // The page has the keyboard: Enter starts a line in it.
+    w.input_with(mut s, .Key { key: .Enter }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "\n"
+    send(mut s, .Edit { act: .Delete { go: .Left } })
+    send(mut s, .EditType { text: "Bye" })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "Bye"
+    send(mut s, .Close)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "Bye"
+    assert s.todo.contains(.Save)
+}
+
+test "Enter in the size goes back to the words, and answers a question that's open first" {
+    let s = marking_up()
+    let _ = press_pdf(mut s, 0, 100.0, 100.0, 1)
+    send(mut s, .Pdf { act: .Size { text: "36" } })
+    s.keyboard = .Box {}
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert !in_box(s) && is_typing(s) && s.pdf.sizing.is_none()
+    send(mut s, .Pdf { act: .Size { text: "20" } })
+    s.keyboard = .Box {}
+    send(mut s, .Close)
+    send(mut s, .Enter)
+    assert s.todo.contains(.Save)
+}
+
+test "only one tool looks picked, also while replacing" {
+    let s = marking_up()
+    for tool in [PdfTool.Text, .Pen, .Cover, .Mark { how: .Strike }, .Line, .Link, .Field] {
+        s.pdf.tool = tool
+        for replacing in [false, true] {
+            s.pdf.swap = if replacing { .Some(Swap {}) } else { .None }
+            let n: u64 = 0
+            for p in pdf_tools(s) { if p is .Tool { on, .. } | .Both { on, .. } { if on { n += 1 } } }
+            assert n == 1
+        }
+    }
+}
