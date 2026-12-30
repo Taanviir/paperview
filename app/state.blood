@@ -561,8 +561,7 @@ pub struct State {
     pub kept_inks: Vec<u64> = []
     pub changed: bool = false
     pub saving: Option<Saving> = .None
-    /// The file that's taking a while to open.
-    pub coming: Option<Coming> = .None
+    pub coming: Coming = .None
     /// The stamp whose text or place is being changed.
     pub picked: Option<u64> = .None
     pub held: Option<Held> = .None
@@ -612,9 +611,6 @@ pub struct State {
     pub copies: str = ""
     pub copied_n: u64 = 0
     pub came: Vec<(str, str)> = []
-    /// The copy being taken out of a zip.
-    pub unpacking: str = ""
-    pub unpack_beside: bool = false
     /// This is the small window of quick look, and whether it shows now.
     pub looking: bool = false
     pub looked: bool = false
@@ -627,9 +623,8 @@ pub struct State {
     pub versions: Vec<(KeptAt, str)> = []
     /// New versions of Paperview are looked for and fetched without being asked.
     pub auto_update: bool = false
-    /// What plays on a slide, and where the one that was asked for goes.
+    /// What plays on a slide.
     pub clip: Option<Clip> = .None
-    pub clip_at: Option<(u64, page.Link)> = .None
     /// What's open was opened with a key, so it's there at once.
     pub still: bool = false
     /// How many signatures were put down, and the last one, which settles on its page.
@@ -1191,6 +1186,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.edit.is_some() {
                 if s.changed { s.over = .Leave(.Open { path: s.path.clone() }) } else { s.todo.push(.OpenPath { path: s.path.clone() }) }
             } else if can_edit(s) {
+                s.coming = .None
                 s.todo.push(.Edit)
             }
         }
@@ -2137,6 +2133,7 @@ priv fn escape_page(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if presenting(s) || in_cinema(s) { leave_screen(mut s) }
     else if in_box(s) && s.paging.is_some() { s.paging = .None }
     else if in_box(s) && s.find.is_some() { on(mut s, .FindClose, mut cmds) }
+    else if !(s.coming is .None) { s.coming = .None }
     else if info_shown(s) && covers { s.right = .None }
     else if panel_shown(s) && covers { close_said(mut s) }
     else if s.compare.is_some() && s.folder.is_none() { end_compare(mut s) }
@@ -2266,7 +2263,12 @@ pub enum Way { None, Back, Forward }
 @derive(Eq, Show)
 pub struct How { pub step: bool = false, pub way: Way = .None, pub quiet: bool = false, pub end: bool = false, pub find: str = "", pub line: u64 = 0, pub outside: bool = false }
 
-pub struct Coming { pub path: str, pub how: How = How {} }
+/// What's taking a while to open: a file, or one that's taken out of the zip or the slides at `from`. Whoever goes
+/// somewhere else meanwhile stays there.
+pub enum Coming { None, File { path: str, how: How = How {} }, Unpack { from: str, to: str, put: Put } }
+
+/// Where a file that was taken out goes: in the window, beside the open one, or on the slide its link is on.
+pub enum Put { Window, Beside, Slide { page: u64, at: page.Link } }
 
 /// Whether this comes from time passing or the mouse moving, and not from something the user did.
 pub fn by_itself(m: Msg) -> bool { m is .Tick | .Tip { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
@@ -2279,9 +2281,7 @@ pub fn drop_tip(mut s: State) { if std.mem.take(mut s.tip) is .Some(t) { t.shown
 pub fn toast_of(s: State) -> str {
     if s.toast != "" { return s.toast.clone() }
     if s.saving is .Some(c) { return if c.print { "Getting ready to print" } else { "Saving ${base_name(c.to)}" } }
-    if s.unpacking != "" { return "Opening ${base_name(s.unpacking)}" }
-    if s.coming is .Some(c) { return "Opening ${base_name(c.path)}" }
-    ""
+    match s.coming { .None => "", .File { path, .. } | .Unpack { to: path, .. } => "Opening ${base_name(path)}" }
 }
 
 /// What's open. A picture is kept on the graphics card as it came. Word takes signatures and text but not
@@ -2745,7 +2745,7 @@ pub fn follow_link(mut s: State, url: str) {
         }
         return
     }
-    if url.starts_with(slides.CLIP) { if s.unpacking != "" { return }; s.clip_at = clip_place(s, url); s.todo.push(.Clip { url: url.clone(), beside: false }); return }
+    if url.starts_with(slides.CLIP) { s.todo.push(.Clip { url: url.clone(), beside: false }); return }
     if url.starts_with("#") {
         let id = url[1..url.len()].clone()
         for k in 0..s.places.len() {
@@ -2926,6 +2926,7 @@ pub fn back_to_spot(mut s: State) {
 /// Notes that a file was opened, for going back and for the list of recent ones.
 pub fn note_opened(mut s: State, from: str, to: str, step: bool) {
     s.tip = .None
+    s.coming = .None
     if from != "" && from != to && !step {
         s.past.push(from.clone())
         if s.past.len() > 100 { let _ = s.past.try_remove(0) }

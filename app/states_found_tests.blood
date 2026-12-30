@@ -93,7 +93,7 @@ test "Esc in the find box closes that first, and then takes back a cut" {
     assert s.cut.is_empty()
 }
 
-test "found: the row the keys have left still opens" {
+test "a row the keys have left doesn't open" {
     let s = a_pdf(3)
     s.keyboard = .List
     s.side_on = "/d/a.pdf"
@@ -102,7 +102,7 @@ test "found: the row the keys have left still opens" {
     send(mut s, .SideMove { by: -3 })
     assert s.side_on == "/d/sub"
     send(mut s, .SideShow)
-    assert s.todo == [Todo.OpenPath { path: "/d/c.pdf", how: How { step: true, quiet: true } }]
+    assert s.todo.is_empty()
 }
 
 test "keys don't get past the signature's dialog" {
@@ -385,14 +385,14 @@ test "yes to a question about one file is for that file, whichever is open by th
     assert s.todo == [Todo.History { ask: .Forget { path: "/d/b.pdf" } }]
 }
 
-test "found: a file that takes long to open can't be called off" {
-    let s = a_pdf(3)
-    s.coming = .Some(Coming { path: "/d/slow.pdf" })
-    send(mut s, .Escape)
-    send(mut s, .CloseFile)
-    s.folder = .Some(cards(3))
-    send(mut s, .CloseFile)
-    assert s.coming.is_some()
+test "a file that takes long to open is called off by Esc, and by going somewhere else" {
+    for how in [0u64, 1, 2] {
+        let s = a_pdf(3)
+        s.coming = .File { path: "/d/slow.pdf" }
+        assert toast_of(s) == "Opening slow.pdf"
+        if how == 0 { send(mut s, .Escape) } else if how == 1 { note_opened(mut s, s.path.clone(), "/d\\", false) } else { s.what = .Text; send(mut s, .EditAsk) }
+        assert s.coming is .None && toast_of(s) == ""
+    }
 }
 
 test "an agent's file doesn't take a signature that's being drawn away" {
@@ -405,15 +405,25 @@ test "an agent's file doesn't take a signature that's being drawn away" {
 
 // ---- answers from elsewhere ----
 
-test "a video on a slide keeps its place when another is clicked before it plays" {
-    let s = a_pdf(1)
-    s.what = .Slides
-    s.unpacking = ""
-    for (n, x) in [("a", 10.0f64), ("b", 300.0f64)] { s.doc.pages[0].links.push(page.Link { x: x, y: 10.0, w: 50.0, h: 50.0, url: "${slides.CLIP}$n.mp4" }) }
-    follow_link(mut s, "${slides.CLIP}a.mp4")
-    s.unpacking = "/tmp/1/a.mp4"
-    follow_link(mut s, "${slides.CLIP}b.mp4")
-    assert match s.clip_at { .Some(c) => c.1.x == 10.0, .None => false }
+test "the last of two videos clicked on a slide is the one that plays, in its own place" {
+    provide { media.Player.Memory } {
+        for n in ["a", "b"] { media.MemoryPlayer.add("/tmp/$n.mp4", media.Clip { duration: 9.0 }) }
+        let s = a_pdf(1)
+        for (n, x) in [("a", 10.0f64), ("b", 300.0f64)] { s.coming = .Unpack { from: s.path.clone(), to: "/tmp/$n.mp4", put: .Slide { page: 0, at: page.Link { x: x, y: 10.0, w: 50.0, h: 50.0, url: "" } } } }
+        taken_out(mut s, s.path.clone(), "/tmp/a.mp4", "")
+        assert s.clip.is_none()
+        taken_out(mut s, s.path.clone(), "/tmp/b.mp4", "")
+        assert match s.clip { .Some(c) => c.at.x == 300.0, .None => false }
+    }
+}
+
+test "a file from a zip that's been left doesn't open" {
+    provide { media.Player.Memory } {
+        let s = State { path: "/d/a.zip", coming: .Unpack { from: "/d/a.zip", to: "/tmp/1/x.txt", put: .Window } }
+        note_opened(mut s, "/d/a.zip", "/d/b.pdf", false)
+        taken_out(mut s, "/d/a.zip", "/tmp/1/x.txt", "")
+        assert s.todo.is_empty() && s.came.is_empty()
+    }
 }
 
 test "work is still unsaved when its file is renamed and the copy then fails" {
@@ -594,7 +604,7 @@ test "a presentation goes to the last page when the file has become shorter" {
     }
 }
 
-test "found: a turning picture goes on turning over the next one" {
+test "a turning picture and a menu go with their file" {
     provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d")?
         for n in ["a", "b"] { std.sys.Fs.write_atomic("/d/$n.png", image.png_encode(image.Image { w: 90, h: 60, pixels: Vec.filled<u8>(90 * 60 * 4, 255) })?.view_of())? }
@@ -610,6 +620,6 @@ test "found: a turning picture goes on turning over the next one" {
         let m = more_menu(s)
         show_menu(mut s, move m, 10.0, 10.0)
         open_path(mut s, mut r, mut desk, "/d/b.png", "", How {}, .None)
-        assert s.path == "/d/b.png" && s.spin.is_some() && s.over is .Menu(_)
+        assert s.path == "/d/b.png" && s.spin.is_none() && s.over is .None
     }
 }
