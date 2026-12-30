@@ -125,7 +125,8 @@ priv fn said_view(s: State, r: Remark, i: u64, mut v: ui.View<Msg>, l: Look) {
                 }
             }
         }
-        if under { v.row("bin", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(4.0, 4.0) }) { mut v => icon_button(mut v, "x", "bin", FINE, ui.Insets.xy(5.0, 5.0), "Remove", false, l, .Agents { ask: .Remove { id: c.id.clone() } }) } }
+        // Always there, as a row that changes under the mouse loses its click.
+        v.row("bin", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.xy(4.0, 4.0), style: v.style(ui.Style { opacity: if under { 1.0 } else { 0.0 } }) }) { mut v => icon_button(mut v, "x", "bin", FINE, ui.Insets.xy(5.0, 5.0), "Remove", false, l, .Agents { ask: .Remove { id: c.id.clone() } }) }
         v.on_input { move e => match e.kind { .Move => if under { .Pass } else { .Send(.Agents { ask: .Point { id: c.id.clone() } }) }, .Leave => .Send(.Agents { ask: .Point { id: "" } }), _ => .Pass } }
     }
 }
@@ -134,15 +135,18 @@ priv fn said_view(s: State, r: Remark, i: u64, mut v: ui.View<Msg>, l: Look) {
 fn said_marks(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
     let done = s.leaves[i].lit != 0 && s.leaves[i].lit == lit_on(s, i)
     let n: u64 = 0
-    for (m, on, area, band) in marks_on(s, i) {
+    for (m, on, area) in marks_on(s, i) {
         if n > 700 { break }
         n += 1
         if area {
             let edge = v.style(ui.Style { border: .Some(ui.Color.from_rgb(0xe89600, 1.0)), border_w: 2.0, radius: 6.0, bg: if on { .Some(ui.Color.from_rgb(0xffcd28, 0.12)) } else { .None } })
             v.row_at("box", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(m.x.to_f32() * unit, 0.0), top: std.f32.max(m.y.to_f32() * unit, 0.0) } }) { mut v => v.rect("m", ui.Box { w: .Fixed { pt: m.w.to_f32() * unit }, h: .Fixed { pt: m.h.to_f32() * unit }, style: edge }) }
-        } else if band { mark(mut v, "said", n, m, unit, ui.Color.from_rgb(0xffcd28, if on { 0.34 } else { 0.17 })) }
-        else if !done { mark(mut v, "said", n, m, unit, ui.Color.from_rgb(0xffcd28, if on { 0.5 } else { 0.34 })) }
+        } else if !done { mark(mut v, "said", n, m, unit, ui.Color.from_rgb(0xffcd28, if s.dark && s.what == .Text { if on { 0.26 } else { 0.13 } } else if on { 0.5 } else { 0.34 })) }
     }
     if s.agents.pointed == "" || !takes_marks(s) { return }
-    for r in s.agents.items { if r.about.id == s.agents.pointed && !r.area { for (k, m) in r.spots { if k == i { mark(mut v, "lit", n, m, unit, ui.Color.from_rgb(0xffb400, 0.2)); n += 1 } } } }
+    for r in s.agents.items { if r.about.id == s.agents.pointed && !r.area { for (k, m) in r.spots { if k == i {
+        let edge = v.style(ui.Style { border: .Some(ui.Color.from_rgb(0xe89600, 0.7)), border_w: 1.0, radius: 2.0 })
+        v.row_at("lit", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(m.x.to_f32() * unit, 0.0), top: std.f32.max(m.y.to_f32() * unit, 0.0) } }) { mut v => v.rect("m", ui.Box { w: .Fixed { pt: m.w.to_f32() * unit }, h: .Fixed { pt: m.h.to_f32() * unit }, style: edge }) }
+        n += 1
+    } } } }
 }

@@ -304,6 +304,22 @@ ln -s "/mnt/c/Users/<you>/AppData/Local/Programs/Paperview Blood/wsl/paperview" 
 
 Then `paperview .` opens the current folder, and `paperview contract.docx` opens a file. `paperview app.js:120` opens one at a line.
 
+## Working with agents
+
+Claude Code, Codex and Pi can show you files in Paperview, comment on them, and see what you have open when you say "this". It's off until you switch on **Agents** in Settings (Ctrl+,). That connects the ones you have, on Windows and in WSL. Restart the sessions you have open.
+
+Paperview adds a plugin to Claude Code (`skills/paperview-blood` in its folder), an extension to Pi (`extensions/paperview-blood.js`), and a marked part at the end of Codex's `config.toml`. Switching it off takes them away again, so do that before you uninstall Paperview. Other agents in WSL that speak the Model Context Protocol, version 2026-07-28, can start `paperview mcp`. Paperview on Linux has no agents.
+
+Then talk to the agent as usual: "show me the contract", "show me what you changed", "fix what I selected".
+
+- **Showing a file.** It opens at the place the agent means, with its comment beside it, if you're in another window. While you're using Paperview it waits in the panel at the right instead, and the button with the speech bubble turns blue. If Paperview is closed, it opens.
+- **Several files** come as a list with a word about them. It stays in the panel until you press ×. Click one to open it. One that changed since the last commit opens beside what it was. The agent doesn't wait, so tell it what you think in the chat.
+- **Comments** are listed in the same panel. What they're about is highlighted on the file, or has a box around it. Click a comment to go to its place, or a mark to find its comment. Paperview keeps comments in its own folder, never in the file, and they follow what they're about when the file changes. To remove one, rest the mouse on it and press the bin.
+- **A place without a comment** stays marked until your next click on the file.
+- **A copy with the comments.** For a PDF, **Save comments into a PDF…** under **⋯** makes a copy with them as notes, which other PDF readers show too.
+
+An agent can't change, save, move, delete or sign anything through Paperview. It reaches Paperview over a private channel on this PC, not over the network, and Paperview says so when one looks at what you have open. What an agent reads goes to the service it runs on, and a document can hold text meant to mislead it.
+
 ## If it crashes
 
 Paperview starts again by itself with the same file open. If it stops again within a minute, it leaves that file closed. **Problem log** in Settings shows what happened. It also says why a file wouldn't open or save. The log stays on your PC, but it can contain file names.
