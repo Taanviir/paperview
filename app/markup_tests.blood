@@ -300,3 +300,20 @@ test "with the question about saving open, Enter answers it and isn't typed on t
     assert s.stamps[0].kind is .Text { text, .. } && text == "Bye"
     assert s.todo.contains(.Save)
 }
+
+test "Enter in the size goes back to the words, and answers a question that's open first" {
+    let s = marking_up()
+    let _ = press_pdf(mut s, 0, 100.0, 100.0, 1)
+    send(mut s, .Pdf { act: .Size { text: "36" } })
+    s.boxed = true
+    let w = ui.Scene.open<Msg>(2048, 1000.0, 843.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Enter }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+    assert !s.boxed && is_typing(s) && s.pdf.sizing.is_none()
+    send(mut s, .Pdf { act: .Size { text: "20" } })
+    s.boxed = true
+    send(mut s, .Close)
+    send(mut s, .Enter)
+    assert s.todo.contains(.Save)
+}
