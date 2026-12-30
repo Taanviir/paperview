@@ -435,7 +435,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
     v.col("viewer", ui.Box { style: st, h: .Fill }) { mut v =>
         if s.leaves.is_empty() {
             // Nothing's here yet, but it's on its way: a file, or the preview of what's being edited.
-            if s.starting || s.note == "" && s.password.is_none() && (s.coming.is_some() || s.passive) { return }
+            if s.starting || s.note == "" && s.password.is_none() && (s.coming is .File { .. } || s.passive) { return }
             if s.password is .Some(typed) {
                 quiet_page(s, "locked", file_art(s.path), if s.note == "" { "This PDF needs a password" } else { "That isn't the password" }, if s.looking { "Open it in Paperview to type it." } else { "" }, mut v, l) { mut v =>
                     type_box(s, .Password, "password", "Password", dotted(typed), .Fixed { pt: 220.0 }, 29.0, v.style(ui.Style { bg: .Some(l.pop), radius: 6.0, border: .Some(l.line), pressed_border: .Some(l.accent), border_w: 1.0, color: .Some(l.text), pad: ui.Insets.xy(10.0, 6.0) }), mut v)
@@ -512,7 +512,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
                     // A question over the page has the keys.
                     .Key { key: .Enter, .. } if is_modal(s) => .Send(.Enter)
-                    .Text { .. } | .Key { .. } if is_typing(s) && !is_modal(s) && !over(s) => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
+                    .Text { .. } | .Key { .. } if is_typing(s) && front(s) == .Page => match edit_input(e, false) { .Some(m) => .Send(m), .None => .Pass }
                     _ => .Pass
                 }
             }
@@ -1065,7 +1065,7 @@ priv fn editor_line(d: Edit, path: str, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// The keys go to the text, so it has a caret.
-fn caret_shown(s: State) -> bool { s.edit.is_some() && s.keyboard == .Page && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.frame.active }
+fn caret_shown(s: State) -> bool { shows(s) == .Editor && s.keyboard == .Page && front(s) == .Page && s.frame.active }
 
 /// The caret in the window's pixels, and how high it is. No height when there's none.
 fn caret_place(s: State) -> (i32, i32, i32) {
@@ -1101,7 +1101,12 @@ priv fn editor(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
     v.on_input { move e =>
         // What can be folded shows while the mouse is over the numbers.
         if e.kind is .Move && !s.held_text { if s.edit is .Some(d) { let over = e.x.to_f64() < d.gutter() * shown_zoom(s).to_f64() * 4.0 / 3.0; if over != d.over { return .Send(.Edit { act: .Margin { on: over } }) } } }
-        match edit_input(e, s.held_text) { .Some(m) => .Send(m), .None => .Pass }
+        match e.kind {
+            // What's in front of the text has the keys.
+            .Key { key: .Enter, .. } if front(s) != .Page => .Send(.Enter)
+            .Key { .. } | .Text { .. } if front(s) != .Page => .Pass
+            _ => match edit_input(e, s.held_text) { .Some(m) => .Send(m), .None => .Pass }
+        }
     }
 }
 
@@ -1387,6 +1392,31 @@ priv fn sure_view(s: State, q: Question, mut v: ui.View<Msg>, l: Look) {
 }
 
 /// A question over the window, and the buttons that answer it.
+/// An address can be long and have no place to end a line, so it gets some.
+priv fn link_view(s: State, url: str, mut v: ui.View<Msg>, l: Look) {
+    let shown = if letters_in(url) > 300 { "${url[0..byte_of(url, 300)]}…" } else { url.clone() }
+    for sign in ["/", "?", "&", "=", "-", "."] { shown = shown.replace(sign, "$sign\u{200b}") }
+    question(s, "link", if url.lower().starts_with("mailto:") { "Write an email?" } else { "Open this link in your browser?" }, shown, mut v, l) { mut v =>
+        v.space()
+        word(mut v, "stay", "Cancel", l, .Escape)
+        primary(mut v, "go", "Open", l, .LinkOpen)
+    }
+}
+
+/// Asked before the voice is fetched, and how far that is.
+priv fn voice_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    let part: Option<f64> = match s.aloud { .Some(a) => match a.phase { .Getting { part } => .Some(part), _ => .None }, .None => .None }
+    question(s, "voice", "Read aloud needs a voice", "One download of ${voice_size() / 1000000} MB. After that it works offline.", mut v, l) { mut v =>
+        if part is .Some(p) {
+            v.col("bar", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 28.0 }, justify: .Center }) { mut v => v.stack("all", ui.Box { h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.text, 0.14)), radius: 2.0, clip_children: true }) }) { mut v => v.rect("part", ui.Box { w: .Fixed { pt: 200.0 * p.to_f32() }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(l.accent) }) }) } }
+            v.row("n", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v => v.text("t", "${(p * 100.0).to_u64()}%", text_of_size(mut v, 13.0, l.muted)) }
+        }
+        v.space()
+        word(mut v, "stay", "Cancel", l, .AloudStop)
+        if part.is_none() { primary(mut v, "go", "Download", l, .AloudGet) }
+    }
+}
+
 priv fn question(s: State, key: str, ask: str, why: str, mut v: ui.View<Msg>, l: Look, buttons: |mut ui.View<Msg>|) {
     dialog(s, key, 440.0, 0.0, ui.Insets.xy(20.0, 18.0), .Escape, mut v, l) { mut v =>
         v.text_box("say", ask, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(16.0, HEAVY), color: .Some(l.text) }))
@@ -1610,9 +1640,6 @@ fn seek_bar(p: Playing, w: f32, mut v: ui.View<Msg>, l: Look) {
     slider("seek", w, if length > 0.0 { (p.now.position / length).to_f32() } else { 0.0 }, mut v, l, { to => .Player { ask: .To { seconds: to.to_f64() * length } } })
 }
 
-/// Something that takes the keys is on top.
-priv fn over(s: State) -> bool { s.quick.is_some() }
-
 fn side_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Down, ui.Mods {}, .SideMove { by: 1 })
     v.key(.Up, ui.Mods {}, .SideMove { by: -1 })
@@ -1638,7 +1665,7 @@ priv fn typed_keys(mut v: ui.View<Msg>, send: |str| -> Msg) {
 }
 
 /// Something of Paperview's is open that's typed in, or used with the keys.
-pub fn wants_typing(s: State) -> bool { is_modal(s) || over(s) || in_box(s) || s.find.is_some() || on_list(s) || s.sheet != .None || web_asks(s).is_some() }
+pub fn wants_typing(s: State) -> bool { front(s) != .Page || in_box(s) || s.find.is_some() || on_list(s) }
 
 /// A menu, over a clear sheet that closes it.
 priv fn menu_view(m: Menu, mut v: ui.View<Msg>, l: Look) {
@@ -1828,6 +1855,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .Colours(c) { colours_view(s, c, mut v, l) }
         if s.over is .Delete(p) { delete_view(s, p, mut v, over) }
         if s.over is .Sure(q) { sure_view(s, q, mut v, over) }
+        if s.over is .Link(url) { link_view(s, url, mut v, over) }
+        if s.over is .Voice { voice_view(s, mut v, over) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
         frame_buttons(s, mut v, l)
     }
@@ -1844,7 +1873,26 @@ priv fn drop_view(s: State, mut v: ui.View<Msg>, l: Look) {
 
 /// What fills the window beside the list and under the bars.
 fn content(s: State, mut v: ui.View<Msg>, l: Look) {
-    if s.folder is .Some(f) { folder_view(s, f, mut v, l) } else if s.arrange is .Some(p) && !presenting(s) { pages_view(s, p, mut v, l) } else if s.edit is .Some(d) { v.row("two", ui.Box { h: .Fill }) { mut v => v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }; if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } } else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); web_hole(s, mut v, l) } } } else if s.web is .Some(w) { web_page(s, w, mut v, l) } else if s.playing is .Some(p) { player(s, p, mut v, l) } else if s.table is .Some(t) { table(s, t, mut v, l) } else if s.pack is .Some(p) { pack_view(s, p, mut v, l) } else if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } else { viewer(s, mut v, l) }
+    match shows(s) {
+        .Folder => { if s.folder is .Some(f) { folder_view(s, f, mut v, l) } }
+        .Pages => { if s.arrange is .Some(p) { pages_view(s, p, mut v, l) } }
+        .Editor => { if s.edit is .Some(d) { edited_view(s, d, mut v, l) } }
+        .Web => { if s.web is .Some(w) { web_page(s, w, mut v, l) } }
+        .Player => { if s.playing is .Some(p) { player(s, p, mut v, l) } }
+        .Zip => { if s.pack is .Some(p) { pack_view(s, p, mut v, l) } }
+        .Sheet | .Comparison if s.table.is_some() => { if s.table is .Some(t) { table(s, t, mut v, l) } }
+        .Comparison => { if s.compare is .Some(c) { two_viewers(s, c, mut v, l) } }
+        _ => viewer(s, mut v, l)
+    }
+}
+
+/// The text, and what it makes beside it.
+priv fn edited_view(s: State, d: Edit, mut v: ui.View<Msg>, l: Look) {
+    v.row("two", ui.Box { h: .Fill }) { mut v =>
+        v.col("text", ui.Box { w: .Fixed { pt: viewer_w(s) }, h: .Fill }) { mut v => editor(s, d, mut v, l); editor_line(d, s.path, mut v, l) }
+        if s.preview.len() > 0 { v.col("look", ui.Box { h: .Fill }) { mut v => viewer(s.preview[0], mut v, l) } }
+        else if web_beside(s) { v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) }); web_hole(s, mut v, l) }
+    }
 }
 
 /// The keys while a menu or a dialog is open: its own, and none of what's behind it.
@@ -1883,6 +1931,19 @@ fn sheet_keys(s: State, mut v: ui.View<Msg>) {
     if s.linux { v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close }) }
 }
 
+/// The search has the keys, and what's behind it none.
+priv fn search_keys(s: State, mut v: ui.View<Msg>) {
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Enter, ui.Mods {}, .Enter)
+    v.key(.Enter, ctrl, .QuickBeside)
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    if s.linux { v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close }) }
+    let deep = inside(s)
+    for (key, down) in [(ui.KeyIn.Down, true), (ui.KeyIn.Up, false)] { v.key(key, ui.Mods {}, if deep { Msg.DeepMove { down: down } } else { .QuickMove { down: down } }) }
+    if !deep { v.key(.Tab, ui.Mods {}, .QuickInto) }
+}
+
 /// The keys for editing a PDF, and for what's selected on it.
 priv fn pdf_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
@@ -1899,54 +1960,75 @@ priv fn pdf_keys(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn app_keys(s: State, mut v: ui.View<Msg>) {
-    if s.sheet != .None && s.quick.is_none() { sheet_keys(s, mut v); return }
-    if pages_shown(s) && s.quick.is_none() { pages_keys(s, mut v); return }
+/// The keys for the open file, wherever in the window the keyboard is.
+priv fn file_keys(s: State, elsewhere: bool, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
     let both = ui.Mods { cmd: true, shift: true }
-    if s.pdf.on || is_typing(s) { pdf_keys(s, mut v) } else { v.key(.Char { ch: 'b' }, ctrl, .Sidebar); v.key(.Char { ch: 'i' }, ctrl, .AtOnce { what: .Info }) }
-    let writes = is_typing(s)
-    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
-    if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
-    v.key(.Char { ch: 's' }, both, .Export)
-    v.key(.Char { ch: 'n' }, both, .AtOnce { what: .NewFolder })
-    v.key(.Char { ch: 'g' }, both, .GoPageAsk)
-    if s.edit.is_some() { v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, opt: true }, .GoLineAsk) }
-    v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
-    v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
-    if s.edit.is_none() { v.key(.Char { ch: 'm' }, ctrl, .MoveOn) }
-    v.key(.Char { ch: 'e' }, both, .Reveal)
-    let elsewhere = aside_has_keys(s)
+    let plain: Vec<(u32, Msg)> = [('e', .EditAsk), ('s', .Save), ('p', .Print)]
+    let shifted: Vec<(u32, Msg)> = [('s', .Export), ('g', .GoPageAsk), ('e', .Reveal), ('v', .Web { ask: .Code }), ('u', .ReadAloud)]
+    for (ch, m) in plain { v.key(.Char { ch: ch }, ctrl, m.clone()) }
+    for (ch, m) in shifted { v.key(.Char { ch: ch }, both, m.clone()) }
     if !elsewhere { v.key(.Char { ch: '0' }, ctrl, .Fit); v.key(.Char { ch: '1' }, ctrl, .Actual); zoom_keys(mut v) }
     if s.table.is_none() { v.key(.Up, ctrl, .Player { ask: .Faster }); v.key(.Down, ctrl, .Player { ask: .Slower }) }
     v.key(.PageDown, ctrl, .TabStep { forward: true })
     v.key(.PageUp, ctrl, .TabStep { forward: false })
+    for forward in [true, false] { v.key(.F { n: 3 }, ui.Mods { shift: !forward }, .FindStep { forward: forward }); v.key(.F { n: 7 }, ui.Mods { shift: !forward }, .CompareStep { forward: forward }) }
+    v.key(.F { n: 5 }, ui.Mods { shift: true }, .Present)
+    if s.edit.is_none() {
+        v.key(.Char { ch: 'd' }, ctrl, .CompareWith)
+        v.key(.Char { ch: 'r' }, ctrl, .Turn { right: true })
+        v.key(.Char { ch: 'r' }, both, .Turn { right: false })
+    }
+}
+
+priv fn app_keys(s: State, mut v: ui.View<Msg>) {
+    match front(s) {
+        .Search => { search_keys(s, mut v); return }
+        .Asked => { v.key(.Escape, ui.Mods {}, .Escape); v.key(.Enter, ui.Mods {}, .Enter); return }
+        .Sheet => { sheet_keys(s, mut v); return }
+        .Dialog | .Drawer | .Page => {}
+    }
+    if pages_shown(s) { pages_keys(s, mut v); return }
+    let ctrl = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    let at = shows(s)
+    // Nothing reaches the file behind a folder.
+    let file = at != .Folder
+    let editing = at == .Editor
+    let writes = file && is_typing(s)
+    if file && (s.pdf.on || writes) { pdf_keys(s, mut v) } else { v.key(.Char { ch: 'b' }, ctrl, .Sidebar); if file { v.key(.Char { ch: 'i' }, ctrl, .AtOnce { what: .Info }) } }
+    v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
+    if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
+    v.key(.Char { ch: 'n' }, both, .AtOnce { what: .NewFolder })
+    if editing { v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, opt: true }, .GoLineAsk) }
+    v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
+    v.key(.F { n: 10 }, ui.Mods { shift: true }, .MenuKey)
+    if !editing { v.key(.Char { ch: 'm' }, ctrl, .MoveOn) }
+    let elsewhere = aside_has_keys(s)
+    if file { file_keys(s, elsewhere, mut v) }
     v.key(.Char { ch: 'f' }, ctrl, .FindOpen)
-    v.key(.Char { ch: 'e' }, ctrl, .EditAsk)
-    if s.edit.is_none() { v.key(.Char { ch: 'r' }, ctrl, .Turn { right: true }); v.key(.Char { ch: 'r' }, both, .Turn { right: false }) }
     v.key(.Char { ch: 'g' }, ctrl, .Browse)
     // These come before the editor's own keys, so what it uses is left out while it's open.
-    if s.edit.is_none() { v.key(.Char { ch: 'd' }, ctrl, .CompareWith); if s.folder.is_some() { v.key(.Up, ui.Mods { opt: true }, .BrowseUp) } else { for (key, on) in [(ui.KeyIn.Up, false), (ui.KeyIn.Down, true)] { v.key(key, ui.Mods { opt: true }, .StepFile { forward: on }) } } }
+    if !editing { if !file { v.key(.Up, ui.Mods { opt: true }, .BrowseUp) } else { for (key, on) in [(ui.KeyIn.Up, false), (ui.KeyIn.Down, true)] { v.key(key, ui.Mods { opt: true }, .StepFile { forward: on }) } } }
     v.key(.Char { ch: 'w' }, ctrl, .AtOnce { what: .CloseFile })
     if s.linux {
         v.key(.Char { ch: 'q' }, ctrl, .AtOnce { what: .Close })
         v.key(.F { n: 11 }, ui.Mods {}, .FullScreen)
-        v.key(.Char { ch: 'z' }, ui.Mods { opt: true }, .WrapCode)
+        if file { v.key(.Char { ch: 'z' }, ui.Mods { opt: true }, .WrapCode) }
     }
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Forward)
-    for (n, plain, shifted) in [(1u8, Msg.AtOnce { what: .Keys }, Msg.AtOnce { what: .Keys }), (3u8, Msg.FindStep { forward: true }, Msg.FindStep { forward: false }), (5u8, Msg.Refresh, Msg.Present), (7u8, Msg.CompareStep { forward: true }, Msg.CompareStep { forward: false })] {
-        v.key(.F { n: n }, ui.Mods {}, plain.clone())
-        v.key(.F { n: n }, ui.Mods { shift: true }, shifted.clone())
-    }
-    if (s.folder.is_some() || on_list(s)) && !over(s) && !in_box(s) {
+    for shift in [false, true] { v.key(.F { n: 1 }, ui.Mods { shift: shift }, .AtOnce { what: .Keys }) }
+    v.key(.F { n: 5 }, ui.Mods {}, .Refresh)
+    if (!file || on_list(s)) && !in_box(s) {
         v.key(.Char { ch: 'x' }, ctrl, .CutOn)
         v.key(.Char { ch: 'v' }, ctrl, .PasteHere)
-        if s.quick.is_none() { v.key(.Delete, ui.Mods {}, .DeleteOn); v.key(.F { n: 2 }, ui.Mods {}, .AtOnce { what: .Rename }) }
+        v.key(.Delete, ui.Mods {}, .DeleteOn)
+        v.key(.F { n: 2 }, ui.Mods {}, .AtOnce { what: .Rename })
     }
-    if on_list(s) && s.quick.is_none() && !in_box(s) {
+    if on_list(s) {
         side_keys(s, mut v)
-    } else if s.folder.is_some() && s.quick.is_none() {
+    } else if !file {
         v.key(.Space, ctrl, .CardSelect)
         v.key(.Char { ch: 'a' }, ctrl, .CardAll)
         v.key(.Left, ui.Mods { shift: true }, .CardRun { by: -1 })
@@ -1965,29 +2047,15 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.PageUp, ui.Mods {}, .CardPage { down: false })
         if !in_box(s) { typed_keys(mut v, { text => .QuickWith { text: text.clone() } }) }
     }
-    v.key(.Char { ch: 'v' }, both, .Web { ask: .Code })
-    v.key(.Char { ch: 's' }, ctrl, .Save)
-    v.key(.Char { ch: 'u' }, both, .ReadAloud)
     if !in_box(s) && !writes { v.key(.Char { ch: 'z' }, ctrl, .Undo) }
     if !elsewhere { v.key(.Escape, ui.Mods {}, .Escape) }
     if !writes || in_box(s) { v.key(.Enter, ui.Mods {}, .Enter) }
-    if s.quick.is_some() { v.key(.Enter, ctrl, .QuickBeside) }
-    else if in_box(s) && s.edit.is_some() && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
-    v.key(.Char { ch: 'p' }, ctrl, .Print)
-    // These would take the key from a text box that's being typed in.
-    if inside(s) {
-        v.key(.Down, ui.Mods {}, .DeepMove { down: true })
-        v.key(.Up, ui.Mods {}, .DeepMove { down: false })
-    } else if s.quick.is_some() {
-        v.key(.Down, ui.Mods {}, .QuickMove { down: true })
-        v.key(.Up, ui.Mods {}, .QuickMove { down: false })
-        v.key(.Tab, ui.Mods {}, .QuickInto)
-    }
-    if s.aloud.is_some() {
+    if in_box(s) && editing && s.find.is_some() { for shift in [false, true] { v.key(.Tab, ui.Mods { shift: shift }, .FindInto) } }
+    if file && s.aloud.is_some() {
         v.key(.Left, ctrl, .AloudStep { forward: false })
         v.key(.Right, ctrl, .AloudStep { forward: true })
     }
-    if s.playing.is_some() && !over(s) && s.folder.is_none() && !on_list(s) && !in_box(s) {
+    if at == .Player && !on_list(s) && !in_box(s) {
         v.key(.Char { ch: 'f' }, ui.Mods {}, .Cinema)
         v.key(.Char { ch: 'm' }, ui.Mods {}, .Player { ask: .Mute })
         v.key(.Char { ch: 'c' }, ui.Mods {}, .Cues)
@@ -1997,18 +2065,18 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.End, ui.Mods {}, .Edge { end: true })
         for k in [ui.KeyIn.Right, ui.KeyIn.Down, ui.KeyIn.PageDown, ui.KeyIn.Space] { v.key(k, ui.Mods {}, .PresentStep { forward: true }) }
         for k in [ui.KeyIn.Left, ui.KeyIn.Up, ui.KeyIn.PageUp, ui.KeyIn.Backspace] { v.key(k, ui.Mods {}, .PresentStep { forward: false }) }
-    } else if on_list(s) && !in_box(s) {
+    } else if on_list(s) {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
     } else if in_box(s) {
         // A box of one line has no use for these.
-        if s.find.is_some() && s.edit.is_none() && s.web.is_none() && s.quick.is_none() {
+        if s.find.is_some() && !editing && at != .Web {
             v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
             v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
             v.key(.Down, ui.Mods {}, .Glide { dy: 60.0 })
             v.key(.Up, ui.Mods {}, .Glide { dy: -60.0 })
         }
     } else if writes || elsewhere {
-    } else if !over(s) && s.folder.is_none() && s.edit.is_none() && s.quick.is_none() && s.password.is_none() {
+    } else if file && !editing && s.password.is_none() {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
         v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
         v.key(.Delete, ui.Mods {}, .StampRemove)

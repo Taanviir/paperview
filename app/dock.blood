@@ -96,11 +96,7 @@ priv fn markup_parts(s: State) -> Vec<Part> {
 }
 
 priv fn aloud_parts(s: State, a: Aloud, room: f32) -> Vec<Part> {
-    if a.phase == .Asking {
-        let ask = "Read aloud needs a ${voice_size() / 1000000} MB voice"
-        return [said("ask", ask, wide_of_word(ask)), .Word { key: "get", text: "Download", msg: .AloudGet, main: true }, named("no", "Cancel", .AloudStop)]
-    }
-    if a.phase is .Getting { part } { return [said("got", "Downloading the voice, ${(part * 100.0).to_u64()}%", 210.0), named("no", "Cancel", .AloudStop)] }
+    if a.phase is .Asking | .Getting { .. } { return [] }
     [
         button("back", "previous", .AloudStep { forward: false }), button("pause", if a.phase == .Paused { "play" } else { "pause" }, .AloudPause), button("on", "next", .AloudStep { forward: true })
         .Speed { share: ((a.speed - 0.5) / 2.5).to_f32() }, said("speed", times(a.speed), 40.0), named("voice", voice_label(a.voice), .AloudVoice), button("close", "close", .AloudStop)
@@ -169,10 +165,6 @@ priv fn fitted(move all: Vec<Part>, room: f32) -> Vec<Part> {
 pub fn dock_parts(s: State) -> Vec<Part> {
     if s.looking || presenting(s) || s.folder.is_some() || (s.over is .Setup(_)) { return [] }
     let room = room_beside(s).1 - 28.0
-    if s.link is .Some(url) {
-        let shown = shorten(url, 48)
-        return [said("url", shown, wide_of_word(shown)), .Word { key: "go", text: "Open in browser", msg: .LinkOpen, main: true }, named("no", "Cancel", .Escape)]
-    }
     if s.playing is .Some(p) {
         if !bar_shown(s, p) { return [] }
         return player_parts(s, p, room_beside(s).1)
@@ -191,7 +183,7 @@ pub fn dock_box(s: State) -> (f32, f32, f32, f32) {
     let all = dock_parts(s)
     if all.is_empty() { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
-    if s.playing is .Some(p) && s.link.is_none() { let h = if p.now.has_video { PLAYER_SHADE } else { PLAYER_BAR }; return (left, snap(s, s.win_h - h), room, h) }
+    if s.playing is .Some(p) { let h = if p.now.has_video { PLAYER_SHADE } else { PLAYER_BAR }; return (left, snap(s, s.win_h - h), room, h) }
     let w = std.f32.min(parts_w(all), room - 12.0)
     (snap(s, left + (room - w) / 2.0), snap(s, s.win_h - DOCK_H - DOCK_UP - (if s.table.is_some() { tabs_h(s) } else { 0.0 })), snap(s, w), DOCK_H)
 }
@@ -208,7 +200,7 @@ pub fn dock_view(s: State, mut v: ui.View<Msg>, l: Look) {
     let all = dock_parts(s)
     if all.is_empty() { return }
     let (x, y, w, h) = dock_box(s)
-    if s.playing is .Some(p) && s.link.is_none() { player_bar(s, p.now.has_video, all, (x, y, w, h), mut v, l); return }
+    if s.playing is .Some(p) { player_bar(s, p.now.has_video, all, (x, y, w, h), mut v, l); return }
     v.row("dock", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.row("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, gap: PART_GAP, align: .Center, style: pop_style(mut v, l, ui.Insets.xy(DOCK_PAD, 0.0)) }) { mut v => for i in 0..all.len() { part(s, all[i], i, mut v, Look { off: (DOCK_H - PART_H) / 2.0, ..l }) } }
         v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
@@ -231,7 +223,7 @@ priv fn player_bar(s: State, video: bool, all: Vec<Part>, at: (f32, f32, f32, f3
 
 /// Left, top, width and height of the find box.
 pub fn find_box(s: State) -> (f32, f32, f32, f32) {
-    if s.find.is_none() || presenting(s) || s.folder.is_some() { return (0.0, 0.0, 0.0, 0.0) }
+    if s.find.is_none() || !findable(s) { return (0.0, 0.0, 0.0, 0.0) }
     let (left, room) = room_beside(s)
     let w = std.f32.min(find_field_w(s) + 80.0 + 3.0 * 33.0 + 5.0 * PART_GAP + 2.0 * DOCK_PAD, room - 12.0)
     (snap(s, left + room - w - 22.0), snap(s, bar_h(s) + tools_h(s) + file_bar_h(s) + web_bars(s) + edit_bars(s) + 10.0), snap(s, w), if s.edit.is_some() { 3.0 * DOCK_H - 12.0 } else { DOCK_H })

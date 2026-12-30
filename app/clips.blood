@@ -12,15 +12,47 @@ pub fn clip_in(deck: str, url: str) -> Option<inside.Packed> needs { std.sys.Fs 
 
 /// What the crew has to do to play it, or nothing, with the reason in the window's message.
 pub fn take_clip(mut s: State, url: str, beside: bool) -> Option<Job> needs { std.sys.Fs } {
-    if s.looking || s.unpacking != "" || beside && !s.pair { return .None }
+    if s.looking || beside && !s.pair { return .None }
     let from = if beside { s.beside[0].path.clone() } else { s.path.clone() }
     let .Some(f) = clip_in(from, url) else { s.toast = "This isn't in the file any more, so it can't be played."; return .None }
     if kind_of(f.name) != .Media { s.toast = "Paperview can't play ${ext_of(f.name).upper()} files."; return .None }
-    let to = copy_place(mut s, safe_name(f.name))
-    s.unpack_beside = beside
-    s.unpacking = to.clone()
+    let put: Put = if beside { .Beside } else { match clip_place(s, url) { .Some(p) => .Slide { page: p.0, at: p.1 }, .None => .Window } }
+    take_out(mut s, from, f, move put)
+}
+
+/// Has a file taken out of what it's in. A second click on it while that's under way does nothing.
+fn take_out(mut s: State, from: str, f: inside.Packed, move put: Put) -> Option<Job> {
+    let name = safe_name(f.name)
+    if s.coming is .Unpack { from: zip, to, .. } && zip == from && base_name(to) == name { return .None }
+    if f.locked { s.toast = unpack_trouble(.Locked, base_name(f.name)); return .None }
+    let to = copy_place(mut s, name)
+    s.coming = .Unpack { from: from.clone(), to: to.clone(), put: move put }
     s.toast = ""
-    .Some(.Unpack { zip: from, file: f, to: to })
+    .Some(.Unpack { zip: from.clone(), file: f.clone(), to: to })
+}
+
+/// The file in a row of the open zip, or of the one beside it.
+pub fn take_row(mut s: State, row: u64, beside: bool) -> Option<Job> {
+    if s.looking || beside && !s.pair { return .None }
+    let o: view State = if beside { s.beside[0] } else { s }
+    let .Some(p) = o.pack else { return .None }
+    if row >= p.rows.len() { return .None }
+    let .File { i } = p.rows[row] else { return .None }
+    let (from, f) = (o.path.clone(), p.files[i].clone())
+    take_out(mut s, from, f, if beside { .Beside } else { .Window })
+}
+
+/// It has been taken out, or couldn't be: `wrong` says why.
+pub fn taken_out(mut s: State, zip: str, file: str, wrong: str) needs { media.Player } {
+    if !(match s.coming { .Unpack { to, .. } => to == file, _ => false }) { return }
+    let .Unpack { put, .. } = move std.mem.replace(mut s.coming, Coming.None) else { return }
+    if wrong != "" { s.toast = wrong.clone(); return }
+    s.came.push((file.clone(), zip.clone()))
+    match move put {
+        .Window => s.todo.push(.OpenPath { path: file.clone() })
+        .Beside => { if s.pair && s.beside[0].path == zip { s.todo.push(.Aside { path: file.clone() }) } }
+        .Slide { page, at } => { if !start_clip(mut s, file, page, move at) { s.todo.push(.OpenPath { path: file.clone() }) } }
+    }
 }
 
 /// A video or sound playing where it is on its slide.
@@ -47,15 +79,14 @@ pub fn clip_place(s: State, url: str) -> Option<(u64, page.Link)> {
 pub fn stop_clip(mut s: State) needs { media.Player } { if std.mem.take(mut s.clip) is .Some(c) { let _: Option<()> = try media.Player.close(c.p.handle) } }
 
 /// Starts what was taken out of the slides, where it was clicked. False when it has to open by itself.
-pub fn start_clip(mut s: State, file: str) -> bool needs { media.Player } {
-    let .Some((i, at)) = std.mem.take(mut s.clip_at) else { return false }
+pub fn start_clip(mut s: State, file: str, i: u64, move at: page.Link) -> bool needs { media.Player } {
     stop_clip(mut s)
     try {
         let h = media.Player.open(file)?
         media.Player.play(h)?
         let _: Option<()> = try media.Player.set_volume(h, s.volume)
         let _: Option<()> = try media.Player.set_muted(h, s.muted)
-        s.clip = .Some(Clip { page: i, at: at, file: file.clone(), p: Playing { handle: h, now: media.Player.state(h)?, muted: s.muted }, near: true })
+        s.clip = .Some(Clip { page: i, at: move at, file: file.clone(), p: Playing { handle: h, now: media.Player.state(h)?, muted: s.muted }, near: true })
         true
     } catch { _ => false }
 }

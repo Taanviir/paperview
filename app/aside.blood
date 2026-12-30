@@ -11,6 +11,9 @@ pub fn aside_w(s: State) -> f32 {
 /// What the open file has, with its tools and what's beside its pages.
 pub fn pane_w(s: State) -> f32 { s.win_w - side_room(s) - aside_w(s) }
 
+/// Stands for a second file that's to be read again although it hasn't changed.
+pub const AGAIN: str = "again"
+
 /// Keeps the second file the size of its part of the window.
 pub fn fit_aside(mut s: State) {
     if !s.pair { return }
@@ -24,9 +27,11 @@ pub fn fit_aside(mut s: State) {
     o.left = s.win_w - w + edge
     o.top = bar_h(s)
     o.scale = s.scale
+    // Text is set in the look's own colours.
+    if o.dark != s.dark && (o.what == .Text || o.letter.is_some()) { o.seen = AGAIN }
     o.dark = s.dark
     o.art = s.art
-    o.covered = leaving(s).is_some() || (s.over is .Delete(_)) || (s.over is .Sure(_)) || (s.over is .Ask(_)) || (s.over is .Move(_)) || (s.over is .Sign(_)) || s.sheet != .None
+    o.covered = is_covered(s)
     if moved { settle(mut o); if o.table.is_some() { slide(mut o, 0.0, 0.0) } }
     s.beside.push(move o)
 }
@@ -62,12 +67,20 @@ pub fn on_aside(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     if clicked { s.keyboard = .Beside } else if s.keyboard != .Beside { off_list(mut s) }
     on(mut o, move m, mut cmds)
     if o.toast != "" { s.toast = std.mem.take(mut o.toast) }
-    if o.link.is_some() { s.link = std.mem.take(mut o.link) }
+    lift_link(mut s, mut o)
     s.beside.push(move o)
 }
 
+/// What the second file asks about a link is asked over the whole window.
+fn lift_link(mut s: State, mut o: State) {
+    let .Link(url) = o.over else { return }
+    let to = url.clone()
+    o.over = .None
+    ask_link(mut s, to)
+}
+
 /// Whether what's pressed goes to the second file.
-pub fn aside_has_keys(s: State) -> bool { s.pair && s.keyboard == .Beside && s.quick.is_none() && s.sheet == .None && !is_modal(s) && s.folder.is_none() && aside_w(s) > 0.0 }
+pub fn aside_has_keys(s: State) -> bool { s.pair && s.keyboard == .Beside && front(s) == .Page && s.folder.is_none() && aside_w(s) > 0.0 }
 
 priv fn aside_keys(o: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
