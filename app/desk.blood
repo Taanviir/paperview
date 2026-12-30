@@ -778,7 +778,7 @@ pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, s
     more
 }
 
-priv const TYPED: [str; 4] = ["Segoe UI", "Arial", "Microsoft YaHei", "Segoe UI Symbol"]
+priv const TYPED: [str; 4] = ["Arial", "Segoe UI", "Microsoft YaHei", "Segoe UI Symbol"]
 
 priv fn Desk.typed_fonts(mut d: Desk) needs { std.sys.Fs } {
     if d.typed.is_some() { return }
@@ -795,7 +795,7 @@ priv fn Desk.typed_fonts(mut d: Desk) needs { std.sys.Fs } {
     d.typed = .Some(move faces)
 }
 
-priv const COMMON_FONTS: [str; 14] = ["Segoe UI", "Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Times New Roman", "Verdana", "Liberation Sans", "Liberation Serif", "Liberation Mono", "DejaVu Sans", "Noto Sans", "Noto Serif"]
+priv const COMMON_FONTS: [str; 13] = ["Arial", "Calibri", "Cambria", "Courier New", "Georgia", "Times New Roman", "Verdana", "Liberation Sans", "Liberation Serif", "Liberation Mono", "DejaVu Sans", "Noto Sans", "Noto Serif"]
 
 /// The fonts this computer has, the usual ones first with nothing after them.
 pub fn Desk.families(mut d: Desk) -> Vec<str> needs { std.sys.Fs } {
@@ -843,7 +843,10 @@ priv fn Desk.want_typed(mut d: Desk, wanted: Vec<pdfsave.Wanted>) needs { std.sy
 /// Draws the stamps that changed, and gives words the size they take. Pictures are as they are.
 pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.tasks.Tasks, std.sys.Fs } {
     let any = false
-    for t in s.stamps { if t.stale && !(t.kind is .Signature) { any = true } }
+    for k in 0..s.stamps.len() {
+        if s.stamps[k].stale && s.stamps[k].kind is .Note { .. } { if s.stamps[k].picture.w == 0 { s.stamps[k].picture = bubble() } }
+        if s.stamps[k].stale && s.stamps[k].kind is .Text { .. } | .Shape { .. } { any = true }
+    }
     if !any { return }
     d.fonts_like(s.stamps)
     d.fetch(mut s)
@@ -864,6 +867,17 @@ pub fn Desk.draw_stamps(mut d: Desk, mut s: State) needs { std.tasks.Tasks, std.
         d.set_stamp(mut s, k, made, doc)
     }
     if apart { std.mem.swap(mut d.faces, mut faces); std.mem.swap(mut d.have, mut have) } else { s.doc = move doc }
+}
+
+/// The speech bubble a note shows as.
+priv fn bubble() -> page.Picture {
+    let faces = paint.Faces.new()
+    let cmds: Vec<svg.PathCmd> = [.Move { x: 4.0, y: 4.0 }, .Line { x: 20.0, y: 4.0 }, .Line { x: 20.0, y: 16.0 }, .Line { x: 9.0, y: 16.0 }, .Line { x: 4.0, y: 20.0 }, .Close]
+    let sheet = page.Page { w: 24.0, h: 24.0 }
+    sheet.ops.push(.Fill { cmds: cmds.clone(), rule: .NonZero, paint: .Solid { color: svg.rgba(255, 214, 51, 255) } })
+    sheet.ops.push(.Stroke { cmds: cmds, style: svg.StrokeStyle { width: 1.3, cap: .Butt, join: .Round, miter_limit: 4.0 }, dash: [], dash_at: 0.0, paint: .Solid { color: svg.rgba(163, 123, 0, 255) } })
+    let bits: Option<paint.Bitmap> = try paint.render_clear(sheet, page.Doc {}, mut faces, 4.0)
+    match bits { .Some(b) => page.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() }, .None => page.Picture { w: 0, h: 0, rgba: [] } }
 }
 
 priv fn Desk.item_alone(mut d: Desk, item: pdfsave.Item, mut doc: page.Doc) -> Option<pdfsave.ItemPage> needs { std.tasks.Tasks } {

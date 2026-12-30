@@ -425,21 +425,14 @@ pub fn pages_view(s: State, p: Pages, mut v: ui.View<Msg>, l: Look) {
     let (first, end) = sheet_rows(s, p)
     v.stack("pages", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), clip_children: true }) }) { mut v =>
         let places = gliding(s, p, first * n, std.num.min(end * n, p.now.order.len()), mut v)
-        let at = ui.ListAt { first: first, end: if places.is_some() { first + 1 } else { end }, anchor: first, top: snap(s, SHELF + first.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll), sticky: .None, count: (p.now.order.len() + n - 1) / n }
+        let at = ui.ListAt { first: first, end: first + 1, anchor: first, top: snap(s, SHELF + first.to_f32() * (SHEET_H + SHEET_GAP) - p.scroll), sticky: .None, count: (p.now.order.len() + n - 1) / n }
         v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, at) { mut v =>
-            if places is .Some(at) {
-                // On their way, each has a place of its own. The first row may be half out of view, so all hang from its top.
-                let top = first.to_f32() * (SHEET_H + SHEET_GAP)
-                v.stack("moving", ui.Box { h: .Fixed { pt: (end - first).to_f32() * (SHEET_H + SHEET_GAP) } }) { mut v =>
-                    for k in 0..at.len() {
-                        v.row_at("on", p.now.order[first * n + k], ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: sheets_left(s) + at[k].0, top: std.f32.max(at[k].1 - top, 0.0) } }) { mut v => sheet(s, p, first * n + k, mut v, l) }
-                    }
-                }
-                return
-            }
-            for r in first..end {
-                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: SHEET_H + SHEET_GAP }, gap: SHEET_GAP, pad: ui.Insets { left: sheets_left(s) } }) { mut v =>
-                    for i in r * n..std.num.min((r + 1) * n, p.now.order.len()) { sheet(s, p, i, mut v, l) }
+            // Each has a place of its own, moving or not: one that's held would let go if it changed how it's drawn.
+            // The first row may be half out of view, so all hang from its top.
+            let top = first.to_f32() * (SHEET_H + SHEET_GAP)
+            v.stack("all", ui.Box { h: .Fixed { pt: (end - first).to_f32() * (SHEET_H + SHEET_GAP) } }) { mut v =>
+                for k in 0..places.len() {
+                    v.row_at("on", p.now.order[first * n + k], ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: sheets_left(s) + places[k].0, top: std.f32.max(places[k].1 - top, 0.0) } }) { mut v => sheet(s, p, first * n + k, mut v, l) }
                 }
             }
         }
@@ -485,7 +478,7 @@ priv fn sheet(s: State, p: Pages, i: u64, mut v: ui.View<Msg>, l: Look) {
     let (w, h) = sheet_size(s, p, x)
     // The old picture stays until it's drawn the new way up.
     if t.drawn < 4 && t.drawn % 2 != turn % 2 { std.mem.swap(mut w, mut h) }
-    act_on(mut v, "", .Some(i), "Page ${i + 1}", .One { on: on }, true, ui.Box { w: .Fixed { pt: SHEET_W }, h: .Fixed { pt: SHEET_H }, align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 9.0) }, st, .Pages { act: .Pick { page: x } }, true, { move e => paged(s, e) }) { mut v =>
+    act_on(mut v, "", .Some(x), "Page ${i + 1}", .One { on: on }, true, ui.Box { w: .Fixed { pt: SHEET_W }, h: .Fixed { pt: SHEET_H }, align: .Center, gap: 5.0, pad: ui.Insets.xy(10.0, 9.0) }, st, .Pages { act: .Pick { page: x } }, true, { move e => paged(s, e) }) { mut v =>
         v.row("top", ui.Box { h: .Fixed { pt: PIC_H }, align: .Center, justify: .Center }) { mut v =>
             v.stack("sheet", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), shadow_blur: 7.0, shadow_dy: 1.0, shadow_alpha: 0.16 }) }) { mut v =>
                 if !t.image.is_none() && t.drawn < 4 { v.image("t", ui.Size { w: w, h: h }, t.image) }
@@ -531,6 +524,8 @@ pub fn pages_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Home, m, say_page(.End { last: false, run: run }))
         v.key(.End, m, say_page(.End { last: true, run: run }))
     }
+    v.key(.PageDown, ui.Mods {}, say_page(.Wheel { dy: viewer_h(s) - 40.0 }))
+    v.key(.PageUp, ui.Mods {}, say_page(.Wheel { dy: 40.0 - viewer_h(s) }))
     v.key(.Left, ui.Mods { opt: true }, say_page(.Shift { on: false }))
     v.key(.Right, ui.Mods { opt: true }, say_page(.Shift { on: true }))
     v.key(.Space, ui.Mods {}, say_page(.Mark))

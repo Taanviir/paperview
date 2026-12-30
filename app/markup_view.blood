@@ -9,22 +9,23 @@ priv fn art_of_mark(how: MarkHow) -> str { match how { .Highlight => "marker", .
 /// What the bar over a PDF holds while it's being edited.
 pub fn pdf_tools(s: State) -> Vec<Part> {
     let t = s.pdf.tool
-    let plain = !(s.over is .Sign(_)) && s.pdf.swap.is_none()
+    // One looks picked at a time: signing and replacing come before the tool that's there after them.
+    let free = !(s.over is .Sign(_)) && s.pdf.swap.is_none()
     [
-        .Both { key: "words", art: "type", text: "Text", msg: .Pdf { act: .Pick { tool: .Text } }, on: plain && t == .Text }
+        .Both { key: "words", art: "type", text: "Text", msg: .Pdf { act: .Pick { tool: .Text } }, on: free && t == .Text }
         .Both { key: "sign", art: "signature", text: "Sign", msg: .Sign, on: s.over is .Sign(_) }
         .Both { key: "photo", art: "picture", text: "Picture", msg: .Pdf { act: .Picture }, on: false }
         .Tool { key: "date", art: "date", msg: .AddText { date: true }, on: false }
         .Tool { key: "note", art: "note", msg: .AddNote, on: false }
         .Split
-        does("cover", "eraser", .Pick { tool: .Cover }, t == .Cover)
-        does("marks", art_of_mark(s.pdf.marker), .Marks, t is .Mark { .. })
+        does("cover", "eraser", .Pick { tool: .Cover }, free && t == .Cover)
+        does("marks", art_of_mark(s.pdf.marker), .Marks, free && t is .Mark { .. })
         .Split
-        does("draw", "pen", .Pick { tool: .Pen }, t == .Pen)
-        does("shapes", art_of(s.pdf.shape), .Shapes, t == .Line || t == .Arrow || t == .Box || t == .Ellipse)
+        does("draw", "pen", .Pick { tool: .Pen }, free && t == .Pen)
+        does("shapes", art_of(s.pdf.shape), .Shapes, free && (t == .Line || t == .Arrow || t == .Box || t == .Ellipse))
         .Split
-        does("link", "link", .Pick { tool: .Link }, t == .Link)
-        does("field", "field", .Pick { tool: .Field }, t == .Field)
+        does("link", "link", .Pick { tool: .Link }, free && t == .Link)
+        does("field", "field", .Pick { tool: .Field }, free && t == .Field)
         does("swapall", "replace", .Replace, s.pdf.swap.is_some())
         .Split
         .Both { key: "sheets", art: "pages", text: "Pages", msg: .PagesOpen, on: false }
@@ -37,7 +38,10 @@ pub fn pdf_tools(s: State) -> Vec<Part> {
 /// The left of a part and the bar it's in: over the page, or under it.
 priv fn part_place(s: State, key: str) -> (f32, f32) {
     let x = side_room(s) + 8.0
-    for p in tools_of(s).start { if key_of(p) == key { return (x, bar_h(s) + tools_h(s) - 5.0) }; x += part_w(p) + PART_GAP }
+    let bar = tools_of(s)
+    for p in bar.start { if key_of(p) == key { return (x, bar_h(s) + ROW_H - 5.0) }; x += part_w(p) + PART_GAP }
+    x = side_room(s) + 8.0
+    for p in bar.more { if key_of(p) == key { return (x, bar_h(s) + tools_h(s) - 5.0) }; x += part_w(p) + PART_GAP }
     let (left, top, _, _) = dock_box(s)
     x = left + DOCK_PAD
     for p in dock_parts(s) { if key_of(p) == key { return (x, top) }; x += part_w(p) + PART_GAP }
@@ -101,7 +105,7 @@ fn word_parts(s: State, look: Wording) -> Vec<Part> {
     let out: Vec<Part> = []
     if s.pdf.on { out.push(.Word { key: "family", text: if look.family != "" { look.family.clone() } else if look.was.len() > 0 { "As it was" } else { "Standard" }, msg: .Pdf { act: .Families }, main: false }) }
     out.push(button("less", "less", .StampSize { up: false }))
-    out.push(said("size", "${(look.size + 0.5).to_u64()}", 30.0))
+    out.push(.Field { key: "size", hint: "", text: size_now(s), w: 34.0, what: .Size })
     out.push(button("more", "more", .StampSize { up: true }))
     if s.pdf.on {
         out.push(does("bold", "bold", .Bold, look.bold))
@@ -109,18 +113,19 @@ fn word_parts(s: State, look: Wording) -> Vec<Part> {
         let side: Flush = if look.side == .Start { if look.rtl == .Some(true) { .Right } else { .Left } } else { look.side }
         for (key, to) in [("alignleft", Flush.Left), ("aligncenter", Flush.Center), ("alignright", Flush.Right)] { out.push(does(key, key, .Side { to: to }, side == to)) }
     }
+    out.push(said("room", "", 8.0))
     let inks: Vec<(u32, str)> = [(INKS[n], INK_NAMES[n].clone()) for n in 0..INKS.len()]
     colours(mut out, inks, look.rgb)
     out
 }
 
-fn stroke_parts(look: Stroke, closed: bool) -> Vec<Part> {
+fn stroke_parts(s: State, look: Stroke, closed: bool) -> Vec<Part> {
     let out: Vec<Part> = []
     if closed { out.push(.Word { key: "outline", text: "Outline", msg: .Pdf { act: .Outline }, main: look.outline }) }
     if look.outline || !closed {
         colours(mut out, strokes(), look.rgb)
         out.push(does("thinner", "less", .Thick { up: false }, false))
-        out.push(said("thick", if look.thick < 1.0 { "0.5 pt" } else { "${look.thick.to_u64()} pt" }, 44.0))
+        out.push(.Field { key: "size", hint: "", text: size_now(s), w: 34.0, what: .Size })
         out.push(does("thicker", "more", .Thick { up: true }, false))
     }
     if closed {
@@ -145,15 +150,33 @@ pub fn next_parts(s: State, room: f32) -> Vec<Part> {
         .Text => word_parts(s, s.pdf.words)
         .Mark { how } => { let out: Vec<Part> = []; colours(mut out, markers(), s.pdf.inks[how_at(how)]); out }
         .Cover => { let out: Vec<Part> = []; colours(mut out, covers(), s.pdf.cover); out }
-        .Pen | .Line | .Arrow => stroke_parts(s.pdf.stroke, false)
-        .Box | .Ellipse => stroke_parts(s.pdf.stroke, true)
+        .Pen | .Line | .Arrow => stroke_parts(s, s.pdf.stroke, false)
+        .Box | .Ellipse => stroke_parts(s, s.pdf.stroke, true)
         _ => []
     }
     let hint = hint_of(s.pdf.tool)
-    let wide = said_wide(hint, 13.0).ceil() + 14.0
-    // What it does comes first to go when there's no room for all.
-    if parts_w(out) + wide + 17.0 <= room + 16.0 { if out.len() > 0 { out.push(.Split) }; out.push(said("hint", hint, wide)) }
+    say_hint(mut out, hint, room)
     out
+}
+
+/// What a click does comes first to go when there's no room for all.
+priv fn say_hint(mut out: Vec<Part>, hint: str, room: f32) {
+    let wide = wide_of_word(hint)
+    if hint != "" && parts_w(out) + wide + 17.0 <= room + 16.0 { out.push(said("hint", hint, wide)) }
+}
+
+/// The size its box shows: that of what's selected, or of what comes next.
+pub fn size_now(s: State) -> str {
+    if s.pdf.sizing is .Some(typed) { return typed.clone() }
+    if s.picked is .Some(k) { if k < s.stamps.len() { return sized_as(match s.stamps[k].kind { .Text { look, .. } => look.size, .Shape { look, .. } => look.thick, _ => 0.0 }) } }
+    sized_as(if s.pdf.tool == .Text { s.pdf.words.size } else { s.pdf.stroke.thick })
+}
+
+/// Whether the selected link leads nowhere, as it would be left out of the copy.
+pub fn link_wrong(s: State) -> bool {
+    let .Some(k) = s.picked else { return false }
+    if k >= s.stamps.len() { return false }
+    match s.stamps[k].kind { .Link { to } => to.trim() != "" && pdfsave.link_to(to, s.doc.pages.len()).is_none(), _ => false }
 }
 
 pub fn stamp_parts(s: State, t: Stamp, room: f32) -> Vec<Part> {
@@ -164,7 +187,7 @@ pub fn stamp_parts(s: State, t: Stamp, room: f32) -> Vec<Part> {
         .Note { text } => field = .Some(("Note", text.clone()))
         .Highlight { how, rgb, text, .. } => { field = .Some(("A note on it", text.clone())); if s.pdf.on || how != .Highlight { colours(mut rest, markers(), rgb) } }
         .Signature => {}
-        .Shape { form, look } => { for p in stroke_parts(look, form is .Box || form is .Ellipse) { rest.push(p.clone()) } }
+        .Shape { form, look } => { for p in stroke_parts(s, look, form is .Box || form is .Ellipse) { rest.push(p.clone()) } }
         .Cover { rgb } => colours(mut rest, covers(), rgb)
         .Link { to } => field = .Some(("Web address, email or page number", to.clone()))
         .Field { kind, name, choices, needed } => {
@@ -176,8 +199,8 @@ pub fn stamp_parts(s: State, t: Stamp, room: f32) -> Vec<Part> {
     }
     let again = match t.kind { .Text { look, .. } => look.was.is_empty(), .Signature => true, _ => false }
     if s.doc.pages.len() > 1 && again { rest.push(named("every", "On every page", .StampEvery)) }
-    rest.push(button("remove", "bin", .StampRemove))
-    rest.push(named("done", "Done", .Escape))
+    let boxed = t.kind is .Cover { .. } || (t.kind is .Shape { form, .. } && (form is .Box || form is .Ellipse))
+    if s.pdf.on && boxed { say_hint(mut rest, "Click inside to write on it.", room) }
     let .Some((hint, words)) = field else { return rest }
     let out: Vec<Part> = [.Field { key: "t", hint: hint, text: words, w: std.f32.clamp(room - parts_w(rest) - 40.0, 90.0, 280.0), what: .Stamp }]
     for p in rest { out.push(p.clone()) }
@@ -192,7 +215,7 @@ pub fn block_frame(s: State, i: u64, unit: f32, mut v: ui.View<Msg>) {
         if b.0 != i || k >= b.1.len() { continue }
         let f = b.1[k]
         v.row("block", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: f.x.to_f32() * unit, top: f.y.to_f32() * unit } }) { mut v =>
-            v.rect("b", ui.Box { w: .Fixed { pt: f.w.to_f32() * unit }, h: .Fixed { pt: f.h.to_f32() * unit }, style: v.style(ui.Style { border: .Some(ui.Color.from_rgb(0x2b5fd9, 0.7)), border_w: 1.0, radius: 2.0 }) })
+            v.rect("b", ui.Box { w: .Fixed { pt: f.w.to_f32() * unit }, h: .Fixed { pt: f.h.to_f32() * unit }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x5078f0, 0.07)), border: .Some(ui.Color.from_rgb(0x7f9cf0, 1.0)), border_w: 1.0, radius: 2.0 }) })
         }
     }
 }

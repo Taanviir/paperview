@@ -21,3 +21,39 @@ test "each kind of file has its own tools, and nothing open has no bar" {
     assert first(pdf) == "Edit" && first(other) == "Open in its usual app" && first(text) == "Edit"
     assert tools_h(State {}) == 0.0 && tools_h(pdf) == 40.0
 }
+
+test "in a small window a PDF's tools go on under the others, and none is lost" {
+    let s = State { win_w: 1400.0, win_h: 320.0, sidebar: false, path: "/d/a.pdf", signable: true }
+    s.doc.pages.push(page.Page { w: 600.0, h: 800.0 })
+    s.leaves.push(Leaf { w: 800.0, h: 1066.6 })
+    s.pdf.on = true
+    let all = tools_of(s).start.len()
+    assert tools_of(s).more.is_empty() && tools_h(s) == 40.0
+    s.win_w = 480.0
+    let t = tools_of(s)
+    assert t.more.len() > 0 && t.start.len() + t.more.len() >= all - 1 && tools_h(s) > 70.0 && parts_w(t.more) < 480.0
+    let had = t.start.len()
+    // Save comes without moving any of them.
+    s.changed = true
+    assert tools_of(s).start.len() == had
+}
+
+test "a signature's paper gets smaller with the window, so its buttons stay in it" {
+    let s = State { win_w: 1100.0, win_h: 760.0 }
+    assert pad_fit(s) == (1.0, 4, 0)
+    for _ in 0..8u64 { s.kept.push(KeptInk { file: "", picture: page.Picture { w: 1, h: 1, rgba: [0, 0, 0, 0] } }) }
+    assert pad_fit(s) == (1.0, 4, 2)
+    s.win_w = 480.0
+    s.win_h = 320.0
+    let (k, across, rows) = pad_fit(s)
+    assert k < 0.7 && across == 2 && 52.5 + 57.0 + 4.0 + rows.to_f32() * 68.0 + PAD_H * k <= 260.5
+}
+
+test "the buttons for pages keep their places when a page is picked" {
+    let s = State { win_w: 1000.0, win_h: 800.0, sidebar: false, path: "/d/a.pdf" }
+    for _ in 0..3u64 { s.leaves.push(Leaf { w: 400.0, h: 500.0 }) }
+    let p = new_pages(s)
+    let before = parts_w(pages_parts(p, 900.0))
+    p.pick(0, 0)
+    assert parts_w(pages_parts(p, 900.0)) == before
+}

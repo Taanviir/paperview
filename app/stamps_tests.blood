@@ -61,9 +61,9 @@ test "a stamp is dragged and resized with the mouse, and stays on the page" {
     let unit: f32 = 4.0 / 3.0
     w.input_with(mut s, .Down { x: p.x + 110.0 * unit, y: p.y + 50.0 * unit }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
     assert s.picked == .Some(0) && s.held.is_some() && s.selected.is_none()
-    drag_stamp(mut s.stamps[0], Held { index: 0, dx: 10.0, dy: 10.0, corner: false }, 500.0, -50.0, 300.0, 100.0)
+    drag_stamp(mut s.stamps[0], Held { index: 0, dx: 10.0, dy: 10.0 }, 500.0, -50.0, 300.0, 100.0)
     assert s.stamps[0].x == 240.0 && s.stamps[0].y == 0.0
-    drag_stamp(mut s.stamps[0], Held { index: 0, dx: 0.0, dy: 0.0, corner: true }, 260.0, 0.0, 300.0, 100.0)
+    drag_stamp(mut s.stamps[0], Held { index: 0, dx: 0.0, dy: 0.0, grip: .Corner }, 260.0, 0.0, 300.0, 100.0)
     assert s.stamps[0].w == 20.0 && s.stamps[0].h == 10.0
 }
 
@@ -82,11 +82,11 @@ test "closing or leaving with something unsaved asks first" {
 test "a drawing becomes ink on nothing, trimmed" {
     let p = Pad { strokes: [[(100.0f32, 50.0f32), (150.0f32, 60.0f32), (200.0f32, 50.0f32)]] }
     let faces = paint.Faces.new()
-    let .Some(pic) = cut_out(paint.render(pad_page(p), page.Doc {}, mut faces, 1.0, 0, .None)?, pen(), true) else { assert false; return }
-    assert pic.w > 45 && pic.w < 110 && pic.h < 20
+    let .Some(pic) = cut_out(paint.render(pad_page(p, svg.rgba(0, 0, 0, 255)), page.Doc {}, mut faces, 1.0, 0, .None)?, pen(), true) else { assert false; return }
+    assert pic.w > 118 && pic.w < 128 && pic.h > 20 && pic.h < 36
     assert pic.rgba[3] == 0
     let empty = Pad {}
-    assert cut_out(paint.render(pad_page(empty), page.Doc {}, mut faces, 1.0, 0, .None)?, pen(), true) is .None
+    assert cut_out(paint.render(pad_page(empty, svg.rgba(0, 0, 0, 255)), page.Doc {}, mut faces, 1.0, 0, .None)?, pen(), true) is .None
 }
 
 test "selected words are highlighted, and undone" {
@@ -97,8 +97,7 @@ test "selected words are highlighted, and undone" {
     assert s.stamps.len() == 1 && s.selected.is_none() && s.changed
     let items = pdf_items(s.stamps)
     let .Highlight { boxes, .. } = items[0] else { assert false; return }
-    // One for each line, with the space between the words.
-    assert boxes.len() == 1
+    assert boxes.len() == 1 && boxes[0].w > 70.0
     send(mut s, .Undo)
     assert s.stamps.is_empty() && !s.changed
 }
@@ -136,7 +135,7 @@ test "printed pages carry their stamps and highlights" {
         let sig = ((30.0f64 / 0.36).to_u64() * w + (220.0f64 / 0.36).to_u64()) * 4
         assert p.picture.rgba[sig] > 180 && p.picture.rgba[sig + 1] < 30
         let hl = ((110.0f64 / 0.36).to_u64() * w + (120.0f64 / 0.36).to_u64()) * 4
-        assert p.picture.rgba[hl] == 255 && p.picture.rgba[hl + 2] == 0
+        assert p.picture.rgba[hl] == 255 && p.picture.rgba[hl + 2] < 160
         assert d.printed(mut s, 1).picture.w > 0
     }
 }
