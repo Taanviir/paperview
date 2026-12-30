@@ -1,0 +1,176 @@
+/// What an agent starts, with `--mcp`: it speaks the agent's protocol on stdin and stdout, and passes what's asked on to
+/// the Paperview that's open.
+namespace paperview
+
+priv const ENDS: str = "Paperview Blood agents"
+priv const LINE_MAX: u64 = 4_194_304
+/// How long a closed Paperview may take to open, and an open one to answer.
+priv const OPENING_NS: u64 = 15_000_000_000
+priv const ANSWER_NS: u64 = 60_000_000_000
+
+/// `args` are `--mcp`, and `--distro` and `--cwd` with where the agent is. `--mcp --end` ends every one that runs, as they
+/// hold on to Paperview's file while it's replaced.
+pub fn serve_agents(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Stdio, std.tasks.Tasks, winshell.Door } {
+    if args.contains("--end") { winshell.Door.end_all(ENDS); return 0 }
+    winshell.Door.end_with(ENDS)
+    let cwd = option_of(args, "--cwd")
+    if cwd == "" { cwd = std.sys.cwd() ?? "" }
+    let side = agents.Side { distro: option_of(args, "--distro"), cwd: cwd }
+    let lines = std.sync.Channel.new<str>(1000)
+    scope {
+        let reader = fork { read_lines(lines) }
+        serve_lines(side, lines)
+        std.sync.Channel.close(lines)
+        std.tasks.Task.join_ok(move reader)
+    }
+    std.sync.Channel.release(move lines)
+    winshell.Door.close()
+    0
+}
+
+fn option_of(args: Vec<str>, name: str) -> str {
+    for i in 0..args.len() { if args[i] == name && i + 1 < args.len() { return args[i + 1].clone() } }
+    ""
+}
+
+/// Passes on each line of the input, until it ends. One that's far too long becomes one that can't be read.
+fn read_lines(lines: std.sync.Channel<str>) needs { std.sys.Stdio } {
+    let held = std.bytes.Bytes.new()
+    let skips = false
+    loop {
+        let more = std.bytes.Bytes.new()
+        let n = std.sys.Stdio.read_in(mut more) ?? 0
+        let got = more.view_of()
+        let from: u64 = 0
+        for i in 0..got.len() {
+            if got[i] != '\n' { continue }
+            if !skips { held.push_bytes(got[from..i]) }
+            let line = if skips || held.len() > LINE_MAX { "{" } else { std.text.from_utf8_lossy(held.view_of()) }
+            skips = false
+            held.clear()
+            from = i + 1
+            if std.sync.Channel.send(lines, move line).is_err() { return }
+        }
+        if !skips { held.push_bytes(got[from..got.len()]) }
+        if held.len() > LINE_MAX { skips = true; held.clear() }
+        if n == 0 { break }
+    }
+    if held.len() > 0 { let _ = std.sync.Channel.send(lines, std.text.from_utf8_lossy(held.view_of())) }
+    std.sync.Channel.close(lines)
+}
+
+struct Serving {
+    /// Lines that came while another request was busy.
+    queue: Vec<str> = []
+    /// The pipe is open.
+    open: bool = false
+    asked: u64 = 0
+}
+
+/// Why there's no answer: nobody waits for one anymore, or what the agent should know.
+enum NoAnswer { Cancelled, Wrong { why: str } }
+
+/// Answers one request after another, until the input ends.
+fn serve_lines(side: agents.Side, lines: std.sync.Channel<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, winshell.Door } {
+    let s = Serving {}
+    loop {
+        let line = ""
+        if s.queue.len() > 0 { line = s.queue.try_remove(0) ?? "" } else { let .Ok(next) = try lines.recv() else { return }; line = next }
+        let said = match agents.asked(line, VERSION) {
+            .Nothing | .Cancel { .. } => continue
+            .Reply { line } => line
+            // Its agent has gone.
+            .Call { .. } if lines.is_closed() => continue
+            .Call { id, tool, args, client } => match try pass_on(mut s, side, lines, id, tool, args, client) {
+                .Ok(text) => agents.answered(id, VERSION, text, false)
+                .Err(.Wrong { why }) => agents.answered(id, VERSION, why, true)
+                .Err(.Cancelled) => continue
+            }
+        }
+        let wrote: Option<()> = try std.sys.Stdio.write_out(std.bytes.of_str("$said\n"))
+        if wrote.is_none() { return }
+    }
+}
+
+/// Asks the open Paperview, and gives its answer as text.
+priv fn pass_on(mut s: Serving, side: agents.Side, lines: std.sync.Channel<str>, id: str, tool: str, args: str, client: str) -> str needs { std.sys.Env, std.sys.Fs, winshell.Door } fails { NoAnswer } {
+    let started = reach(mut s, lines, id, tool)?
+    s.asked += 1
+    let line = try { agents.question(s.asked, tool, client, started, args, side)? } catch { agents.Wrong { why } => fail .Wrong { why: why } }
+    if line.len() > LINE_MAX { fail .Wrong { why: "That is too much at once. Ask in smaller parts." } }
+    let sent: Option<()> = try winshell.Door.say(line)
+    if sent.is_none() { s.open = false; fail .Wrong { why: agents.STUCK } }
+    let until = std.perf.now_ns() + ANSWER_NS
+    while std.perf.now_ns() < until {
+        let heard = try { winshell.Door.hear(100)? } catch { _ => { s.open = false; fail .Wrong { why: "Paperview was closed." } } }
+        if heard is .Some(answer) {
+            if agents.reply_of(answer) is .Some((n, r)) { if n == s.asked {
+                return match r { .Ok(value) => agents.says(tool, value, side), .Err(w) => fail .Wrong { why: w.why.clone() } }
+            } }
+        }
+        still_wanted(mut s, lines, id, 0)?
+    }
+    // A late answer isn't for the next question.
+    winshell.Door.close()
+    s.open = false
+    fail .Wrong { why: agents.STUCK }
+}
+
+/// Takes in what the agent says, for this long when it says nothing, and fails once it no longer wants this answer.
+priv fn still_wanted(mut s: Serving, lines: std.sync.Channel<str>, id: str, wait_ns: u64) fails { NoAnswer } {
+    let wait = wait_ns
+    loop {
+        let heard = lines.recv_timeout(wait)
+        wait = 0
+        if heard is .Err(.Timeout) { return }
+        match heard.ok() {
+            .Some(line) => match agents.asked(line, VERSION) {
+                .Cancel { id: gone } => {
+                    if gone == id { fail .Cancelled }
+                    s.queue.retain { q => !is_call(q, gone) }
+                }
+                _ => s.queue.push(line.clone())
+            }
+            .None => fail .Cancelled
+        }
+    }
+}
+
+priv fn is_call(line: str, id: str) -> bool { if agents.asked(line, VERSION) is .Call { id: own, .. } { own == id } else { false } }
+
+/// Why the open Paperview can't be asked.
+@derive(Copy, Eq)
+priv enum Shut { Off, Closed, Stuck }
+
+priv fn Shut.why(w: Shut) -> str { match w { .Off => agents.OFF, .Closed => agents.CLOSED, .Stuck => agents.STUCK } }
+
+priv fn knock() -> Option<Shut> needs { std.sys.Env, std.sys.Fs, winshell.Door } {
+    if !agents_on(agents_dir()) { return .Some(.Off) }
+    let text: Option<str> = try std.sys.Fs.read_text(join(agents_dir(), "link.json"))
+    let link: Option<agents.Link> = try std.json.decode<agents.Link>(text ?? "")
+    let .Some(l) = link else { return .Some(.Closed) }
+    try {
+        winshell.Door.open(l.pipe, l.pid)?
+        winshell.Door.say(agents.hello(l.key))?
+    } catch { winshell.Error.Missing => return .Some(.Closed), _ => return .Some(.Stuck) }
+    .None
+}
+
+/// Gets to the open Paperview, or opens it for what shows something. Whether it was closed, so that nobody is
+/// reading in it.
+priv fn reach(mut s: Serving, lines: std.sync.Channel<str>, id: str, tool: str) -> bool needs { std.sys.Env, std.sys.Fs, winshell.Door } fails { NoAnswer } {
+    if s.open { let still: Result<Option<str>, winshell.Error> = try winshell.Door.hear(0); if still.is_err() { s.open = false } }
+    if s.open { return false }
+    let shut = knock()
+    let .Some(why) = shut else { s.open = true; return false }
+    if why != .Closed || !tool.starts_with("show_") { fail .Wrong { why: why.why() } }
+    let started: Option<()> = try { winshell.Door.start(winshell.Door.program()?)? }
+    let until = std.perf.now_ns() + OPENING_NS
+    while started.is_some() && std.perf.now_ns() < until {
+        still_wanted(mut s, lines, id, 200_000_000)?
+        shut = knock()
+        let .Some(now) = shut else { s.open = true; return true }
+        why = now
+    }
+    fail .Wrong { why: if why == .Closed { "Paperview was closed, and did not open." } else { why.why() } }
+}

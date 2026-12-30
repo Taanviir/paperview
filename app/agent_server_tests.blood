@@ -1,0 +1,122 @@
+/// What an agent starts, and switching agents on and off, without a real pipe.
+namespace paperview
+
+/// The Paperview at the other end: `answers` are the lines it says, one after each question. "gone" ends it, and "late" says
+/// nothing.
+priv struct Far { opened: bool = false, started: u64 = 0, asked: Vec<str> = [], answers: Vec<str> = [], out: str = "" }
+
+priv service FarSide { fn all() -> (u64, Vec<str>, str) }
+
+priv fn far_of(there: bool, answers: Vec<str>) -> std.sync.Shared<std.sync.Mutex<Far>> { std.sync.Shared.new_mutex<Far>(Far { answers: answers.clone(), started: if there { 1 } else { 0 } }) }
+
+/// `there`: a Paperview is open. Otherwise it's there once it was started, unless it's stuck.
+priv layer FarDoor(there: bool, opens: bool, answers: Vec<str>): winshell.Door, std.sys.Stdio, FarSide needs { std.sys.Fs } {
+    let far: std.sync.Shared<std.sync.Mutex<Far>> = far_of(there, answers)
+    fn all() -> (u64, Vec<str>, str) { std.sync.Shared.with_mutex<Far, (u64, Vec<str>, str)>(far, { mut f => (f.started, f.asked.clone(), f.out.clone()) }) }
+    fn open(pipe: str, pid: u64) fails { winshell.Error } { if !std.sync.Shared.with_mutex<Far, bool>(far, { mut f => f.started > 0 }) { fail .Missing } }
+    fn say(line: str) fails { winshell.Error } { std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.asked.push(line.clone()) }) }
+    fn hear(wait_ms: u32) -> Option<str> fails { winshell.Error } {
+        if wait_ms == 0 { return .None }
+        let said = std.sync.Shared.with_mutex<Far, str>(far, { mut f => f.answers.try_remove(0) ?? "late" })
+        if said == "gone" { fail .Missing }
+        if said == "late" { .None } else { .Some(said) }
+    }
+    fn close() {}
+    fn program() -> str fails { winshell.Error } { "C:\\P.exe" }
+    fn start(exe: str) fails { winshell.Error } { if opens { std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.started += 2 }) } else { fail .Missing } }
+    fn end_with(name: str) {}
+    fn end_all(name: str) {}
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { let s = std.text.from_utf8_lossy(bytes); std.sync.Shared.with_mutex<Far, ()>(far, { mut f => f.out.push(s) }) }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(s: str) {}
+    fn is_tty(fd: i32) -> bool { false }
+}
+
+priv fn call(id: u64, tool: str, args: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args,\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientInfo\":{\"name\":\"pi\"}}}}"
+}
+
+/// Serves these lines, and the ones that come once the first question was answered or given up.
+priv fn serve(given: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, winshell.Door } {
+    let lines = std.sync.Channel.unbounded<str>()
+    for l in given { let _ = lines.try_send(l.clone()) }
+    scope {
+        let t = fork { std.tasks.sleep(std.time.millis(600)) ?? {}; std.sync.Channel.close(lines) }
+        serve_lines(agents.Side { cwd: "C:\\work" }, lines)
+        std.tasks.Task.join_ok(move t)
+    }
+    std.sync.Channel.release(move lines)
+}
+
+priv fn ready(on: bool) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    want_agents(on)?
+    write_in(agents_dir(), "link.json", std.json.encode(agents.Link { pipe: "p", key: "k", pid: 1 }))?
+}
+
+test "what an agent asks reaches the Paperview that's open" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), FarDoor(true, true, ["{\"id\":9,\"value\":{}}", "{\"id\":1,\"value\":{\"path\":\"C:\\\\work\\\\a.md\"}}", "nonsense", "{\"id\":2,\"error\":\"There is no file at C:\\\\b\"}", "gone"]) } {
+        ready(true)?
+        serve([call(1, "show_file", "{\"path\":\"a.md\"}"), call(2, "show_file", "{\"path\":\"C:\\\\b\"}"), call(3, "whats_open", "{}"), call(4, "show_file", "{\"path\":\"\"}")])
+        let (_, asked, out) = FarSide.all()
+        assert asked.len() == 5 && asked[0] == "{\"key\":\"k\"}" && asked[1] == "{\"id\":1,\"tool\":\"show_file\",\"client\":{\"name\":\"pi\"},\"started\":false,\"args\":{\"path\":\"C:\\\\work\\\\a.md\"}}"
+        let said = out.lines()
+        assert said.len() == 4 && said[0].contains("Paperview shows C:\\\\work\\\\a.md.") && said[0].contains("\"isError\":false")
+        assert said[1].contains("There is no file at C:\\\\b") && said[1].contains("\"isError\":true")
+        assert said[2].contains("Paperview was closed.") && said[3].contains("A path is missing.")
+    }
+}
+
+test "a closed Paperview is opened for what shows something" {
+    for (on, opens, tool, want) in [(true, true, "show_file", "Paperview shows C:\\\\a."), (true, true, "whats_open", "Paperview is closed. show_file"), (true, false, "show_files", "Paperview was closed, and did not open."), (false, true, "show_file", "Agents are switched off in Paperview.")] {
+        provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), FarDoor(false, opens, ["{\"id\":1,\"value\":{\"path\":\"C:\\\\a\"}}"]) } {
+            ready(on)?
+            serve([call(1, tool, "{\"path\":\"C:\\\\a\"}")])
+            let (started, asked, out) = FarSide.all()
+            assert out.contains(want)
+            assert started == (if tool == "show_file" && on { 2u64 } else { 0u64 })
+            if started > 0 { assert asked[1].contains("\"started\":true") }
+        }
+    }
+}
+
+test "a cancelled request isn't answered" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?), FarDoor(true, true, ["late", "late", "{\"id\":1,\"value\":{}}", "{\"id\":2,\"value\":{}}"]) } {
+        ready(true)?
+        let cancel = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":"
+        serve([call(7, "whats_open", "{}"), call(8, "whats_open", "{}"), call(9, "whats_open", "{}"), "${cancel}8}}", "${cancel}7}}", "{"])
+        let said = FarSide.all().2.lines()
+        assert said.len() == 2 && said[0].contains("\"id\":9") && said[0].contains("No file is open.") && said[1].contains("-32700")
+        assert FarSide.all().1.len() == 3
+    }
+}
+
+test "switching agents on and off" {
+    provide { std.sys.MemFs, winshell.Host.Memory, winshell.Programs.None, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app"), ("CODEX_HOME", "/codex")])?) } {
+        assert agent_settings() == AgentSettings {}
+        std.sys.Fs.make_dir_all("/codex")?
+        let setup = agent_setup()
+        assert setup.distros == ["Ubuntu"] && setup.usual == [agents.Place { agent: "codex", dir: "/codex" }]
+        assert !must_connect(agent_settings(), setup)
+        want_agents(true)?
+        assert must_connect(agent_settings(), setup)
+        assert switch_agents(setup, true) == setup.usual && agent_settings().connected.places == setup.usual
+        assert !must_connect(agent_settings(), setup)
+        setup.exe = "D:\\P.exe"
+        assert must_connect(agent_settings(), setup)
+        // The user changed their mind before this one got its turn.
+        want_agents(false)?
+        assert switch_agents(setup, true) == setup.usual && std.sys.Fs.read_text("/codex/config.toml")?.contains("C:\\\\Paperview\\\\")
+        assert switch_agents(setup, false).is_empty() && std.sys.Fs.read_text("/codex/config.toml")? == "" && agent_settings() == AgentSettings {}
+    }
+}
+
+test "the way in is written down while agents are on" {
+    provide { std.sys.MemFs, winshell.Host.Memory, std.sys.Env.Fixed(std.sys.EnvMap.from([("APPDATA", "/app")])?) } {
+        assert start_agents()
+        let link = std.json.decode<agents.Link>(std.sys.Fs.read_text(join(agents_dir(), "link.json"))?)?
+        assert link.pipe == "\\\\.\\pipe\\paperview-blood-${"07".repeat(12)}" && link.key == "07".repeat(32)
+        stop_agents()
+        assert !std.sys.Fs.exists(join(agents_dir(), "link.json"))? && winshell.MemoryControl.calls() == ["agents_listen", "agents_stop"]
+    }
+}

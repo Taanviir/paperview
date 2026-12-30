@@ -48,4 +48,6 @@ Settings, signatures, earlier versions and unsaved edits are in `%APPDATA%\Paper
 
 ## Removing it
 
+If you switched on **Agents**, switch it off in Settings first: uninstalling leaves Claude Code, Codex and Pi set up to start Paperview.
+
 On Windows, uninstall it in Windows Settings, under Apps. Tick "My signatures, earlier versions and settings" to delete those too. If you used the zip, switch off **Quick look** first, then delete its folder and `%APPDATA%\Paperview Blood`.

@@ -72,6 +72,15 @@ Var Closed
   ${EndIf}
 !macroend
 
+; So would what agents started, which stays as long as they do. Only a version that knows how to end that writes this file.
+!macro EndAgents
+  ${If} ${FileExists} "$APPDATA\${APP}\agents\settings.json"
+  ${AndIf} ${FileExists} "${EXE}"
+    nsExec::Exec '"${EXE}" --mcp --end'
+    Pop $0
+  ${EndIf}
+!macroend
+
 Function .onInit
   StrCpy $Updating 0
   ${GetParameters} $R8
@@ -91,6 +100,7 @@ FunctionEnd
 
 Section
   !insertmacro EndLook
+  !insertmacro EndAgents
   !insertmacro WaitClosed Quit
   SetOutPath "$INSTDIR"
   File "/oname=${APP}.exe" "${DIST}\Paperview.exe"
@@ -157,6 +167,7 @@ FunctionEnd
 Section "un.Paperview"
   SectionIn RO
   !insertmacro EndLook
+  !insertmacro EndAgents
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP} Quick Look"
   !insertmacro WaitClosed Quit
   !include "${DIST}\types-remove.nsh"
