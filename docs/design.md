@@ -19,8 +19,8 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 
 ## How it looks
 
-- As little as possible. Before adding a button to the bar, take one out or put it in a menu: about nine for a PDF is the most. Read aloud keeps its place there.
-- The top bar stays as it is: the sidebar button, the panel with the file's name in the middle, the window's buttons.
+- As little as possible. The bar over the file (`app/tools.blood`) is full: a PDF has about ten things in it. Before adding one, take one out or put it in a menu. Read aloud keeps its place there.
+- The top bar, in place of a title bar (`app/bar.blood`), stays as it is: the sidebar button, the panel with the file's name in the middle, the window's buttons.
 - Few words. No lines that explain a button: that goes in a tooltip. A button names what it does. One word for one thing, everywhere.
 - Few borders, never one in another. Colour only for meaning. Red is for deleting.
 - Nothing moves when something else appears. Nothing gets bolder when it's picked.

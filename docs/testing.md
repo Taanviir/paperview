@@ -11,6 +11,8 @@ build/build-linux.sh
 tools/try-linux.sh ~/report.docx settings key:ctrl+comma wait:700 shot:1
 ```
 
+`settings` is only the name of the picture, which becomes `.work/shots/settings-1.png`. Instead of a file, `-` opens nothing. `THEME=dark` before it shows the dark look, and `KEEP=1` goes on with the settings of the last try. All steps together may take 100 seconds.
+
 It runs on a screen of its own with fresh settings and no internet. The steps are listed at the top of [tools/try-linux.sh](../tools/try-linux.sh). To see what happens after a crash, use `run:'kill -SEGV $P'`. Several can run at once with `N=101`, `N=102` and so on. It also needs Xvfb, openbox, xdotool and ImageMagick, which `linux-libs.sh` gets.
 
 ## On Windows, from WSL
@@ -20,7 +22,7 @@ build/build-win.sh
 tools/try-windows.sh ~/report.docx settings ctrl:188 wait:700 shot:1
 ```
 
-It runs on a hidden desktop, as `Paperview Trial.exe` with fresh settings of its own, in `%TEMP%\paperview-try`. Some things behave differently there: dragging files in and out, the clipboard, which is the real one, and the shape of the mouse pointer.
+It works like the one above, with Windows' numbers for keys, and may take 55 seconds. It runs on a hidden desktop, as `Paperview Trial.exe` with fresh settings of its own, in `%TEMP%\paperview-try`. Some things behave differently there: dragging files in and out, the clipboard, which is the real one, and the shape of the mouse pointer.
 
 A trial copy with agents switched on would connect the real ones on that PC. Leave them off, or give it a `connected.json` that matches the build: `agents/connected.json` with no `places`, and `exe`, `version` and `setup` as `pkg/agents/connect.blood` works them out.
 
@@ -42,9 +44,17 @@ Only compare numbers from the same quiet PC, before and after a change. 0.11.0 o
 
 ```bash
 git worktree add ../old v0.11.0
-# build it there: build/build-win.sh, then build/installer.sh /tmp/old
-build/installer.sh /tmp/new
+(cd ../old && build/build-win.sh && build/installer.sh /tmp/old)
+build/build-win.sh && build/installer.sh /tmp/new
 tools/rehearse-update.py /tmp/old/Trial-Setup.exe /tmp/new/Trial-Setup.exe
 ```
 
-It installs beside the real Paperview, under the name Paperview Trial, and takes itself away. It does run installers, so ask the owner of the PC first.
+It installs beside the real Paperview, under the name Paperview Trial, and takes itself away. It does run installers, so ask the owner of the PC first. It doesn't cover the app getting an update by itself, or the Linux packages.
+
+## The website
+
+```bash
+tools/site-picture.sh site shot:top js:"document.querySelector('[data-try=sum]').click()" shot:sum
+```
+
+It shows the site in WebKit on Linux, and says what goes wrong in its scripts. `WIDTH=390 HEIGHT=844` is a phone, `DARK=1` someone with dark on.

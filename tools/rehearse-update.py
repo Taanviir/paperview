@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """rehearse-update.py OLD-SETUP NEW-SETUP: installs one version and puts the next over it, on a Windows desktop nobody sees, and checks that
 settings, a signature and a file's earlier version stay. Then it takes everything away again.
 
