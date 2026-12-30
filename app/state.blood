@@ -130,6 +130,10 @@ pub enum Msg {
     FindOpen
     FindText { text: str }
     FindStep { forward: bool }
+    /// The same from its button, which leaves the keys with the box.
+    FindClick { forward: bool }
+    /// From what to find to what to put in its place, and back.
+    FindInto
     Password { text: str }
     /// The mouse on the pages, from the viewer's top left. `clicks` is 0 while it moves.
     Point { x: f32, y: f32, clicks: u32 }
@@ -673,6 +677,8 @@ pub struct State {
     pub differ_on: Option<Range> = .None
     /// What's written over it while it's compared.
     pub head: str = ""
+    /// The box that's typed in, while `boxed`.
+    pub box_on: Option<Typed> = .None
     /// The second file has the keyboard: it was clicked last.
     pub keys_beside: bool = false
     /// It's what the text beside it makes, in half the window.
@@ -1262,7 +1268,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.password.is_some() { s.todo.push(.Unlock) }
             else if s.pack is .Some(p) { let at = p.on; on(mut s, .PackOpen { row: at }, mut cmds) }
             else if s.web is .Some(w) && s.edit.is_none() { s.todo.push(.Web { ask: if w.now.dialog.is_some() { .Answer { yes: true } } else { .Find { forward: true } } }) }
-            else if s.edit.is_some() { find_in_edit(mut s, true) }
+            else if s.edit.is_some() { if s.box_on == .Some(.Replace) { on(mut s, .ReplaceOne, mut cmds) } else { find_in_edit(mut s, true) } }
             else { step_find(mut s, true) }
         }
         .Escape => {
@@ -1323,10 +1329,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: if text == "" { .StopFind } else { .Find { forward: true } } }) }
         }
         .FindWay { part } => {
+            cmds.focus(find_field())
             match part { .Exact => s.find_how.exact = !s.find_how.exact, .Word => s.find_how.word = !s.find_how.word, .Pattern => s.find_how.pattern = !s.find_how.pattern }
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
             if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, what, s.find_how); s.edit = .Some(move d) }
         }
+        .FindClick { forward } => { on(mut s, .FindStep { forward }, mut cmds); cmds.focus(find_field()) }
+        .FindInto => cmds.focus(if s.box_on == .Some(.Replace) { find_field() } else { replace_field() })
         .FindStep { forward } => {
             if s.edit.is_some() { find_in_edit(mut s, forward) }
             else if s.web.is_some() { s.todo.push(.Web { ask: .Find { forward: forward } }) } else { step_find(mut s, forward) }
@@ -1425,8 +1434,10 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.edit = .Some(move d)
             }
             find_in_edit(mut s, true)
+            cmds.focus(replace_field())
         }
         .ReplaceAll => {
+            cmds.focus(replace_field())
             let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
             if std.mem.take(mut s.edit) is .Some(d) {
                 look_for(mut d, what, s.find_how)
@@ -1799,7 +1810,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(page_field())
         }
         .GoPageText { text } => s.paging = .Some(text.clone())
-        .FindClose => { s.find = .None; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
+        .FindClose => { s.find = .None; if s.edit.is_some() { on(mut s, .EditFocus, mut cmds) }; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
         .MarkUp => {
             if !s.signable || s.edit.is_some() || presenting(s) { return }
             s.tip = .None
