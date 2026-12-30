@@ -4,6 +4,18 @@ A small Windows and Linux app for reading Word documents, PDFs, slides, spreadsh
 
 ![A Word document open in Paperview with a signature and a date on it](docs/images/document.png)
 
+## Install
+
+**Windows:** [download the installer](https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe) and open it.
+
+**Linux:** open a terminal and run:
+
+```sh
+curl -fsSL https://taanviir.github.io/paperview/install.sh | sh
+```
+
+That gets the newest version from GitHub, checks that it arrived whole, and installs it. You can [read it first](site/install.sh). [Installing](docs/installing.md) has the other ways, and how to remove it.
+
 ## What it is
 
 It's written in [Blood](https://blood-lang.org), and draws your files itself. Web pages and emails are the exception: they use the WebView2 that comes with Windows, or WebKitGTK on Linux.

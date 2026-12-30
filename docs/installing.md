@@ -22,7 +22,15 @@ Windows doesn't let an app make itself the default. **Default app** in Paperview
 
 ## Linux
 
-There are three files, for Ubuntu 24.04, Debian 13, Fedora 39 or anything newer:
+Open a terminal and run:
+
+```sh
+curl -fsSL https://taanviir.github.io/paperview/install.sh | sh
+```
+
+It gets the newest version from GitHub, checks that it arrived whole, and installs it. Run it again to update. It uses the .deb or the .rpm, which ask for your password. On other systems, and without `sudo`, it puts the AppImage in `~/.local/bin` and Paperview in your menu of apps. You can [read it first](../site/install.sh).
+
+Or install it yourself. There are three files, for Ubuntu 24.04, Debian 13, Fedora 39 or anything newer:
 
 - **.deb**, for Ubuntu, Debian and Mint: `sudo apt install ./Paperview-amd64.deb`
 - **.rpm**, for Fedora: `sudo dnf install ./Paperview-x86_64.rpm`
