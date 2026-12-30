@@ -1,0 +1,84 @@
+--- a/win/d3d12_win.c
++++ b/win/d3d12_win.c
+@@ -1143,6 +1143,18 @@
+     ID3D12GraphicsCommandList_ResourceBarrier(cmd, 1u, &b);
+ }
+ 
++// Pictures are written over whole, so Windows needn't fill their memory with zeros first.
++static _Thread_local bool tl_whole;
++static HRESULT make_resource(
++    ID3D12Device *dev, const D3D12_HEAP_PROPERTIES *hp, const D3D12_RESOURCE_DESC *rd,
++    D3D12_RESOURCE_STATES state, const D3D12_CLEAR_VALUE *clear_val, ID3D12Resource **res
++) {
++    if (tl_whole && SUCCEEDED(ID3D12Device_CreateCommittedResource(
++            dev, hp, (D3D12_HEAP_FLAGS)0x1000, rd, state, clear_val, &IID_ID3D12Resource, (void **)res))) return S_OK;
++    return ID3D12Device_CreateCommittedResource(
++        dev, hp, D3D12_HEAP_FLAG_NONE, rd, state, clear_val, &IID_ID3D12Resource, (void **)res);
++}
++
+ static ID3D12Resource *create_buffer(
+     ID3D12Device *dev, D3D12_HEAP_TYPE heap_type, uint64_t bytes, D3D12_RESOURCE_STATES init_state
+ ) {
+@@ -1166,9 +1178,7 @@
+         .Flags = D3D12_RESOURCE_FLAG_NONE,
+     };
+     ID3D12Resource *res = NULL;
+-    HRESULT hr = ID3D12Device_CreateCommittedResource(
+-        dev, &hp, D3D12_HEAP_FLAG_NONE, &rd, init_state, NULL, &IID_ID3D12Resource, (void **)&res
+-    );
++    HRESULT hr = make_resource(dev, &hp, &rd, init_state, NULL, &res);
+     return SUCCEEDED(hr) ? res : NULL;
+ }
+ 
+@@ -1203,9 +1213,7 @@
+     };
+     D3D12_RESOURCE_DESC rd = make_tex2d_desc(w, h, fmt, flags);
+     ID3D12Resource *res = NULL;
+-    HRESULT hr = ID3D12Device_CreateCommittedResource(
+-        dev, &hp, D3D12_HEAP_FLAG_NONE, &rd, init_state, clear_val, &IID_ID3D12Resource, (void **)&res
+-    );
++    HRESULT hr = make_resource(dev, &hp, &rd, init_state, clear_val, &res);
+     return SUCCEEDED(hr) ? res : NULL;
+ }
+ 
+@@ -1341,11 +1349,14 @@
+ // Consumes one token from the DXGI frame-latency semaphore before starting an onscreen frame so
+ // waiting for VSync sleeps in the kernel instead of spin-waiting inside IDXGISwapChain3::Present.
+ // Bounded timeout ensures occluded, minimized, or unbound composition swapchains cannot hang.
++uint64_t ui_win_waited_us;
+ static void wait_frame_latency(UiGpu *g, DWORD timeout_ms) {
+     if (!g || !g->frame_waitable || g->frame_latency_ready) return;
++    uint64_t from = now_us();
+     if (WaitForSingleObject(g->frame_waitable, timeout_ms) == WAIT_OBJECT_0) {
+         g->frame_latency_ready = true;
+     }
++    ui_win_waited_us += now_us() - from;
+ }
+ 
+ static bool configure_targets(UiGpu *g) {
+@@ -1689,11 +1700,13 @@
+     UiGpu *g, uint32_t w, uint32_t h, DXGI_FORMAT fmt, uint64_t stage_bytes
+ ) {
+     for (int attempt = 0; attempt < 2; attempt++) {
++        tl_whole = true;
+         ID3D12Resource *r = stage_bytes
+             ? create_buffer(g->shared->device, D3D12_HEAP_TYPE_UPLOAD, stage_bytes,
+                             D3D12_RESOURCE_STATE_GENERIC_READ)
+             : create_tex2d(g->shared->device, w, h, fmt, D3D12_RESOURCE_FLAG_NONE,
+                            D3D12_RESOURCE_STATE_COPY_DEST, NULL);
++        tl_whole = false;
+         if (r || attempt == 1 || g->device_lost) return r;
+         uint64_t done = completed_fence(g);
+         bool inflight = g->retired_res_len > 0u || g->retired_srv_len > 0u ||
+@@ -4453,6 +4466,11 @@
+     if (!upload_and_bind_slot(g, ts, rgba, w, h, w * 4u, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))
+         return 0u;
+     invalidate_last_frame_for_image(g, slot);
++    // A sheet or an editor sends one of the same size for each frame.
++    if (ts->shadow && ts->shadow_bytes == need) {
++        memcpy(ts->shadow, rgba, (size_t)need);
++        return slot;
++    }
+     if (ts->shadow) {
+         g->image_shadow_total -= (uint64_t)ts->shadow_bytes;
+         free(ts->shadow);

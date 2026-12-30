@@ -1,6 +1,6 @@
 namespace paperview
 
-priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j: Job) -> Option<Done> needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
+priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j: Job) -> Option<Done> needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let _ = jobs.try_send(move j)
     std.sync.Channel.close(jobs)
     let one = std.sync.Atomic.new(1u64)
@@ -11,7 +11,7 @@ priv fn asked(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, move j:
 }
 
 test "a file read by the crew shows as if the window had read it, with its first page drawn" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/plan.md", std.bytes.of_str("# Plan\n\nBuy milk.\n").view_of())?
         let s = State { win_w: 1000.0, win_h: 700.0, toast: "Copied." }
@@ -34,7 +34,7 @@ test "a file read by the crew shows as if the window had read it, with its first
 }
 
 test "a file that can't be read says why" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d")?
         std.sys.Fs.write_atomic("/d/bad.pdf", std.bytes.of_str("not one").view_of())?
         let o = open_file(stand_in(State {}, "/d/bad.pdf"), Desk {}, "/d/bad.pdf", "")
@@ -45,7 +45,7 @@ test "a file that can't be read says why" {
 }
 
 test "a large picture is shrunk to what shows, and a small one is left alone" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d")?
         for (name, side) in [("big", 1600u32), ("small", 200u32)] {
             let img = image.Image { w: side, h: side, pixels: Vec.filled<u8>(side.to_u64() * side.to_u64() * 4, 200) }
@@ -78,7 +78,7 @@ test "a very large picture is only read as large as it shows, until it's looked 
 }
 
 test "a long text shows whole, and the start of one that may be anything" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         let line = std.bytes.of_str("a line of text that goes on for a while\n")
         let long: Vec<u8> = Vec.with_capacity<u8>(3000000)
         while long.len() < 2900000 { long.append_copy(line) }
@@ -92,14 +92,14 @@ test "a long text shows whole, and the start of one that may be anything" {
 }
 
 test "the font list is kept until the files change" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         let l = read_library(Places { files: ["/f/a.ttf"], index: "/app/fonts.txt" })
         assert l.is_empty() && std.sys.Fs.exists("/app/fonts.txt")?
     }
 }
 
 test "the crew lists files in folders, and searches inside them" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d/sub")?
         for i in 0..30u64 { std.sys.write_text("/d/sub/n$i.txt", if i % 10 == 3 { "a\nthe lease\n" } else { "nothing" })? }
         let jobs = std.sync.Channel.unbounded<Job>()
@@ -130,7 +130,7 @@ test "what's found goes in the order of the files, and the one picked stays pick
 }
 
 test "a scan is read about the size it's shown, and again for a closer look" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.Fs.make_dir_all("/d")?
         let img = image.Image { w: 1600, h: 2000, pixels: Vec.filled<u8>(1600 * 2000 * 4, 190) }
         let doc = page.Doc { pages: [page.Page { w: 400.0, h: 500.0, ops: [.Image { image: 0, m: page.scale(400.0, 500.0), alpha: 1.0 }] }], images: [page.Picture { w: 1600, h: 2000, rgba: img.pixels.clone() }] }
@@ -171,7 +171,7 @@ test "a crowded page drawn on every core looks as it does drawn on one" {
 }
 
 test "code fills the window with its numbers, and a click on one takes the line" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
         std.sys.write_text("/a.py", "def a():\n    return 1\n")?
         std.sys.write_text("/a.txt", "def a():\n    return 1\n")?
         let s = State { win_w: 1000.0, win_h: 700.0, sidebar: false }
@@ -193,4 +193,25 @@ test "code fills the window with its numbers, and a click on one takes the line"
 test "which files show as code goes by their names" {
     for p in ["/a.ts", "/a.mts", "/x.log", "/Dockerfile", "/.gitignore", "/a.json"] { assert is_code(p) }
     for p in ["/a.txt", "/a.md", "/a.rtf", "/notes", "/a.pdf"] { assert !is_code(p) }
+}
+
+test "the crew finds the user's folders and keeps the list, and lays out what's being edited" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.tasks.PoolTasks, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        std.sys.Fs.make_dir_all("/home/work/reports")?
+        std.sys.Fs.make_dir_all("/home/.hidden")?
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let done = std.sync.Channel.unbounded<Done>()
+        let .Some(k) = asked(jobs, done, .Known { known: Known { found: ["/old"], dirs: [("/home", 0)], kept_in: "/app/folders.json" } }) else { assert false; return }
+        let .Known { found } = k else { assert false; return }
+        assert found == ["/home", "/home/work", "/home/work/reports"]
+        let kept: Option<str> = try std.sys.Fs.read_text("/app/folders.json")
+        assert (kept ?? "").contains("reports")
+        let more = std.sync.Channel.unbounded<Job>()
+        let .Some(d) = asked(more, done, .Draft { s: State { path: "/d/plan.md", passive: true }, text: "# Plan\n\nBuy milk.\n", library: font.Library.new() }) else { assert false; return }
+        let .Draft { s, .. } = d else { assert false; return }
+        assert s.leaves.len() == 1 && s.heads.len() == 1 && s.passive
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move more)
+        std.sync.Channel.release(move done)
+    }
 }

@@ -18,6 +18,10 @@ pub enum Job {
     Walk { run: u64, root: str, rules: Rules }
     /// Says which files are worth searching inside, the first of which is number `from`.
     Sort { run: u64, query: str, from: u64, files: Vec<str> }
+    /// Lists the user's folders, for opening one by its name.
+    Known { known: Known }
+    /// Lays out text that's being edited as it reads. `s` is what it goes in.
+    Draft { s: State, text: str, library: font.Library }
     /// Searches inside some files, each with its number.
     Dig { run: u64, query: str, files: Vec<(u64, str)> }
     /// Reads a file that may be next, and `Keep` then makes it the open one.
@@ -66,6 +70,8 @@ pub enum Done {
     Changed { news: News }
     Said { said: Said }
     Found { run: u64, files: Vec<str>, last: bool }
+    Known { found: Vec<str> }
+    Draft { s: State, desk: Desk }
     Sorted { run: u64, worth: Vec<u64> }
     Dug { run: u64, hits: Vec<(u64, DeepHit)> }
     Ahead { file: Opened }
@@ -88,7 +94,7 @@ pub fn draw_icons(which: Strip, scale: f32, dark: bool) -> IconRun {
 
 /// Takes jobs until there are no more to come.
 /// `walk` and `dig` say which listing and which search are still wanted.
-pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>, made: std.sync.Mutex<Made>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
+pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: Places, walk: std.sync.Atomic<u64>, dig: std.sync.Atomic<u64>, made: std.sync.Mutex<Made>) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs, winshell.Guard } {
     let desk = Desk { places: places.clone() }
     let paper: Option<Paper> = .None
     // Another PDF, whose pages are being added.
@@ -125,6 +131,17 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
                 let worth: Vec<u64> = []
                 if dig.load(.Relaxed) == run { for i in worth_reading(files, query) { worth.push(from + i) } }
                 .Sorted { run: run, worth: worth }
+            }
+            .Known { known } => {
+                let k = move known
+                while k.read_on(300) && !made.with({ mut m => m.closing }) { let _ = done.try_send(.Known { found: k.found.clone() }) }
+                .Known { found: std.mem.take(mut k.found) }
+            }
+            .Draft { s, text, library } => {
+                let o = move s
+                let d = Desk { places: places.clone(), library: move library }
+                d.open_text(mut o, std.bytes.of_str(text).view_of(), o.path.clone())
+                .Draft { s: move o, desk: move d }
             }
             .Dig { run, query, files } => {
                 let hits: Vec<(u64, DeepHit)> = []
