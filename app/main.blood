@@ -2139,7 +2139,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let arrows = false
     let told = bar_spans(s)
     if !looking { let _: Option<()> = try winshell.Host.set_bar(told.view_of()) }
-    if s.quick_look && !looking { let me: Option<str> = try winshell.Host.program(); if me is .Some(exe) { let _: Option<()> = try winshell.Look.switch(exe, true) } }
+    if s.quick_look && !looking { let me: Option<str> = try winshell.Host.program(); if me is .Some(exe) { let _: Option<()> = try winshell.Look.switch(exe, true) }
+        s.rival = space_rival()
+        // Said once, and after that only in Settings.
+        if s.rival != "" && s.rival != kept.rival && s.toast == "" { s.toast = rival_text(s.rival) }
+    }
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     for (face, spec) in lettering() { r.font(face, spec) }
@@ -2242,13 +2246,14 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if s.history && std.sys.Clock.wall().ns - looked_at > 600000000000 { looked_at = std.sys.Clock.wall().ns; let _ = versions.try_send(.Look { folders: s.pins.clone() }) }
         } }
         if !looking { follow_git(mut s, jobs) }
-        if std.sys.Clock.wall().ns - disk_at > 1500000000 { disk_at = std.sys.Clock.wall().ns; let sink = ui.Cmds<Msg>.new(); on(mut s, .CheckDisk, mut sink) }
+        if std.sys.Clock.wall().ns - disk_at > 1500000000 { disk_at = std.sys.Clock.wall().ns; let sink = ui.Cmds<Msg>.new(); on(mut s, .CheckDisk, mut sink); if s.sheet is .Settings { .. } { let now = if s.linux { "" } else { space_rival() }; if now != s.rival { s.rival = now; r.invalidate(.Main) } } }
         if framed is .Some(now) { if now != s.frame { s.frame = now; r.invalidate(.Main) } }
         let dropped: Option<Vec<str>> = try winshell.Host.take_drops()
         let sent: Option<Vec<str>> = try winshell.Host.take_messages()
         if sent is .Some(paths) { if looking { for p in paths { match asked_of(p) {
             // Only the last file asked for counts.
-            .Show { path } => { s.todo.retain({ t => !(t is .OpenPath { .. }) && !(t is .Glance { .. }) }); if path == s.path { s.looked = true; place_glance(s); s.coming = .None; r.invalidate(.Main); r.wake_now() } else { s.todo.push(.OpenPath { path: path.clone() }) } }
+            .Show { path } => { s.todo.retain({ t => !(t is .OpenPath { .. }) && !(t is .Glance { .. }) }); if path == s.path { s.looked = true; place_glance(s); winshell.Look.paged(has_pages(s)); s.coming = .None; r.invalidate(.Main); r.wake_now() } else { s.todo.push(.OpenPath { path: path.clone() }) } }
+            .Turn { right } => { let sink = ui.Cmds<Msg>.new(); on(mut s, .Arrow { right: right }, mut sink); r.invalidate(.Main); r.wake_now() }
             .Hide => { s.todo.retain({ t => !(t is .OpenPath { .. }) }); s.looked = false; s.sizing = false; hidden_at = std.sys.Clock.wall().ns; s.coming = .None; r.invalidate(.Main); r.wake_now() }
             .Quit => s.quitting = true
         } } } else if paths.len() > 0 { s.todo.push(asked_for(paths[0])) } }
@@ -2598,6 +2603,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         if looking {
                             s.sizing = match s.playing { .Some(p) => !p.now.ready, .None => false }
                             if !s.sizing { place_glance(s); s.looked = true }
+                            winshell.Look.paged(has_pages(s))
                         }
                         if s.path != left && !looking { note_opened(mut s, left, s.path.clone(), how.step) }
                         if s.path != from { back_to_spot(mut s) }
@@ -2782,7 +2788,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .SwitchLook => {
                     let me: Option<str> = try winshell.Host.program()
                     let .Some(exe) = me else { continue }
-                    try { winshell.Look.switch(exe, !s.quick_look)?; s.quick_look = !s.quick_look } catch { e => s.toast = e.text("quick look") }
+                    try { winshell.Look.switch(exe, !s.quick_look)?; s.quick_look = !s.quick_look; s.rival = space_rival() } catch { e => s.toast = e.text("quick look") }
                 }
                 .History { ask } => match ask {
                     .Show => { let _ = versions.try_send(.List { path: s.path.clone() }) }

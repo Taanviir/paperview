@@ -57,13 +57,14 @@ This is only on Windows.
 
 Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a small window, even while Paperview is closed.
 
-- The arrow keys still move in File Explorer, and the window follows.
+- The up and down arrows still move in File Explorer, and the window follows. The left and right arrows turn the pages when File Explorer shows its files as a list with details. In its other views they go to the next file. After a click in the window they always turn pages.
 - Space or Esc closes it, and so does going to another program. After a click in the window, Enter or **Open** opens the file in Paperview.
 - Double-click it, press F11 or click the arrows at its top to fill the screen, and again to go back. It opens the next file the same way.
 - With a folder or several files selected, or while you type a name, Space does what it always does.
 - A web page shows as its code.
+- PowerToys' Peek, QuickLook and Seer can open on Space too, and then both windows show or only the other one. Paperview says so once, and in Settings until one of them is off.
 
-For this, a part of Paperview starts with Windows and stays running. It can't see what you type: Windows tells it only about Space and Esc, and only while a list of files has the keyboard. Switching Quick look off ends it.
+For this, a part of Paperview starts with Windows and stays running. It can't see what you type: Windows tells it only about Space and Esc, and left and right while a file with pages shows, and only while a list of files has the keyboard. Switching Quick look off ends it.
 
 ## The window
 

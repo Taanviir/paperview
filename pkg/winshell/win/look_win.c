@@ -3,10 +3,12 @@
 //
 // It never sees what's typed. It asks Windows for the Space key only while a list of files has the
 // keyboard, and gives it back when anything else does: a name being changed, the search box, another program.
+// The left and right arrows are the same, and only while a file with pages shows.
 #include <windows.h>
 #include <shlobj.h>
 #include <exdisp.h>
 #include <servprov.h>
+#include <tlhelp32.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -21,9 +23,10 @@
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define KIND 0x50565348u              // MESSAGE_KIND of shell_win.c
 #define CLOSED (WM_APP + 1u)
+#define PAGED (WM_APP + 2u)
 #define PATH_MOST 32768u
 
-enum { SPACE = 1, ESCAPE_KEY = 2, SETTLE = 1 };
+enum { SPACE = 1, ESCAPE_KEY = 2, NEXT = 3, BACK = 4, SETTLE = 1 };
 
 // What this copy goes by, as `app_name` in app/settings.blood has it. VIEWER is as `single_instance` names it.
 static wchar_t WATCHER[64], LOCK[64], VIEWER[64], RUN_NAME[64];
@@ -40,6 +43,8 @@ static void name_all(void) {
 
 static HWND g_me, g_from;       // this part's own window, and the one the file was picked in
 static bool g_has;              // the Space key
+static bool g_pages, g_rows;    // whether it has pages, and whether the files are in one column, where left and right do nothing
+static bool g_turns;            // the left and right arrows
 static wchar_t *g_shown;        // the file that shows, or NULL
 static const wchar_t *g_exe;
 
@@ -74,6 +79,8 @@ static wchar_t *picked_in(IDispatch *window) {
         // A zip is a folder too, to Explorer, but one that's a stream.
         HRESULT hr = IShellItem_GetAttributes(one, SFGAO_FOLDER | SFGAO_STREAM, &is);
         if (SUCCEEDED(hr) && ((is & SFGAO_FOLDER) == 0u || (is & SFGAO_STREAM) != 0u)) (void)IShellItem_GetDisplayName(one, SIGDN_FILESYSPATH, &path);
+        UINT mode = 0u;
+        g_rows = SUCCEEDED(IFolderView2_GetCurrentViewMode(files, &mode)) && (mode == FVM_DETAILS || mode == FVM_CONTENT);
     }
     RELEASE(one); RELEASE(all); RELEASE(files); RELEASE(view); RELEASE(browser); RELEASE(at);
     return path;
@@ -147,7 +154,22 @@ static void say(const wchar_t *path) {
     free(line);
 }
 
+// Takes or gives back the arrows that turn pages.
+static void turns(bool on) {
+    if (on == g_turns) return;
+    if (on) {
+        (void)RegisterHotKey(g_me, NEXT, 0u, VK_RIGHT);
+        (void)RegisterHotKey(g_me, BACK, 0u, VK_LEFT);
+    } else {
+        (void)UnregisterHotKey(g_me, NEXT);
+        (void)UnregisterHotKey(g_me, BACK);
+    }
+    g_turns = on;
+}
+
 static void show(wchar_t *path) {
+    g_pages = false;
+    turns(false);
     free(g_shown);
     g_shown = path != NULL ? _wcsdup(path) : NULL;
     if (g_shown != NULL) say(g_shown);
@@ -158,6 +180,7 @@ static void hide(bool tell) {
     free(g_shown);
     g_shown = NULL;
     (void)UnregisterHotKey(g_me, ESCAPE_KEY);
+    turns(false);
     if (tell) say(L"?hide");
 }
 
@@ -172,7 +195,7 @@ static void follow(void) {
     if (v != NULL) (void)GetWindowThreadProcessId(v, &mine);
     (void)GetWindowThreadProcessId(front, &theirs);
     // Clicked, that window has keys of its own.
-    if (v != NULL && mine == theirs) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); return; }
+    if (v != NULL && mine == theirs) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); return; }
     if (front != g_from) { hide(true); return; }
     if (files) (void)RegisterHotKey(g_me, ESCAPE_KEY, MOD_NOREPEAT, VK_ESCAPE);
     else (void)UnregisterHotKey(g_me, ESCAPE_KEY);
@@ -180,6 +203,7 @@ static void follow(void) {
     // Asking Explorer lets other events in, and one of them may have hidden it.
     if (path != NULL && g_shown != NULL && wcscmp(path, g_shown) != 0) show(path);
     CoTaskMemFree(path);
+    turns(files && g_shown != NULL && g_pages && g_rows);
 }
 
 static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD what, HWND w, LONG object, LONG child, DWORD thread, DWORD time) {
@@ -192,9 +216,11 @@ static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD what, HWND w, LONG objec
 static LRESULT CALLBACK watch_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TIMER && wp == SETTLE) { (void)KillTimer(w, SETTLE); follow(); return 0; }
     if (msg == CLOSED) { hide(false); return 0; }
+    if (msg == PAGED) { g_pages = wp != 0u; follow(); return 0; }
     if (msg == WM_CLOSE) { say(L"?quit"); DestroyWindow(w); return 0; }
     if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
     if (msg != WM_HOTKEY) return DefWindowProcW(w, msg, wp, lp);
+    if (wp == NEXT || wp == BACK) { if (g_shown != NULL) say(wp == NEXT ? L"?next" : L"?back"); return 0; }
     if (g_shown != NULL) { hide(true); return 0; }
     if (wp != SPACE) return 0;
     g_from = GetForegroundWindow();
@@ -289,6 +315,25 @@ void pv_shell_look_closed(void) {
     name_all();
     HWND w = FindWindowExW(HWND_MESSAGE, NULL, WATCHER, NULL);
     if (w != NULL) (void)PostMessageW(w, CLOSED, 0u, 0);
+}
+
+void pv_shell_look_paged(uint32_t on) {
+    name_all();
+    HWND w = FindWindowExW(HWND_MESSAGE, NULL, WATCHER, NULL);
+    if (w != NULL) (void)PostMessageW(w, PAGED, on, 0);
+}
+
+// Programs that show files on Space too. Windows lets the ones that listen to every key have it first.
+uint32_t pv_shell_look_rival(void) {
+    static const wchar_t *const names[] = { L"PowerToys.Peek.UI.exe", L"QuickLook.exe", L"Seer.exe" };
+    HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0u);
+    if (all == INVALID_HANDLE_VALUE) return 0u;
+    PROCESSENTRY32W p = { .dwSize = sizeof p };
+    uint32_t found = 0u;
+    for (BOOL more = Process32FirstW(all, &p); more && found == 0u; more = Process32NextW(all, &p))
+        for (uint32_t i = 0; i < 3u; i++) if (_wcsicmp(p.szExeFile, names[i]) == 0) found = i + 1u;
+    CloseHandle(all);
+    return found;
 }
 
 // Whether the window has a button in the taskbar. Windows only looks at that while it's hidden.
