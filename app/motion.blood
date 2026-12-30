@@ -3,6 +3,8 @@
 namespace paperview
 
 priv const QUICK: motion.Token = motion.Token { enter: motion.Spring { duration: 0.18, bounce: 0.0 }, exit: motion.Spring { duration: 0.15, bounce: 0.0 } }
+/// A menu is asked for often, so it comes a little quicker.
+priv const MENU: motion.Token = motion.Token { enter: motion.Spring { duration: 0.13, bounce: 0.0 }, exit: motion.Spring { duration: 0.13, bounce: 0.0 } }
 priv const DRAWER: motion.Token = motion.Token { enter: motion.Spring { duration: 0.26, bounce: 0.0 }, exit: motion.Spring { duration: 0.2, bounce: 0.0 } }
 priv const GLIDE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.22, bounce: 0.0 }, exit: motion.Spring { duration: 0.22, bounce: 0.0 } }
 
@@ -23,7 +25,7 @@ priv fn come(behind: f32) -> f32 { 1.0 - std.f32.clamp(-behind, 0.0, 1.0) }
 /// All of them are asked for each time: one that isn't is forgotten, and would start at its end.
 fn moves_of(s: State, mut v: ui.View<Msg>) -> Moves {
     let dialog = v.spring("dialog", to(has_dialog(s)), QUICK)
-    let menu = v.spring("menu", to(match s.over { .Menu(m) => m.grows, _ => false }), QUICK)
+    let menu = v.spring("menu", to(match s.over { .Menu(m) => m.grows, _ => false }), MENU)
     let info = v.spring("details", to(info_shown(s) || panel_shown(s)), DRAWER)
     let row = v.spring("reading", to(match s.table { .Some(t) => t.row.is_some(), .None => false }), DRAWER)
     // These two count up, and the way still to go is what's left of the last step.
@@ -35,8 +37,9 @@ fn moves_of(s: State, mut v: ui.View<Msg>) -> Moves {
     }
 }
 
-/// A box that grows into its place from just under its size.
-fn grown(st: ui.Style, k: f32, from: f32) -> ui.Style { ui.Style { scale: from + (1.0 - from) * k, opacity: k, ..st } }
+/// A box that grows into its place from just under its size. It's never quite clear, as what can't be
+/// seen can't be given the keyboard, and a dialog's field asks for it on its first frame.
+fn grown(st: ui.Style, k: f32, from: f32) -> ui.Style { ui.Style { scale: from + (1.0 - from) * k, opacity: std.f32.max(k, 0.01), ..st } }
 
 /// What only fades in and out by itself, such as a message.
 fn fading(rise: f32) -> ui.Style { ui.Style { fade_enter: true, fade_exit: true, enter_dy: rise, transition: .Curve(QUICK.enter) } }

@@ -1,0 +1,100 @@
+/// Where the view is in a file, kept as its size changes, and how it gets from one place to the next.
+namespace paperview
+
+/// How far into a file the view starts, whatever the zoom: a page, and how much of it is above the view.
+/// Between two pages it's the next one, and `over` is what shows above that.
+priv struct Reached { page: u64, part: f32, over: f32 }
+
+priv fn reached(s: State, z: f32) -> Reached {
+    let y = first_top_at(s, z)
+    for i in 0..s.leaves.len() {
+        let h = s.leaves[i].h * z
+        if s.scroll < y { return Reached { page: i, part: 0.0, over: y - s.scroll } }
+        if s.scroll < y + h { return Reached { page: i, part: (s.scroll - y) / h, over: 0.0 } }
+        y += h + gap(s)
+    }
+    Reached { page: s.leaves.len(), part: 0.0, over: y - s.scroll }
+}
+
+/// The zoom the scroll belongs to is the one that's shown.
+pub fn note_zoom(mut s: State) { s.laid = shown_zoom(s) }
+
+/// A fitted page changes its size with its room, when the window, the list or the details do. What's at the top
+/// of the view stays there.
+pub fn hold_place(mut s: State) {
+    let z = shown_zoom(s)
+    if s.laid == z || s.leaves.is_empty() || presenting(s) { return }
+    if s.laid > 0.0 {
+        let at = reached(s, s.laid)
+        s.scroll = top_of(s, at.page) - at.over + (if at.page < s.leaves.len() { at.part * s.leaves[at.page].h * z } else { 0.0 })
+        s.glide = 0.0
+    }
+    s.laid = z
+}
+
+/// The view's place as a share of the file, the same at every size.
+pub fn share_down(s: State) -> f64 {
+    if s.leaves.is_empty() { return 0.0 }
+    let at = reached(s, shown_zoom(s))
+    (at.page.to_f64() + at.part.to_f64()) / s.leaves.len().to_f64()
+}
+
+pub fn go_to_share(mut s: State, share: f64) {
+    note_zoom(mut s)
+    if s.leaves.is_empty() || !(share > 0.0) { s.scroll = 0.0; return }
+    let n = s.leaves.len()
+    let at = share * n.to_f64() + 0.0000001
+    let i = std.num.min(at.to_u64(), n - 1)
+    let part = (at - i.to_f64()).to_f32()
+    s.scroll = top_of(s, i) + (if part < 0.00001 { -rim(s) } else { part * s.leaves[i].h * shown_zoom(s) })
+}
+
+/// How fast a glide gets where it's going: this many milliseconds from two thirds of the way.
+priv const PACE: f32 = 45.0
+
+/// Scrolls on by `dy` over a few frames, as browsers do for a mouse's wheel and the keys, so the eye can follow.
+pub fn glide_by(mut s: State, dy: f32) {
+    let most = std.f32.max(content_h(s) - viewer_h(s), 0.0)
+    s.glide = std.f32.clamp(s.scroll + s.glide + dy, 0.0, most) - s.scroll
+    let _ = glide_on(mut s, if s.calm { 10000.0 } else { 16.0 })
+}
+
+/// Goes on for so many milliseconds. Answers whether anything moved.
+pub fn glide_on(mut s: State, ms: f32) -> bool {
+    if s.glide == 0.0 { return false }
+    let step = s.glide * (1.0 - std.f32.exp(-ms / PACE))
+    if (s.glide - step).abs() < 0.5 { step = s.glide }
+    let left = s.glide - step
+    s.scroll += step
+    settle(mut s)
+    s.glide = left
+    true
+}
+
+priv fn outside(at: f32, room: f32) -> f32 { if at < 0.0 { at } else if at > room { at - room } else { 0.0 } }
+
+/// In units a second.
+priv fn pull_speed(by: f32) -> f32 { if by == 0.0 { 0.0 } else { std.f32.clamp(by * 8.0, -2400.0, 2400.0) + (if by < 0.0 { -120.0 } else { 120.0 }) } }
+
+/// While text is being selected with the mouse past an edge of the view, it scrolls that way and the selection
+/// follows. Further out goes faster.
+pub fn pull_on(mut s: State, ms: f32) -> bool {
+    let .Some((x, y)) = s.pull else { return false }
+    if s.grip.is_none() { s.pull = .None; return false }
+    let (w, h) = (viewer_w(s), viewer_h(s))
+    let (across, down) = (if too_wide(s) { outside(x, w) } else { 0.0 }, outside(y, h))
+    if across == 0.0 && down == 0.0 { return false }
+    let was = (s.scroll, s.scroll_x)
+    s.scroll += pull_speed(down) * ms / 1000.0
+    s.scroll_x += pull_speed(across) * ms / 1000.0
+    settle(mut s)
+    if was == (s.scroll, s.scroll_x) { return false }
+    pull_to(mut s, x, y)
+    true
+}
+
+/// Whether the view is moving by itself, so the window has to be drawn again and again.
+pub fn is_gliding(s: State) -> bool {
+    if s.glide != 0.0 { return true }
+    match s.pull { .Some(p) => s.grip.is_some() && (p.1 < 0.0 || p.1 > viewer_h(s) || too_wide(s) && (p.0 < 0.0 || p.0 > viewer_w(s))), .None => false }
+}

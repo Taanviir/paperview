@@ -86,3 +86,24 @@ test "a word split by a hyphen at a line's end is found, and so is one with a hy
     assert n.hits.len() == 5
     for i in 1..n.hits.len() { assert before(n.hits[i - 1].from, n.hits[i].from) }
 }
+
+test "a double-click takes the word and a triple-click its paragraph" {
+    for (text, at, word) in [("one two", 4u64, "two"), ("one two", 3, "one"), ("don't go", 2, "don't"), ("is 3.14.", 4, "3.14"), ("foo_bar(x)", 1, "foo_bar"), ("a, b", 1, "a"), ("مرحبا بالعالم", 12, "بالعالم"), ("", 0, "")] {
+        let (a, b) = word_around(text, at)
+        assert text[a..b] == word
+    }
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x, y, para) in [("Some wo", 10.0f64, 10.0f64, 1u32), ("rds here", 60.0f64, 10.0f64, 1), ("and more", 10.0f64, 30.0f64, 1), ("Next", 10.0f64, 50.0f64, 2)] { p.spans.push(page.Span { text: text.clone(), x: x, y: y, w: 50.0, h: 12.0, para: .Some(para) }) }
+    let d = page.Doc { pages: [p] }
+    let at = Spot { page: 0, span: 0, at: 6 }
+    assert text_of(d, grain_at(d.pages[0], at, .Word)) == "words"
+    // A paragraph copies as one line, however it broke here.
+    assert text_of(d, grain_at(d.pages[0], at, .Line)) == "Some words here and more"
+}
+
+test "what's selected on a line is one bar, without gaps between its words" {
+    let p = page.Page { w: 300.0, h: 100.0 }
+    for (text, x) in [("one", 10.0f64), ("two", 44.0f64), ("far", 200.0f64)] { p.spans.push(page.Span { text: text.clone(), x: x, y: 10.0, w: 30.0, h: 12.0 }) }
+    let m = marks(p, 0, Range { from: Spot { page: 0, span: 0, at: 0 }, to: Spot { page: 0, span: 2, at: 3 } })
+    assert m == [Mark { x: 10.0, y: 10.0, w: 64.0, h: 12.0 }, Mark { x: 200.0, y: 10.0, w: 30.0, h: 12.0 }]
+}
