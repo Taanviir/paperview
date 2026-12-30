@@ -1407,13 +1407,16 @@ priv fn show_stamps(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
     for id in s.loose { release(mut r, id) }
     s.loose.clear()
     for k in 0..s.stamps.len() {
-        if !s.stamps[k].stale { continue }
+        let (wide, tall) = if s.stamps[k].kind is .Signature { pixels_of(s, s.stamps[k]) } else { (0u64, 0u64) }
+        if !s.stamps[k].stale && (s.stamps[k].wide == wide || s.zooming) { continue }
+        s.stamps[k].wide = wide
         s.stamps[k].stale = false
         if !s.stamps[k].image.is_none() { release(mut r, s.stamps[k].image) }
         s.stamps[k].image = ui.ImageId.none()
         if s.stamps[k].picture.w > 0 {
             let id = ui.ImageId.none()
-            let _ = r.with_window(.Main, { mut w => id = w.upload_image(for_screen(s.stamps[k].picture.rgba).view_of(), s.stamps[k].picture.w.to_u64(), s.stamps[k].picture.h.to_u64()) })
+            let p = shrunk(s.stamps[k].picture, wide, tall)
+            let _ = r.with_window(.Main, { mut w => id = w.upload_image(for_screen(p.rgba).view_of(), p.w.to_u64(), p.h.to_u64()) })
             s.stamps[k].image = id
         }
         r.invalidate(.Main)
@@ -1422,7 +1425,9 @@ priv fn show_stamps(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Win
         for k in 0..s.kept.len() {
             if !s.kept[k].image.is_none() { continue }
             let id = ui.ImageId.none()
-            let _ = r.with_window(.Main, { mut w => id = w.upload_image(s.kept[k].picture.rgba.view_of(), s.kept[k].picture.w.to_u64(), s.kept[k].picture.h.to_u64()) })
+            let (w, h) = kept_size(s.kept[k].picture)
+            let p = shrunk(s.kept[k].picture, (w * s.scale).round().to_u64(), (h * s.scale).round().to_u64())
+            let _ = r.with_window(.Main, { mut w => id = w.upload_image(for_screen(p.rgba).view_of(), p.w.to_u64(), p.h.to_u64()) })
             s.kept[k].image = id
         }
     }

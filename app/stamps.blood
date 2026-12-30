@@ -76,6 +76,8 @@ pub struct Stamp {
     pub image: ui.ImageId = ui.ImageId.none()
     /// `picture` or its place on the graphics card is out of date.
     pub stale: bool = true
+    /// How many pixels wide a signature's picture on the graphics card is.
+    pub wide: u64 = 0
     /// Which one it is, also after another's gone or it's been taken back.
     pub id: u64 = 0
     /// Its picture's place among those that were put on a page, from 1.
@@ -459,6 +461,28 @@ pub fn stamp_picture(mut img: image.Image, stamps: Vec<Stamp>, page: u64, unit: 
             }
         }
     }
+}
+
+/// A picture as large as it shows. The graphics card would leave out what lies between the pixels it needs, and
+/// thin lines with it.
+pub fn shrunk(p: page.Picture, wide: u64, tall: u64) -> page.Picture {
+    if wide == 0 || tall == 0 || wide >= p.w.to_u64() { return p.clone() }
+    let (w, h) = (wide.to_f64(), tall.to_f64())
+    let faces = paint.Faces.new()
+    let made: Option<paint.Bitmap> = try paint.render_clear(page.Page { w: w, h: h, ops: [.Image { image: 0, m: page.scale(w, h), alpha: 1.0 }] }, page.Doc { images: [p.clone()] }, mut faces, 1.0)
+    match made { .Some(b) => page.Picture { w: b.w, h: b.h, rgba: b.rgba.clone() }, .None => p.clone() }
+}
+
+/// How many pixels a signature takes on the screen.
+pub fn pixels_of(s: State, t: Stamp) -> (u64, u64) {
+    let k = (shown_zoom(s) * s.scale * 4.0 / 3.0).to_f64()
+    ((t.w * k).round().to_u64(), (t.h * k).round().to_u64())
+}
+
+/// How large a kept signature is in the panel.
+pub fn kept_size(p: page.Picture) -> (f32, f32) {
+    let z = std.f32.min(std.f32.min(136.0 / p.w.to_f32(), 46.0 / p.h.to_f32()), 1.0)
+    (p.w.to_f32() * z, p.h.to_f32() * z)
 }
 
 /// The graphics card blends light, and a page is blended as its colours are written, which leaves the edges of
