@@ -2,6 +2,8 @@
 
 Paperview is written in [Blood](https://blood-lang.org). It's built in WSL or on Linux, for both Windows and Linux.
 
+[Testing](testing.md) is about trying the app, [Making a release](releasing.md) about publishing it, and [What Paperview is, and isn't](design.md) about what belongs in it.
+
 ## Why Blood
 
 Up to 0.10, Paperview was an Electron app. Each copy carried its own browser, ran as five processes, and read documents with JavaScript libraries. Blood builds one program for Windows and Linux, so Paperview now reads and draws the files with code in this repository. The [README](../README.md#what-it-is) has what that changed in size, speed and memory.
@@ -57,7 +59,7 @@ Drop a part once Blood does it.
 | `python3 build/where.py 0.11.0 < report.txt` | Names the functions behind the `+0x…` numbers of a crash in a bug report. Add `linux` after the version for one from Linux. |
 | `python3 build/icon.py` | Puts a changed `app/icon.ico` into the app. Its drawings are `build/icon.svg` and `build/icon-small.svg`, which `app/art.blood` has too. |
 
-A build leaves what `where.py` reads in `dist/symbols/`. Keep those files with each version you release, since building it again can move things.
+A build leaves what `where.py` reads in `dist/symbols/`. Keep them with each version you release: see [Making a release](releasing.md#keep-the-map).
 
 Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. That folder can grow to many gigabytes. It's safe to delete when nothing is building. Run `blood pkg fetch` afterwards.
 
@@ -76,4 +78,7 @@ Blood keeps finished work in `~/.cache/blood`, so the next build is quicker. Tha
 | `pkg/voice` | Read aloud. |
 | `pkg/agents` | What Claude Code, Codex and Pi are told and can ask, and how they're connected. They start Paperview's exe with `--mcp` (`app/agent_server.blood`), which speaks the Model Context Protocol, 2026-07-28 only. It passes requests on through a named pipe to the Paperview that's open, or opens it first. While agents are on, the pipe's name and key are in `agents/link.json` in the app's data folder. |
 | `pkg/winshell`, `media`, `webview` | What needs the system: dialogs, the clipboard, printing, running Git and WSL, starting again after a crash, video and music, and web pages. |
+| `pkg/formula`, `heic`, `icc`, `inside`, `ole` | Equations, iPhone photos, colour profiles, what emails and zip files hold, and the files of older Office programs. |
 | `build/` | The icon, the build and the installer. |
+| `tools/` | Trying the app without a window on the screen, timing it, and rehearsing an update: see [Testing](testing.md). |
+| `site/` | The website. A push to `main` that changes it publishes it. |
