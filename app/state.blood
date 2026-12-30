@@ -487,6 +487,8 @@ pub struct State {
     /// The PDF's own fields to fill in, and the one being typed in.
     pub form: Option<pdfsave.Form> = .None
     pub filling: Option<Filling> = .None
+    /// The field and box the keyboard is on when that's one to tick or pick from.
+    pub on_field: Option<(u64, u64)> = .None
     /// A field and its box whose list is asked for.
     pub pick: Option<(u64, u64)> = .None
     /// The PDF doesn't let itself be changed.
@@ -1230,6 +1232,13 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tick => {}
         // This one stays until the file is there.
         .ToastDone => s.toast = ""
+        .Enter if s.boxed && s.picked.is_some() && !is_typing(s) && !is_modal(s) && s.quick.is_none() && s.find.is_none() => {
+            if s.pdf.sizing.is_some() { s.pdf.sizing = .None } else if link_wrong(s) { return } else { let_go(mut s) }
+            s.boxed = false
+            cmds.focus(area_id())
+        }
+        .Enter if s.boxed && s.pdf.sizing.is_some() => { s.pdf.sizing = .None; s.boxed = false; cmds.focus(area_id()) }
+        .Enter if s.boxed && s.pdf.swap.is_some() && s.find.is_none() && !is_modal(s) && s.quick.is_none() => pdf_act(mut s, .ReplaceAll)
         .Enter => {
             if s.paging is .Some(typed) {
                 let n: Option<u64> = try std.num.parse_u64(typed.trim())
@@ -1274,6 +1283,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.link.is_some() { s.link = .None }
             else if s.clip.is_some() { s.todo.push(.ClipDo { ask: .Shut }) }
             else if s.tool is .Sign(_) { s.tool = after_pad(s) }
+            else if s.find.is_some() && s.boxed && s.edit.is_none() { on(mut s, .FindClose, mut cmds) }
             else if escape_pdf(mut s) {}
             else if marking(s) { on(mut s, .MarkUp, mut cmds) }
             else if s.aloud.is_some() { s.aloud = .None }
@@ -1356,7 +1366,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PadKeep => { if take_pad(mut s) is .Some(p) { p.keep = !p.keep; s.tool = .Sign(move p) } }
         .KeptUse { index } => {
             if index >= s.kept.len() { return }
-            if s.tool is .Sign(_) { s.tool = .Ready }
+            if s.tool is .Sign(_) { s.tool = after_pad(s) }
             let pic = s.kept[index].picture.clone()
             place_signature(mut s, pic)
         }
@@ -1605,6 +1615,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             end_typing(mut s)
             if s.picked is .Some(k) { drop_stamp(mut s, k) }
         }
+        // While signing it takes back the last stroke.
+        .Undo if s.tool is .Sign(_) => { if take_pad(mut s) is .Some(p) { let _ = p.strokes.try_pop(); p.stale = true; s.tool = .Sign(move p) } }
         .Undo if s.edit.is_some() => edit_act(mut s, .Undo)
         .Undo if can_undo(s) && s.folder.is_none() && !s.side_focus => step_past(mut s, true)
         .Undo => s.todo.push(.UndoMove)
@@ -2104,17 +2116,21 @@ priv fn point(mut s: State, x: f32, y: f32, clicks: u32) {
     if clicks > 0 && press_pdf(mut s, i, px, py, clicks) { return }
     if clicks == 0 && s.held.is_some() {
         let .Some(h) = s.held else { return }
-        if h.index < s.stamps.len() && s.stamps[h.index].page == i {
-            if s.pdf.again && !h.corner && (px - s.stamps[h.index].x - h.dx).abs() + (py - s.stamps[h.index].y - h.dy).abs() < 3.0 { return }
+        let over = h.index < s.stamps.len() && s.stamps[h.index].page != i
+        // It goes along onto another page.
+        if over && h.grip == .Move && !(s.stamps[h.index].kind is .Highlight { .. }) { s.pdf.again = false; about_to(mut s, "drag"); s.stamps[h.index].page = i; over = false }
+        if h.index < s.stamps.len() && !over {
+            if s.pdf.again && h.grip == .Move && (px - s.stamps[h.index].x - h.dx).abs() + (py - s.stamps[h.index].y - h.dy).abs() < 3.0 { return }
             s.pdf.again = false
             about_to(mut s, "drag")
-            drag_stamp(mut s.stamps[h.index], h, px, py, s.doc.pages[i].w, s.doc.pages[i].h)
+            let (tx, ty) = if h.grip == .Move { (px, py) } else { (px - h.dx, py - h.dy) }
+            drag_stamp(mut s.stamps[h.index], h, tx, ty, s.doc.pages[i].w, s.doc.pages[i].h)
             s.changed = true
         }
         return
     }
     if clicks > 0 {
-        let hit = stamp_at(s.stamps, i, px, py)
+        let hit = grab(s, i, px, py)
         if hit is .Some(h) {
             s.held = .Some(h)
             s.picked = .Some(h.index)

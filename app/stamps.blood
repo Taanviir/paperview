@@ -86,9 +86,13 @@ pub struct Stamp {
     pub shown: Mark = Mark { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
-/// A stamp being dragged: which, where it was taken hold of, and whether by its corner.
+/// What a stamp is held by: itself, its corner, the side of words, or an end of a line.
+@derive(Copy, Eq, Show)
+pub enum Grip { Move, Corner, Side, From, To }
+
+/// A stamp being dragged: which, where it was taken hold of, and by what.
 @derive(Copy)
-pub struct Held { pub index: u64, pub dx: f64, pub dy: f64, pub corner: bool }
+pub struct Held { pub index: u64, pub dx: f64, pub dy: f64, pub grip: Grip = .Move }
 
 /// The signature being drawn, in window units from the pad's top left.
 pub struct Pad {
@@ -106,11 +110,10 @@ pub struct Pad {
 pub const PAD_W: f32 = 640.0
 pub const PAD_H: f32 = 213.0
 pub const TEXT_SIZE: f64 = 12.0
-priv const CORNER: f64 = 9.0
 priv const LEAST: f64 = 12.0
 
 /// The second is what signatures are drawn in.
-pub const INKS: [u32; 3] = [0x111111, 0x1b2f7a, 0xc92a2a]
+pub const INKS: [u32; 3] = [0x111111, 0x1a2b6d, 0xc62828]
 pub const INK_NAMES: [str; 3] = ["Black", "Dark blue", "Red"]
 
 pub fn ink_of(rgb: u32) -> svg.Rgba8 { svg.rgba((rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255) }
@@ -181,25 +184,54 @@ pub fn stamp_at(stamps: Vec<Stamp>, page: u64, x: f64, y: f64) -> Option<Held> {
         let t = stamps[i]
         if t.page != page { continue }
         if t.kind is .Highlight { boxes, .. } {
-            for b in boxes { if x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h { return .Some(Held { index: i, dx: 0.0, dy: 0.0, corner: false }) } }
+            for b in boxes { if x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h { return .Some(Held { index: i, dx: 0.0, dy: 0.0 }) } }
             continue
         }
-        if x < t.x || y < t.y || x > t.x + t.w || y > t.y + t.h { continue }
-        let corner = match t.kind {
-            .Text { .. } => x > t.x + t.w - 6.0
-            .Note { .. } => false
-            .Shape { form, .. } => !(form is .Pen { .. }) && x > t.x + t.w - CORNER && y > t.y + t.h - CORNER
-            _ => x > t.x + t.w - CORNER && y > t.y + t.h - CORNER
+        let hit = match t.kind {
+            .Shape { form, look } if form is .Pen { .. } || form is .Line { .. } => near_stroke(t, form, x, y, std.f64.max(5.25, look.thick / 2.0 + 3.0))
+            _ => x >= t.x && y >= t.y && x <= t.x + t.w && y <= t.y + t.h
         }
-        return .Some(Held { index: i, dx: x - t.x, dy: y - t.y, corner: corner })
+        if hit { return .Some(Held { index: i, dx: x - t.x, dy: y - t.y }) }
     }
+    .None
+}
+
+/// Whether a point is within `reach` of what was drawn. The box around it is mostly empty.
+priv fn near_stroke(t: Stamp, form: Figure, x: f64, y: f64, reach: f64) -> bool {
+    let all: Vec<Vec<Dot>> = match form { .Pen { strokes } => strokes.clone(), .Line { from, to, .. } => [[from, to]], _ => [] }
+    for one in all {
+        for i in 0..one.len() {
+            let (ax, ay) = on_it(t, one[if i == 0 { 0 } else { i - 1 }])
+            let (bx, by) = on_it(t, one[i])
+            let long = (bx - ax) * (bx - ax) + (by - ay) * (by - ay)
+            let k = if long == 0.0 { 0.0 } else { std.f64.clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / long, 0.0, 1.0) }
+            let (dx, dy) = (ax + k * (bx - ax) - x, ay + k * (by - ay) - y)
+            if dx * dx + dy * dy <= reach * reach { return true }
+        }
+    }
+    false
+}
+
+/// The handles of a selected stamp, by their middles.
+pub fn handles_of(t: Stamp) -> Vec<(Grip, f64, f64)> {
+    match t.kind {
+        .Text { .. } => [(.Side, t.x + t.w, t.y + t.h / 2.0)]
+        .Note { .. } | .Highlight { .. } => []
+        .Shape { form: .Line { from, to, .. }, .. } => { let (a, b) = (on_it(t, from), on_it(t, to)); [(.From, a.0, a.1), (.To, b.0, b.1)] }
+        _ => [(.Corner, t.x + t.w, t.y + t.h)]
+    }
+}
+
+/// The handle under a point, `reach` around its middle.
+pub fn handle_at(t: Stamp, x: f64, y: f64, reach: f64) -> Option<Grip> {
+    for h in handles_of(t) { if (x - h.1).abs() <= reach && (y - h.2).abs() <= reach { return .Some(h.0) } }
     .None
 }
 
 /// Moves or resizes a stamp to follow the mouse. It stays on its page, and keeps its shape.
 pub fn drag_stamp(mut t: Stamp, h: Held, x: f64, y: f64, page_w: f64, page_h: f64) {
     if t.kind is .Highlight { .. } { return }
-    if h.corner && t.kind is .Text { text, look } {
+    if h.grip == .Side && t.kind is .Text { text, look } {
         // Only how long its lines are: their size stays.
         let words = text.clone()
         let kept = look.clone()
@@ -208,19 +240,36 @@ pub fn drag_stamp(mut t: Stamp, h: Held, x: f64, y: f64, page_w: f64, page_h: f6
         t.stale = true
         return
     }
-    if h.corner && !(t.kind is .Signature) {
+    if h.grip == .From || h.grip == .To {
+        let .Shape { form, look } = t.kind else { return }
+        let .Line { from, to, arrow } = form else { return }
+        let (a, b) = (on_it(t, from), on_it(t, to))
+        let now = (std.f64.clamp(x, 0.0, page_w), std.f64.clamp(y, 0.0, page_h))
+        if h.grip == .From { a = now } else { b = now }
+        let kept = look
+        t.x = std.f64.min(a.0, b.0)
+        t.y = std.f64.min(a.1, b.1)
+        t.w = std.f64.max((a.0 - b.0).abs(), 1.0)
+        t.h = std.f64.max((a.1 - b.1).abs(), 1.0)
+        t.kind = .Shape { form: .Line { from: Dot { x: (a.0 - t.x) / t.w, y: (a.1 - t.y) / t.h }, to: Dot { x: (b.0 - t.x) / t.w, y: (b.1 - t.y) / t.h }, arrow: arrow }, look: kept }
+        t.stale = true
+        return
+    }
+    let whole = t.kind is .Signature || t.kind is .Shape { form: .Pen { .. }, .. }
+    if h.grip == .Corner && !whole {
         t.w = std.f64.max(std.f64.min(x, page_w) - t.x, 4.0)
         t.h = std.f64.max(std.f64.min(y, page_h) - t.y, 4.0)
         t.stale = true
         return
     }
-    if h.corner {
+    if h.grip == .Corner {
         let shape = t.h / t.w
         let w = std.f64.max(x - t.x, LEAST)
         w = std.f64.min(w, page_w - t.x)
         w = std.f64.min(w, (page_h - t.y) / shape)
         t.w = w
         t.h = w * shape
+        if !(t.kind is .Signature) { t.stale = true }
         return
     }
     t.x = std.f64.max(std.f64.min(x - h.dx, page_w - t.w), 0.0)
@@ -228,7 +277,7 @@ pub fn drag_stamp(mut t: Stamp, h: Held, x: f64, y: f64, page_w: f64, page_h: f6
 }
 
 /// What was drawn on the pad as a page the size of the pad.
-pub fn pad_page(p: Pad) -> page.Page {
+pub fn pad_page(p: Pad, ink: svg.Rgba8) -> page.Page {
     let out = page.Page { w: PAD_W.to_f64(), h: PAD_H.to_f64() }
     for s in p.strokes {
         if s.is_empty() { continue }
@@ -240,15 +289,17 @@ pub fn pad_page(p: Pad) -> page.Page {
             let (bx, by) = s[i]
             cmds.push(.Quad { cx: ax.to_f64(), cy: ay.to_f64(), x: ((ax + bx) / 2.0).to_f64(), y: ((ay + by) / 2.0).to_f64() })
         }
+        // And up to the pen itself.
+        if s.len() > 1 { let last = s[s.len() - 1]; cmds.push(.Line { x: last.0.to_f64(), y: last.1.to_f64() }) }
         out.ops.push(.Stroke {
             cmds: cmds, style: svg.StrokeStyle { width: 2.6, cap: .Round, join: .Round, miter_limit: 4.0 }
-            dash: [], dash_at: 0.0, paint: .Solid { color: svg.rgba(0, 0, 0, 255) }
+            dash: [], dash_at: 0.0, paint: .Solid { color: ink }
         })
     }
     out
 }
 
-/// Turns black on white into `ink` on nothing, trimmed to what was drawn. None if that's nothing.
+/// Turns black on white into `ink` on nothing, trimmed to a little around what was drawn. None if that's nothing.
 pub fn cut_out(b: paint.Bitmap, ink: svg.Rgba8, trim: bool) -> Option<page.Picture> {
     let w = b.w.to_u64()
     let h = b.h.to_u64()
@@ -266,7 +317,8 @@ pub fn cut_out(b: paint.Bitmap, ink: svg.Rgba8, trim: bool) -> Option<page.Pictu
         }
     }
     if x1 == 0 { return .None }
-    if !trim { x0 = 0; x1 = w; y0 = 0; y1 = h }
+    let around: u64 = 9
+    if trim { x0 -= std.num.min(x0, around); y0 -= std.num.min(y0, around); x1 = std.num.min(x1 + around, w); y1 = std.num.min(y1 + around, h) } else { x0 = 0; x1 = w; y0 = 0; y1 = h }
     let out: Vec<u8> = Vec.with_capacity<u8>((x1 - x0) * (y1 - y0) * 4)
     for y in y0..y1 {
         for x in x0..x1 {
@@ -344,6 +396,18 @@ pub fn copy_name(path: str, word: str, ext: str) -> str {
     if word == "" { "$stem.$ext" } else { "$stem $word.$ext" }
 }
 
+/// The part of a line of words that a mark covers.
+pub fn marked(how: MarkHow, b: Mark) -> Mark {
+    let thin = std.f64.max(b.h * 0.07, 0.8)
+    match how { .Highlight => b, .Underline => Mark { x: b.x, y: b.y + b.h - thin * 1.5, w: b.w, h: thin }, .Strike => Mark { x: b.x, y: b.y + b.h * 0.55, w: b.w, h: thin } }
+}
+
+/// What white paper turns to under a mark. A marker is see-through, the lines aren't.
+pub fn mark_ink(how: MarkHow, rgb: u32) -> [u64; 3] {
+    let c: [u64; 3] = [(rgb >> 16).to_u64() & 255, (rgb >> 8).to_u64() & 255, rgb.to_u64() & 255]
+    if how == .Highlight { [255 - (255 - c[0]) * 45 / 100, 255 - (255 - c[1]) * 45 / 100, 255 - (255 - c[2]) * 45 / 100] } else { c }
+}
+
 /// Lays page `page`'s stamps over a picture of it, `unit` points to each pixel.
 /// What was see-through stays so where nothing covers it.
 pub fn stamp_picture(mut img: image.Image, stamps: Vec<Stamp>, page: u64, unit: f64) fails { image.Error } {
@@ -351,25 +415,28 @@ pub fn stamp_picture(mut img: image.Image, stamps: Vec<Stamp>, page: u64, unit: 
     let ih = img.h.to_i64()
     for t in stamps {
         if t.page != page { continue }
-        if t.kind is .Highlight { boxes, .. } {
-            for b in boxes {
+        if t.kind is .Highlight { how, boxes, rgb, .. } {
+            for whole in boxes {
+                let b = marked(how, whole)
+                let ink = mark_ink(how, rgb)
                 for y in std.f64.max(b.y / unit, 0.0).to_u64()..std.num.min(std.f64.max((b.y + b.h) / unit, 0.0).to_u64(), img.h.to_u64()) {
                     for x in std.f64.max(b.x / unit, 0.0).to_u64()..std.num.min(std.f64.max((b.x + b.w) / unit, 0.0).to_u64(), img.w.to_u64()) {
                         // As a marker does: white turns yellow, and black stays black.
                         let at = (y * img.w.to_u64() + x) * 4
-                        img.pixels[at + 1] = (img.pixels[at + 1].to_u32() * 212 / 255).to_u8()
-                        img.pixels[at + 2] = 0
+                        for c in 0..3u64 { img.pixels[at + c] = if how == .Highlight { (img.pixels[at + c].to_u64() * ink[c] / 255).to_u8() } else { ink[c].to_u8() } }
                     }
                 }
             }
             continue
         }
         if t.picture.w == 0 { continue }
-        let w = std.f64.max((t.w / unit).round(), 1.0).to_u32()
-        let h = std.f64.max((t.h / unit).round(), 1.0).to_u32()
+        // Words and shapes have some room around them in their picture.
+        let at = if t.shown.w > 0.0 { t.shown } else { Mark { x: 0.0, y: 0.0, w: t.w, h: t.h } }
+        let w = std.f64.max((at.w / unit).round(), 1.0).to_u32()
+        let h = std.f64.max((at.h / unit).round(), 1.0).to_u32()
         let ink = image.resample(image.Image { w: t.picture.w, h: t.picture.h, pixels: t.picture.rgba.clone() }, w, h, .Lanczos)?
-        let x0 = (t.x / unit).round().to_i64()
-        let y0 = (t.y / unit).round().to_i64()
+        let x0 = ((t.x + at.x) / unit).round().to_i64()
+        let y0 = ((t.y + at.y) / unit).round().to_i64()
         for y in 0..h.to_i64() {
             for x in 0..w.to_i64() {
                 let dx = x0 + x

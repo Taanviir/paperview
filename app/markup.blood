@@ -70,6 +70,8 @@ pub struct PdfEdit {
     priv ids: u64 = 0
     /// Find and replace: whether it shows, and what it asks for.
     pub swap: Option<Swap> = .None
+    /// What's in the box for the size while it's typed in: the first digit of 12 isn't a size yet.
+    pub sizing: Option<str> = .None
     /// The fonts there are to pick from.
     pub families: Vec<str> = []
 }
@@ -93,6 +95,12 @@ pub enum PdfAct {
     Kind { kind: NewField }
     Needed
     Nudge { dx: f64, dy: f64 }
+    /// The size of words or the thickness of a line, as typed.
+    Size { text: str }
+    /// The keyboard in a form: to the next field, or what Space and the arrows do to the one it's on.
+    ToField { back: bool }
+    PressField
+    NextOfField { back: bool }
     Redo
 }
 
@@ -212,6 +220,8 @@ fn refocus(s: State, mut cmds: ui.Cmds<Msg>) { if is_typing(s) { cmds.focus(area
 /// Selects nothing.
 pub fn let_go(mut s: State) {
     end_typing(mut s)
+    s.on_field = .None
+    s.pdf.sizing = .None
     s.picked = .None
     s.held = .None
     s.pdf.key = ""
@@ -228,8 +238,11 @@ pub fn type_on(mut s: State, k: u64, at: Option<(f64, f64)>, move first: Option<
     let .Text { text, .. } = s.stamps[k].kind else { return }
     let e = open_editor(text, Format {})
     e.go(.Bottom, false)
+    let hit = at
+    // Where the letters are is known already, unless they're new.
+    if at is .Some(p) && s.stamps[k].carets.len() > 0 { let to = pos_at(e, caret_near(s.stamps[k].carets, p.0 - s.stamps[k].x, p.1 - s.stamps[k].y)); e.put(to, false); hit = .None }
     if at.is_none() && text == HOLDER { e.put(Pos {}, false); e.go(.Bottom, true) }
-    s.pdf.typing = .Some(Typing { id: s.stamps[k].id, e: move e, hit: at, first: move first })
+    s.pdf.typing = .Some(Typing { id: s.stamps[k].id, e: move e, hit: hit, first: move first })
     s.picked = .Some(k)
     s.selected = .None
     s.pdf.key = "typing ${s.stamps[k].id}"
@@ -294,7 +307,7 @@ pub fn type_act(mut s: State, act: EditAct) {
 
 pub fn type_text(mut s: State, text: str) {
     let .Some(t) = std.mem.take(mut s.pdf.typing) else { return }
-    t.e.replace(text, true)
+    t.e.replace(room_for(s, t.e, text), true)
     s.pdf.typing = .Some(move t)
     typed(mut s)
 }
@@ -306,6 +319,7 @@ priv fn typed(mut s: State) {
     let .Some(k) = stamp_with(s, t.id) else { return }
     let .Text { look, .. } = s.stamps[k].kind else { return }
     let kept = look.clone()
+    if fitting_size(s, kept.size, s.stamps[k].w) is .Some(z) { kept.size = z }
     s.stamps[k].kind = .Text { text: text, look: kept }
     s.stamps[k].stale = true
     s.changed = true
@@ -368,6 +382,19 @@ pub fn hover_pdf(mut s: State, i: u64, x: f64, y: f64) {
     s.pdf.over = if s.pdf.on && s.pdf.tool == .Text && !is_typing(s) && stamp_at(s.stamps, i, x, y).is_none() { match block_at(s, i, x, y) { .Some(k) => .Some((i, k)), .None => .None } } else { .None }
 }
 
+/// What a press at a point takes hold of: a handle of what's selected, else a stamp.
+pub fn grab(s: State, i: u64, x: f64, y: f64) -> Option<Held> {
+    if s.picked is .Some(k) && s.filling.is_none() {
+        if k < s.stamps.len() && s.stamps[k].page == i {
+            let t = s.stamps[k]
+            if handle_at(t, x, y, 6.0 / std.f64.max(shown_zoom(s).to_f64(), 0.1)) is .Some(g) {
+                for h in handles_of(t) { if h.0 == g { return .Some(Held { index: k, dx: x - h.1, dy: y - h.2, grip: g }) } }
+            }
+        }
+    }
+    stamp_at(s.stamps, i, x, y)
+}
+
 fn put_on(mut s: State, move t: Stamp) -> u64 {
     t.id = next_id(mut s)
     s.stamps.push(move t)
@@ -387,10 +414,15 @@ priv fn write_at(mut s: State, i: u64, x: f64, y: f64) {
 
 /// A press on a page while the PDF is being edited. True when it's been used.
 pub fn press_pdf(mut s: State, i: u64, x: f64, y: f64, clicks: u32) -> bool {
+    s.on_field = .None
+    s.pdf.sizing = .None
+    // A tool that's dragged starts something new wherever it's pressed.
+    let hit = if s.pdf.on && is_dragged(s.pdf.tool) { Option<Held>.None } else { grab(s, i, x, y) }
+    if hit is .Some(h) && h.grip != .Move { s.pdf.again = false; s.pdf.key = ""; return false }
     if s.pdf.typing is .Some(t) {
         if stamp_with(s, t.id) is .Some(k) {
             let on = s.stamps[k]
-            if on.page == i && x >= on.x - 3.0 && x <= on.x + on.w + 3.0 && y >= on.y - 2.0 && y <= on.y + on.h + 2.0 && !(x > on.x + on.w - 3.0 && on.w > 20.0 && clicks == 1 && !s.pdf.on) {
+            if on.page == i && x >= on.x - 3.0 && x <= on.x + on.w + 3.0 && y >= on.y - 2.0 && y <= on.y + on.h + 2.0 {
                 caret_to(mut s, x, y, clicks, false)
                 return true
             }
@@ -398,8 +430,8 @@ pub fn press_pdf(mut s: State, i: u64, x: f64, y: f64, clicks: u32) -> bool {
         let_go(mut s)
         s.pdf.again = true
     }
-    // A tool that's dragged starts something new wherever it's pressed.
-    let hit = if s.pdf.on && is_dragged(s.pdf.tool) { Option<Held>.None } else { stamp_at(s.stamps, i, x, y) }
+    // Letting go of the words may have taken them away.
+    hit = if s.pdf.on && is_dragged(s.pdf.tool) { .None } else { stamp_at(s.stamps, i, x, y) }
     if hit is .Some(h) {
         if clicks == 2 && s.stamps[h.index].kind is .Text { .. } {
             about_to(mut s, "")
@@ -509,11 +541,19 @@ priv fn next_name(s: State, own: u64) -> str {
 pub fn release_pdf(mut s: State) -> bool {
     if std.mem.take(mut s.pdf.typing) is .Some(t) { t.held = false; s.pdf.typing = .Some(move t) }
     if s.held is .Some(h) {
-        // A click inside a box that's selected already writes on it.
-        if s.pdf.again && s.pdf.on && s.pdf.tool == .Text && h.index < s.stamps.len() {
+        // A click on words that are selected already types in them, and one inside a box writes on it.
+        if s.pdf.again && (!s.pdf.on || s.pdf.tool == .Text) && h.index < s.stamps.len() {
             let t = s.stamps[h.index]
-            let box = t.kind is .Cover { .. } || (t.kind is .Shape { form, .. } && (form is .Box || form is .Ellipse))
-            if box && !h.corner {
+            let box = s.pdf.on && (t.kind is .Cover { .. } || (t.kind is .Shape { form, .. } && (form is .Box || form is .Ellipse)))
+            let words = t.kind is .Text { .. }
+            if words && h.grip == .Move {
+                let at = (t.x + h.dx, t.y + h.dy)
+                s.held = .None
+                about_to(mut s, "")
+                type_on(mut s, h.index, .Some(at), .None)
+                return false
+            }
+            if box && h.grip == .Move {
                 let i = t.page
                 let x = t.x + h.dx
                 let y = t.y + h.dy
@@ -541,12 +581,33 @@ pub fn mark_selected(mut s: State, how: MarkHow) -> bool {
     let last: Option<u64> = .None
     for i in r.from.page..=r.to.page {
         if i >= s.doc.pages.len() { break }
-        let m = marks(s.doc.pages[i], i, r)
+        let m = whole_lines(marks(s.doc.pages[i], i, r))
         if m.len() > 0 { last = .Some(put_on(mut s, Stamp { kind: .Highlight { how: how, boxes: m, rgb: rgb, text: "" }, page: i, x: 0.0, y: 0.0, w: 0.0, h: 0.0 })) }
     }
     s.selected = .None
     s.picked = .None
     last.is_some()
+}
+
+/// The words of a line are marked together, with the room between them.
+pub fn whole_lines(all: Vec<Mark>) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    for m in all {
+        if out.len() > 0 {
+            let p = out[out.len() - 1]
+            let gap = std.f64.max(m.x - p.x - p.w, p.x - m.x - m.w)
+            if (m.y + m.h / 2.0 - p.y - p.h / 2.0).abs() < p.h * 0.4 && gap < p.h * 1.5 {
+                let left = std.f64.min(p.x, m.x)
+                let top = std.f64.min(p.y, m.y)
+                let right = std.f64.max(p.x + p.w, m.x + m.w)
+                let low = std.f64.max(p.y + p.h, m.y + m.h)
+                out[out.len() - 1] = Mark { x: left, y: top, w: right - left, h: low - top }
+                continue
+            }
+        }
+        out.push(m)
+    }
+    out
 }
 
 pub fn how_at(how: MarkHow) -> u64 { match how { .Highlight => 0, .Underline => 1, .Strike => 2 } }
@@ -556,9 +617,10 @@ pub fn can_note(s: State) -> bool { s.signable && s.what == .Pages }
 
 /// Changes how the selected one looks, or the next one when nothing is.
 pub fn restyle(mut s: State, act: PdfAct) {
+    if !(act is .Size { .. }) { s.pdf.sizing = .None }
     let .Some(k) = s.picked else { restyle_next(mut s, act); return }
     if k >= s.stamps.len() { return }
-    about_to(mut s, match act { .Thick { .. } => "thick", .Ink { .. } => "ink", _ => "" })
+    about_to(mut s, match act { .Thick { .. } | .Size { .. } => "thick", .Ink { .. } => "ink", _ => "" })
     let old = s.stamps[k].kind.clone()
     let next: StampKind = match old {
         .Text { text, look } => {
@@ -596,6 +658,17 @@ priv fn restyle_next(mut s: State, act: PdfAct) {
     }
 }
 
+priv fn size_in(text: str, least: f64, most: f64) -> Option<f64> {
+    let n: Option<f64> = try std.num.parse_f64(text.trim().replace(",", "."))
+    match n { .Some(v) => if v >= least && v <= most { .Some(v) } else { .None }, .None => .None }
+}
+
+/// A size as its box shows it: whole, or with one digit behind the point.
+pub fn sized_as(v: f64) -> str {
+    let tenths = (v * 10.0).round().to_u64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
 priv fn word_style(mut w: Wording, act: PdfAct) {
     match act {
         .Family { name } => { w.family = name.clone(); w.own = 0 }
@@ -604,6 +677,7 @@ priv fn word_style(mut w: Wording, act: PdfAct) {
         .Side { to } => w.side = to
         .Ink { rgb } => w.rgb = rgb
         .Thick { up } => { w.size = std.f64.clamp((w.size + (if up { 1.0 } else { -1.0 })).round(), 4.0, 200.0); w.lead = 0.0 }
+        .Size { text } => { if size_in(text, 4.0, 200.0) is .Some(n) { w.size = n; w.lead = 0.0 } }
         _ => {}
     }
 }
@@ -614,6 +688,7 @@ priv fn stroke_style(from: Stroke, act: PdfAct) -> Stroke {
     match act {
         .Ink { rgb } => l.rgb = rgb
         .Thick { up } => l.thick = std.f64.clamp(if up { if l.thick < 1.0 { 1.0 } else { l.thick + 1.0 } } else if l.thick <= 1.0 { 0.5 } else { l.thick - 1.0 }, 0.5, 40.0)
+        .Size { text } => { if size_in(text, 0.5, 40.0) is .Some(n) { l.thick = n } }
         .Outline => { l.outline = !l.outline; if !l.outline && l.fill.is_none() { l.fill = .Some(0xffffff) } }
         .Fill { rgb } => { l.fill = rgb; if rgb.is_none() { l.outline = true } }
         _ => {}
@@ -622,6 +697,7 @@ priv fn stroke_style(from: Stroke, act: PdfAct) -> Stroke {
 }
 
 pub fn pdf_act(mut s: State, act: PdfAct) {
+    s.pdf.sizing = if act is .Size { text } { .Some(text.clone()) } else { .None }
     match act {
         .Open => {
             if s.what != .Pages || kind_of(s.path) != .Pdf || s.leaves.is_empty() { return }
@@ -667,7 +743,11 @@ pub fn pdf_act(mut s: State, act: PdfAct) {
             s.stamps[k].y = std.f64.clamp(s.stamps[k].y + dy, 0.0, std.f64.max(sheet.h - s.stamps[k].h, 0.0))
             s.changed = true
         }
-        .Redo => step_past(mut s, false)
+        .Redo => { if can_redo(s) { step_past(mut s, false) } else { s.toast = "Nothing to redo." } }
+        .ToField { back } => step_field(mut s, back)
+        .PressField => { if s.on_field is .Some(f) { press_field(mut s, f.0, f.1, 0.0, 0.0); open_choices(mut s) } }
+        .NextOfField { back } => next_of_field(mut s, back)
+        .Size { text } => { if size_in(text, 0.5, 200.0).is_some() { restyle(mut s, act) } }
         .Marks | .Shapes | .Families | .Kinds => {}
         _ => restyle(mut s, act)
     }
@@ -676,7 +756,7 @@ pub fn pdf_act(mut s: State, act: PdfAct) {
 /// Escape goes back a step at a time: from the box, the selection, the tool, and the editing. True when
 /// there was one to go back from.
 pub fn escape_pdf(mut s: State) -> bool {
-    if is_typing(s) || s.picked.is_some() { let_go(mut s); return true }
+    if is_typing(s) || s.picked.is_some() || s.on_field.is_some() { let_go(mut s); return true }
     if !s.pdf.on { return false }
     if s.pdf.swap.is_some() { s.pdf.swap = .None } else if s.pdf.tool != .Text { s.pdf.tool = .Text } else { pdf_act(mut s, .Shut) }
     true

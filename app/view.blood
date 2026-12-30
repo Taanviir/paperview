@@ -416,7 +416,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                             } else {
                                 v.image("p", ui.Size { w: w, h: h }, s.leaves[i].image)
                             }
-                            if i < s.doc.pages.len() { over_page(s, i, z * 4.0 / 3.0, l.moves.placed, mut v) }
+                            if i < s.doc.pages.len() { over_page(s, i, z * 4.0 / 3.0, l.moves.placed, mut v, l) }
                             if s.clip is .Some(c) { if c.page == i { clip_view(s, c, z * 4.0 / 3.0, mut v, l) } }
                             // The numbers stay at the left when the lines move sideways: the same picture, cut off after them.
                             if code && s.scroll_x > 0.0 && !s.leaves[i].image.is_none() {
@@ -968,7 +968,7 @@ priv fn spoken(p: page.Page, unit: f32, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>) {
+priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>, l: Look) {
     let p = s.doc.pages[i]
     if s.reader { spoken(p, unit, mut v) }
     // Once its picture is marked, there's no need to lie over the letters.
@@ -999,10 +999,12 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>)
             if a.word is .Some(w) { for m in heard_marks(a, p, i, w.0, w.1) { mark(mut v, "ra", n, m, unit, ui.Color.from_rgb(0x2b5fd9, 0.3)); n += 1 } }
         }
     }
+    let marked = s.leaves[i].lit != 0 && s.leaves[i].lit == lit_on(s, i)
     for k in 0..s.stamps.len() {
-        if s.stamps[k].page == i { stamp(s, s.stamps[k], k, unit, if s.stamps[k].id == s.placed_id { placed } else { 1.0 }, mut v) }
+        if s.stamps[k].page == i && !(marked && s.stamps[k].kind is .Highlight { how: .Highlight, .. }) { stamp(s, s.stamps[k], k, unit, if s.stamps[k].id == s.placed_id { placed } else { 1.0 }, mut v) }
     }
     if s.form.is_some() { fields_view(s, i, unit, mut v) }
+    if s.picked is .Some(k) && s.filling.is_none() { if k < s.stamps.len() && s.stamps[k].page == i { held_view(s, s.stamps[k], unit, mut v, l) } }
     if s.pdf.on { block_frame(s, i, unit, mut v) }
     if s.selected is .Some(r) {
         let n: u64 = 0
@@ -1016,45 +1018,85 @@ priv fn pulling(s: State) -> bool { s.pdf.sketch.is_some() || (match s.pdf.typin
 priv fn stamp(s: State, t: Stamp, k: u64, unit: f32, placed: f32, mut v: ui.View<Msg>) {
     let on = s.picked == .Some(k) && s.filling.is_none()
     if t.kind is .Highlight { how, boxes, rgb, .. } {
-        let ink = ui.Color.from_rgb(rgb, if how != .Highlight { 1.0 } else if on { 0.6 } else { 0.4 })
-        for j in 0..boxes.len() {
-            let b = boxes[j]
-            let thin = std.f64.max(b.h * 0.07, 0.8)
-            let shown = match how { .Highlight => b, .Underline => Mark { x: b.x, y: b.y + b.h - thin * 1.5, w: b.w, h: thin }, .Strike => Mark { x: b.x, y: b.y + b.h * 0.55, w: b.w, h: thin } }
-            mark(mut v, "hl$k", j, shown, unit, ink)
-            if on && how != .Highlight { mark(mut v, "on$k", j, b, unit, ui.Color.from_rgb(0x2b5fd9, 0.15)) }
-        }
+        for j in 0..boxes.len() { mark(mut v, "hl$k", j, marked(how, boxes[j]), unit, ui.Color.from_rgb(rgb, if how != .Highlight { 1.0 } else { 0.45 })) }
         return
     }
     let w = t.w.to_f32() * unit
     let h = t.h.to_f32() * unit
-    let blue = ui.Color.from_rgb(0x2b5fd9, 0.9)
-    let framed = on || t.kind is .Link { .. } || t.kind is .Field { .. }
-    let edge = v.style(ui.Style { border: if framed { .Some(if on { blue } else { ui.Color.from_rgb(0x2b5fd9, 0.45) }) } else { .None }, border_w: if framed { 1.0 } else { 0.0 }, bg: match t.kind { .Field { .. } => .Some(ui.Color.from_rgb(0x2b5fd9, 0.12)), .Cover { rgb } => .Some(ui.Color.from_rgb(rgb, 1.0)), _ => .None } })
+    let line: Option<ui.Color> = match t.kind { .Link { .. } => .Some(ui.Color.from_rgb(0x2f6fd6, 0.6)), .Field { .. } => .Some(ui.Color.from_rgb(0x8c99a8, 1.0)), _ => .None }
+    let edge = v.style(ui.Style { border: if on { .None } else { line }, border_w: if on || line.is_none() { 0.0 } else { 1.0 }, bg: match t.kind { .Field { .. } => .Some(ui.Color.from_rgb(0xeef2fd, 1.0)), .Link { .. } => .Some(ui.Color.from_rgb(0x2f6fd6, 0.14)), .Cover { rgb } => .Some(ui.Color.from_rgb(rgb, 1.0)), _ => .None } })
     if t.shown.w > 0.0 && !t.image.is_none() {
         v.row_at("art", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(snap(s, (t.x + t.shown.x).to_f32() * unit), 0.0), top: std.f32.max(snap(s, (t.y + t.shown.y).to_f32() * unit), 0.0) } }) { mut v => v.image("p", ui.Size { w: snap(s, t.shown.w.to_f32() * unit), h: snap(s, t.shown.h.to_f32() * unit) }, t.image) }
     }
     v.row_at("stamp", k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(t.x.to_f32() * unit, 0.0), top: std.f32.max(t.y.to_f32() * unit, 0.0) } }) { mut v =>
         v.stack("b", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: if placed < 1.0 { v.style(ui.Style { scale: 1.04 - 0.04 * placed, opacity: placed }) } else { edge } }) { mut v =>
-            if t.kind is .Note { .. } {
-                v.rect("n", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffd400, 1.0)), radius: 3.0, border: .Some(ui.Color.from_rgb(0x8a7200, 1.0)), border_w: 1.0 }) })
-            } else if t.kind is .Field { name, .. } {
-                v.text("f", name, v.style(ui.Style { font: font(std.f32.clamp(h * 0.55, 6.0, 13.0)), color: .Some(blue), pad: ui.Insets.xy(4.0, 1.0), clip_children: true }))
+            if t.kind is .Field { name, .. } {
+                v.text("f", name, v.style(ui.Style { font: font(11.0), color: .Some(ui.Color.from_rgb(0x55617a, 1.0)), pad: ui.Insets.xy(5.0, 1.0), clip_children: true }))
             } else if t.shown.w == 0.0 && !t.image.is_none() {
                 v.image("p", ui.Size { w: w, h: h }, t.image)
             }
             if s.pdf.typing.is_some() { typed_view(s, k, unit, mut v) }
-            let sized = match t.kind { .Text { .. } | .Note { .. } => false, .Shape { form, .. } => !(form is .Pen { .. }), _ => true }
-            if on && sized {
-                v.row("grip", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: if w > 9.0 { w - 9.0 } else { 0.0 }, top: if h > 9.0 { h - 9.0 } else { 0.0 } } }) { mut v =>
-                    v.rect("g", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: v.style(ui.Style { bg: .Some(blue) }) })
-                }
+        }
+    }
+}
+
+/// What's selected: a dashed line around it, its handles, and a cross that takes it away.
+priv fn held_view(s: State, t: Stamp, unit: f32, mut v: ui.View<Msg>, l: Look) {
+    let blue = ui.Color.from_rgb(0x2b5fd9, 1.0)
+    let (x, y, w, h) = (t.x.to_f32() * unit, t.y.to_f32() * unit, t.w.to_f32() * unit, t.h.to_f32() * unit)
+    let up: f32 = 11.0
+    if t.kind is .Highlight { boxes, .. } {
+        for j in 0..boxes.len() { framed(mut v, "on", j, boxes[j], unit, 1.0, ui.Color.from_rgb(0xd9a400, 1.0), 0.0) }
+        if boxes.is_empty() { return }
+        x = boxes[0].x.to_f32() * unit
+        y = boxes[0].y.to_f32() * unit
+        w = 0.0
+        for b in boxes { x = std.f32.min(x, b.x.to_f32() * unit); w = std.f32.max(w, (b.x + b.w).to_f32() * unit) }
+        w -= x
+        up = 22.0
+    } else if !(t.kind is .Shape { form: .Line { .. }, .. }) {
+        // Words have a little room around them.
+        let (px, py): (f32, f32) = if t.kind is .Text { .. } { (4.0, 3.0) } else { (1.0, 1.0) }
+        dashes(s, x - px, y - py, w + 2.0 * px, h + 2.0 * py, blue, mut v)
+    }
+    for k in handles_of(t) {
+        let side: f32 = 10.0
+        v.row_at("grip", match k.0 { .From => 1, _ => 0 }, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(snap(s, k.1.to_f32() * unit - side / 2.0), 0.0), top: std.f32.max(snap(s, k.2.to_f32() * unit - side / 2.0), 0.0) } }) { mut v =>
+            v.rect("g", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: v.style(ui.Style { bg: .Some(blue), border: .Some(ui.Color.from_rgb(0xffffff, 1.0)), border_w: 1.0 }) })
+        }
+    }
+    if s.held.is_some() { return }
+    let right = s.doc.pages[t.page].w.to_f32() * unit - 20.0
+    v.row("take", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.clamp(x + w - 9.0, 0.0, right), top: std.f32.max(y - up, 0.0) } }) { mut v =>
+        act(mut v, "del", .None, "Remove", .Plain, false, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }, ui.Style { radius: 10.0, bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x44444c, 1.0)) }, .StampRemove) { mut v => icon(mut v, "x", 12.0, l.art, .White, tool_at("close")) }
+    }
+}
+
+/// A box around a part of a page, with its line inside.
+fn framed(mut v: ui.View<Msg>, name: str, n: u64, m: Mark, unit: f32, thick: f32, ink: ui.Color, radius: f32) {
+    let (w, h) = (m.w.to_f32() * unit, m.h.to_f32() * unit)
+    v.row_at(name, n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(m.x.to_f32() * unit, 0.0), top: std.f32.max(m.y.to_f32() * unit, 0.0) } }) { mut v =>
+        v.rect("f", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { border: .Some(ink), border_w: thick, radius: std.f32.min(radius, std.f32.min(w, h) / 2.0) }) })
+    }
+}
+
+/// A dashed line around something, as wide as a pixel.
+priv fn dashes(s: State, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ink) })
+    let n: u64 = 0
+    for (long, across) in [(w, false), (h, true)] {
+        // No more than a hundred to a side.
+        let each = std.f32.max(long / (std.f32.max((long / 6.0).round(), 1.0) - 0.5), long / 100.0)
+        let at: f32 = 0.0
+        while at < long {
+            let part = std.f32.min(each / 2.0, long - at)
+            for far in [false, true] {
+                let left = snap(s, if across { if far { x + w - 1.0 } else { x } } else { x + at })
+                let top = snap(s, if across { y + at } else if far { y + h - 1.0 } else { y })
+                if left >= 0.0 && top >= 0.0 { v.row_at("dash", n, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: left, top: top } }) { mut v => v.rect("d", ui.Box { w: .Fixed { pt: if across { 1.0 } else { part } }, h: .Fixed { pt: if across { part } else { 1.0 } }, style: st }) } }
+                n += 1
             }
-            if on && t.kind is .Text { .. } {
-                v.row("wide", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: std.f32.max(w - 3.0, 0.0), top: std.f32.max(h / 2.0 - 7.0, 0.0) } }) { mut v =>
-                    v.rect("g", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 14.0 }, style: v.style(ui.Style { bg: .Some(blue), radius: 2.0 }) })
-                }
-            }
+            at += each
         }
     }
 }
@@ -1657,6 +1699,8 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'c' }, ctrl, .Copy)
         v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
         v.key(.Delete, ui.Mods {}, .StampRemove)
+        if s.picked.is_some() { v.key(.Backspace, ui.Mods {}, .StampRemove) }
+        if s.on_field.is_some() { field_keys(mut v); return }
         v.key(.Space, ui.Mods {}, .Space)
         let picked = if s.table is .Some(t) { cell_keys(t, mut v); t.sel.is_some() } else { false }
         if !picked {
