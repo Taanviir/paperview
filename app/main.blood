@@ -899,6 +899,8 @@ priv struct Crew {
     found_new: bool = false
     found_last: bool = false
     taken: u64 = 0
+    /// How much of the last listing is in the list that's open now.
+    fed: u64 = std.u64.MAX
     listed: Vec<str> = []
     listed_of: str = ""
     walking_of: str = ""
@@ -954,7 +956,7 @@ priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk
         if q.walk == 0 && q.dirs.len() > 0 {
             let of = "${q.dirs[0]} ${std.json.encode(q.rules)}"
             // The last list shows at once, and gives way to a new one when that's done.
-            if of == c.listed_of { q.add(c.listed) }
+            c.fed = if of == c.listed_of { 0 } else { std.u64.MAX }
             c.walk += 1
             c.found.clear()
             c.taken = 0
@@ -965,23 +967,23 @@ priv fn Crew.search(mut c: Crew, mut s: State, jobs: std.sync.Channel<Job>, walk
             let _ = jobs.try_send(.Walk { run: c.walk, root: q.dirs[0].clone(), rules: q.rules.clone() })
             news = true
         }
+        if c.fed < c.listed.len() && q.walk == c.walk { c.fed = q.add_some(c.listed, c.fed); news = true }
         if c.found_new && q.walk == c.walk {
             let old = c.listed_of == c.walking_of
-            if !old && c.taken == 0 { q.add(c.found) } else if !old {
-                let part: Vec<str> = []
-                for i in c.taken..c.found.len() { part.push(c.found[i].clone()) }
-                q.add(part)
-            } else if c.found_last && q.inside.is_none() {
-                q.restart()
-                q.add(c.found)
+            if !old { c.taken = q.add_some(c.found, c.taken) } else {
+                if c.found_last && q.inside.is_none() && c.found != c.listed {
+                    q.restart()
+                    q.add(c.found)
+                    c.fed = std.u64.MAX
+                }
+                c.taken = c.found.len()
             }
-            c.taken = c.found.len()
-            if c.found_last { q.more = false }
+            if c.found_last && c.taken == c.found.len() { q.more = false }
             news = true
         }
         s.quick = .Some(move q)
     }
-    if c.found_new {
+    if c.found_new && (s.quick.is_none() || c.taken == c.found.len()) {
         c.found_new = false
         if c.found_last { c.found_last = false; c.listed = std.mem.take(mut c.found); c.listed_of = c.walking_of.clone() }
     }
