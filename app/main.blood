@@ -1897,7 +1897,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         s.agents.places = agents_in(kept_agents.connected.places)
         if s.agents.on { let setup = agent_setup(); if must_connect(kept_agents, setup) { s.agents.busy = true; let _ = jobs.try_send(.Agents { setup: setup, on: true }) } }
     }
-    if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Unsaved edits to ${base_name(s.drafts[0].path)} are back from last time." } else { "Unsaved edits to ${s.drafts.len()} files are back from last time." } }
+    if s.drafts.len() > 0 { s.toast = if s.drafts.len() == 1 { "Your changes to ${base_name(s.drafts[0].path)} are back. Ctrl+S keeps them." } else { "Your changes to ${s.drafts.len()} files are back. Ctrl+O lists them." } }
     let here: Option<std.time.DateTime> = try std.time.local(std.sys.Clock.wall())
     if here is .Some(t) {
         let date = std.time.format_civil(t, "%d %B %Y")
@@ -1912,6 +1912,13 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     s.has_log = logged == .Some(true)
     let last_file = match stopped { .Some(x) => x.open.clone(), .None => kept.file.clone() }
     let there: Option<bool> = try std.sys.Fs.exists(last_file)
+    // It starts with what was being edited.
+    if !looking && s.drafts.len() > 0 && !has_draft(s, last_file) {
+        for d in s.drafts {
+            let still: Option<bool> = try std.sys.Fs.exists(d.path)
+            if still == .Some(true) && d.path != s.shunned { last_file = d.path.clone(); there = .Some(true); break }
+        }
+    }
     if !looking && s.drafts.is_empty() && stopped.is_none() {
         let left = left_work()
         if left.len() > 0 && !left.contains(last_file) { last_file = left[0].clone(); there = .Some(true) }
@@ -1944,7 +1951,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
     let beside_at = std.perf.now_ns()
     loop {
         // Looks in on the page and the crew this often. A timer would redraw the window each time.
-        r.set_idle_wait_ms(if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
+        r.set_idle_wait_ms(if (match s.edit { .Some(d) => d.pull.is_some(), .None => false }) { 8 } else if s.drawing > 0 || finding(s) { 3 } else if s.zooming { 20 } else if s.saving.is_some() { 30 } else if searching(s) { 8 } else if (match s.compare { .Some(c) => c.busy, .None => false }) { 30 } else if s.waiting > 0 || s.coming.is_some() || s.unpacking != "" || (s.whole && (s.what == .Picture) && s.leaves.len() > 0 && s.leaves[0].px_w.to_f32() < most_across(s)) { 8 } else if s.preview.len() > 0 && s.preview_rev != last_rev { 30 } else if s.aloud.is_some() { 40 } else if caret_shown(s) { 100 } else { std.num.min(player_wait(s), if s.pair { player_wait(s.beside[0]) } else { 250 }) })
         let window = r.window_handle(.Main)
         measure_boxes(mut s, window)
         let caret: Option<(ui.Id, u64)> = .None
