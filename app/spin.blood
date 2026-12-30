@@ -1,0 +1,66 @@
+/// A picture seen turning. The window's toolkit can't turn one, so each step of the way is worked out here.
+namespace paperview
+
+pub struct Spin {
+    /// The picture as it ends up, no larger than it shows.
+    img: image.Image
+    start: u64
+    /// Its size at the start, set against the one it ends at.
+    from: f32
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// How wide and high the square it turns in is, in the window's units.
+    pub side: f32
+}
+
+priv const SPIN_MS: f64 = 220.0
+/// A larger one is worked out smaller. Nobody sees it while it moves.
+priv const MOST_SPIN: f64 = 1200.0
+
+/// None when it can't be made small.
+fn spin_of(img: image.Image, w: f32, h: f32, scale: f32, from: f32, now: u64) -> Option<Spin> {
+    let side = (w * w + h * h).sqrt() * std.f32.max(from, 1.0)
+    let sharp = std.f64.min(scale.to_f64(), MOST_SPIN / side.to_f64())
+    let (pw, ph) = (std.f64.max(w.to_f64() * sharp, 1.0).to_u32(), std.f64.max(h.to_f64() * sharp, 1.0).to_u32())
+    let small: Option<image.Image> = if img.w > pw || img.h > ph { try image.resample(img, std.num.min(pw, img.w), std.num.min(ph, img.h), .Bilinear) } else { .Some(img.clone()) }
+    let .Some(i) = move small else { return .None }
+    // On its white paper, which turns with it.
+    for k in 0..i.pixels.len() / 4 {
+        let a = i.pixels[k * 4 + 3].to_u32()
+        if a < 255 { for c in 0..3u64 { i.pixels[k * 4 + c] = ((i.pixels[k * 4 + c].to_u32() * a + 255 * (255 - a)) / 255).to_u8() }; i.pixels[k * 4 + 3] = 255 }
+    }
+    .Some(Spin { img: move i, start: now, from: from, side: side })
+}
+
+/// The square with the picture in it, as it is by now. None once it's there.
+fn Spin.step(k: Spin, w: f32, now: u64) -> Option<image.Image> needs { std.tasks.Tasks } {
+    let t = (now - std.num.min(k.start, now)).to_f64() / SPIN_MS
+    if t >= 1.0 { return .None }
+    let done = if t < 0.5 { 4.0 * t * t * t } else { let u = 2.0 - 2.0 * t; 1.0 - u * u * u / 2.0 }
+    // Its own pixels to one of the window's units.
+    let dots = k.img.w.to_f64() / w.to_f64()
+    let side = std.f64.max((k.side.to_f64() * dots).ceil(), 1.0).to_u64()
+    let angle = (1.0 - done) * std.f64.PI / 2.0
+    let z = 1.0 / (k.from.to_f64() + (1.0 - k.from.to_f64()) * done)
+    let (cs, sn) = (std.f64.cos(angle) * z, std.f64.sin(angle) * z)
+    let mid = side.to_f64() / 2.0
+    let (iw, ih) = (k.img.w.to_i64(), k.img.h.to_i64())
+    let rows: Vec<u64> = [r for r in 0..(side + 31) / 32]
+    let parts = std.tasks.par_map_dynamic(rows, 1) { r =>
+        let out: Vec<u8> = Vec.zeroed_u8((std.num.min((r + 1) * 32, side) - r * 32) * side * 4)
+        let at: u64 = 0
+        for y in r * 32..std.num.min((r + 1) * 32, side) {
+            let dy = y.to_f64() + 0.5 - mid
+            for x in 0..side {
+                let dx = x.to_f64() + 0.5 - mid
+                let sx = (dx * cs - dy * sn + iw.to_f64() / 2.0).floor().to_i64()
+                let sy = (dx * sn + dy * cs + ih.to_f64() / 2.0).floor().to_i64()
+                if sx >= 0 && sy >= 0 && sx < iw && sy < ih { let i = (sy * iw + sx).to_u64() * 4; for c in 0..4u64 { out[at + c] = k.img.pixels[i + c] } }
+                at += 4
+            }
+        }
+        out
+    }
+    let all: Vec<u8> = Vec.with_capacity<u8>(side * side * 4)
+    for p in parts { all.append_copy(p) }
+    .Some(image.Image { w: side.to_u32(), h: side.to_u32(), pixels: all })
+}

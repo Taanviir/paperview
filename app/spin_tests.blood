@@ -1,0 +1,21 @@
+namespace paperview
+
+/// Red at the left and blue at the right.
+priv fn two_halves() -> image.Image {
+    let p: Vec<u8> = []
+    for _ in 0..40u64 { for x in 0..80u64 { p.push_bytes(if x < 40 { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] }) } }
+    image.Image { w: 80, h: 40, pixels: p }
+}
+
+priv fn dot(f: image.Image, x: u64, y: u64) -> (u8, u8, u8) { let i = (y * f.w.to_u64() + x) * 4; (f.pixels[i], f.pixels[i + 2], f.pixels[i + 3]) }
+
+test "a picture that turns right starts as it was and comes round" {
+    provide { std.tasks.PoolTasks } {
+        // It ends with red at the left, so a quarter turn before that red was at the bottom.
+        let .Some(k) = spin_of(two_halves(), 80.0, 40.0, 1.0, 1.0, 1000) else { assert false; return }
+        let .Some(f) = k.step(80.0, 1000) else { assert false; return }
+        let mid = f.w.to_u64() / 2
+        assert dot(f, mid, mid + 20) == (255u8, 0u8, 255u8) && dot(f, mid, mid - 20) == (0u8, 255u8, 255u8) && dot(f, mid + 35, mid).2 == 0
+        assert k.step(80.0, 1100).is_some() && k.step(80.0, 1220).is_none()
+    }
+}

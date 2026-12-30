@@ -400,13 +400,14 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     let step = snap(s, top_of(s, i + 1) - s.scroll) - snap(s, top_of(s, i) - s.scroll)
                     // Set against its right end, a page can start left of the view.
                     v.row_ix(i, ui.Box { w: .Fixed { pt: left + w }, h: .Fixed { pt: step }, justify: .End }) { mut v =>
-                        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(if turning == .Some(i) { ui.Style { scale: s.turn_from + (1.0 - s.turn_from) * l.moves.turned, opacity: l.moves.turned, ..paper } } else { paper }) }) { mut v =>
+                        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(if s.spin.is_some() { ui.Style { opacity: 0.0 } } else if turning == .Some(i) { ui.Style { scale: s.turn_from + (1.0 - s.turn_from) * l.moves.turned, opacity: l.moves.turned, ..paper } } else { paper }) }) { mut v =>
                             if s.leaves[i].image.is_none() {
                                 v.rect("p", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(if (s.what == .Text) && s.dark { 0x232328 } else { 0xffffff }, 1.0)) }) })
                             } else {
                                 v.image("p", ui.Size { w: w, h: h }, s.leaves[i].image)
                             }
                             if i < s.doc.pages.len() { over_page(s, i, z * 4.0 / 3.0, l.moves.placed, mut v) }
+                            if s.clip is .Some(c) { if c.page == i { clip_view(s, c, z * 4.0 / 3.0, mut v, l) } }
                             // The numbers stay at the left when the lines move sideways: the same picture, cut off after them.
                             if code && s.scroll_x > 0.0 && !s.leaves[i].image.is_none() {
                                 v.row("numbers", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: snap(s, s.scroll_x), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -434,6 +435,13 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     _ => .Pass
                 }
             }
+            if s.spin is .Some(k) { if !k.image.is_none() && s.leaves.len() > 0 {
+                let (w, h) = shown_size(s, 0)
+                let (left, top) = (page_left(s, 0) + (w - k.side) / 2.0, top_of(s, 0) - s.scroll + (h - k.side) / 2.0)
+                v.list("spin", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, ui.ListAt { first: 0, end: 1, anchor: 0, top: top, sticky: .None, count: 1 }) { mut v =>
+                    v.row_ix(0, ui.Box { w: .Fixed { pt: left + k.side }, h: .Fixed { pt: k.side }, justify: .End }) { mut v => v.image("p", ui.Size { w: k.side, h: k.side }, k.image) }
+                }
+            } }
             if !presenting(s) { scrollbar(s, mut v, l) }
             highlight_pop(s, mut v, l)
             if s.noted is .Some(n) { note_bubble(s, n.0, n.1, n.2, mut v, l) }
@@ -1436,6 +1444,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.find is .Some(f) { find_view(s, f, mut v, l) }
         if side_shown(s) && is_narrow(s) && !presenting(s) && !in_cinema(s) { side_drawer(s, mut v, l) }
         if s.tip is .Some(t) { if t.shown && !is_modal(s) { tip_view(s, t, mut v, l) } }
+        if s.frame.over && !is_modal(s) { drop_view(s, mut v, l) }
         if toast_of(s) != "" {
             let t = toast_box(s)
             v.row("toast", ui.Box { w: .Hug, h: .Hug, style: v.style(fading(8.0)), pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
@@ -1452,6 +1461,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.over is .Sure(q) { sure_view(q, mut v, l) }
         if s.over is .Setup(x) { setup_view(s, x, mut v, l) }
         frame_buttons(s, mut v, l)
+    }
+}
+
+/// Over all but the top bar, while files from another program are held over the window.
+priv fn drop_view(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.col("drophere", ui.Box { h: .Fill, pad: ui.Insets { top: bar_h(s) }, style: v.style(fading(0.0)) }) { mut v =>
+        v.col("tint", ui.Box { h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(l.accent, 0.14)) }) }) { mut v =>
+            v.row("say", ui.Box { w: .Hug, style: v.style(ui.Style { bg: .Some(l.accent), radius: 12.0, pad: ui.Insets.xy(22.0, 12.0) }) }) { mut v => v.text("t", "Drop to open", strong_of(mut v, 15.0, ui.Color.from_rgb(0xffffff, 1.0))) }
+        }
     }
 }
 

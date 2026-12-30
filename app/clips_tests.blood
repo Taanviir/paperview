@@ -22,3 +22,23 @@ test "a click on a video in slides takes it out to be played, and leads back" {
         assert take_clip(mut s, "#media=ppt/media/film.mp4", false).is_none()
     }
 }
+
+test "a video plays where it is on its slide, and opens by itself from the same place" {
+    provide { media.Player.Memory } {
+        media.MemoryPlayer.add("/tmp/film.mp4", media.Clip { duration: 60.0 })
+        let s = State { win_w: 1100.0, win_h: 800.0, what: .Slides, path: "/d/a.pptx" }
+        s.doc.pages.push(page.Page { w: 720.0, h: 400.0, links: [page.Link { x: 10.0, y: 20.0, w: 300.0, h: 200.0, url: "#media=ppt/media/film.mp4" }] })
+        s.leaves.push(Leaf { w: 960.0, h: 533.0 })
+        // Without a place it opens by itself, and so does one the player can't start.
+        assert !start_clip(mut s, "/tmp/film.mp4")
+        s.clip_at = clip_place(s, "#media=ppt/media/film.mp4")
+        assert !start_clip(mut s, "/tmp/gone.mp4") && s.clip.is_none()
+        s.clip_at = clip_place(s, "#media=ppt/media/film.mp4")
+        assert start_clip(mut s, "/tmp/film.mp4") && s.clip_at.is_none()
+        let .Some(c) = s.clip else { assert false; return }
+        assert c.page == 0 && c.at.w == 300.0
+        whole_clip(mut s)
+        assert s.clip.is_none() && s.todo == [Todo.OpenPath { path: "/tmp/film.mp4" }] && s.spots[0].path == "/tmp/film.mp4"
+        assert clip_place(s, "#media=else").is_none()
+    }
+}

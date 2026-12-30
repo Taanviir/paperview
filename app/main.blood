@@ -39,6 +39,8 @@ priv fn follow_preview(mut s: State) {
 priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { ui.WindowHost, media.Player, webview.Host } {
     if s.playing is .Some(p) { let _: Option<()> = try media.Player.close(p.handle) }
     s.playing = .None
+    stop_clip(mut s)
+    s.clip_at = .None
     s.moving = .None
     s.paging = .None
     if in_cinema(s) { s.screen = .Window }
@@ -314,12 +316,19 @@ priv fn draw_pages(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
 
 /// Takes the player's newest state and video frame.
 priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>) needs { ui.WindowHost, media.Player } {
+    if std.mem.take(mut s.clip) is .Some(c) {
+        let z = shown_zoom(s) * 4.0 / 3.0 * s.scale
+        take_frame(mut c.p, mut r, mut frame, (c.at.w.to_f32() * z).ceil().to_u32(), (c.at.h.to_f32() * z).ceil().to_u32(), CLIP_SLOT)
+        s.clip = .Some(move c)
+    }
     let .Some(p) = std.mem.take(mut s.playing) else { return }
+    take_frame(mut p, mut r, mut frame, (viewer_w(s) * s.scale).to_u32(), (s.win_h * s.scale).to_u32(), frame_slot(s))
+    s.playing = .Some(p)
+}
+
+priv fn take_frame(mut p: Playing, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>, wide: u32, high: u32, slot: ui.ExternalSlot) needs { ui.WindowHost, media.Player } {
     let was = clock_of(p)
     let moved = false
-    let wide = (viewer_w(s) * s.scale).to_u32()
-    let high = (s.win_h * s.scale).to_u32()
-    let slot = frame_slot(s)
     try {
         let fresh = media.Player.frame(p.handle, wide, high, mut frame)?
         p.now = media.Player.state(p.handle)?
@@ -331,7 +340,6 @@ priv fn follow(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut frame: Vec<u8>)
         }
     } catch { _ => {} }
     if moved || clock_of(p) != was { r.invalidate(.Main) }
-    s.playing = .Some(p)
 }
 
 /// Whether a moving picture is on show.
@@ -357,6 +365,18 @@ priv fn follow_gif(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.Wind
     s.moving = .Some(move m)
 }
 
+/// Shows the next step of a picture that's turning.
+priv fn follow_spin(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { std.tasks.Tasks, ui.WindowHost } {
+    let .Some(k) = std.mem.take(mut s.spin) else { return }
+    r.invalidate(.Main)
+    let next: Option<image.Image> = if s.what == .Picture && s.leaves.len() > 0 { k.step(shown_size(s, 0).0, std.perf.now_ns() / 1000000) } else { .None }
+    let .Some(f) = next else { if !k.image.is_none() { s.loose.push(k.image) }; return }
+    let id = k.image
+    let _ = r.with_window(.Main, { mut w => id = if id.is_none() { w.upload_image(f.pixels.view_of(), f.w.to_u64(), f.h.to_u64()) } else { w.replace_image(id, f.pixels.view_of(), f.w.to_u64(), f.h.to_u64()) } })
+    k.image = id
+    s.spin = .Some(move k)
+}
+
 /// What the player shows besides the picture. The bar moves four times a second.
 priv fn clock_of(p: Playing) -> (media.State, Option<str>) { (media.State { position: (p.now.position * 4.0).floor(), ..p.now.clone() }, cue_at(p)) }
 
@@ -367,7 +387,7 @@ priv fn said_now(s: State) -> Option<(u64, u64, Phase, Option<(u64, u64)>)> { if
 priv fn most_across(s: State) -> f32 { let l = s.leaves[0]; l.w * most_share(s.path, l.w.to_u32(), l.h.to_u32()) }
 
 /// How long the window can leave a page or a player alone.
-priv fn player_wait(s: State) -> u64 { if s.moving is .Some(m) { if moves(s) { return std.num.clamp(m.wait, 1, 250) } }; if s.playing is .Some(p) { if p.now.playing && p.now.has_video { 8 } else { 50 } } else if s.web.is_some() { 50 } else { 250 } }
+priv fn player_wait(s: State) -> u64 { if s.spin.is_some() { return 1 }; if s.moving is .Some(m) { if moves(s) { return std.num.clamp(m.wait, 1, 250) } }; if s.clip is .Some(c) { return if c.p.now.playing && c.p.now.has_video { 8 } else { 50 } }; if s.playing is .Some(p) { if p.now.playing && p.now.has_video { 8 } else { 50 } } else if s.web.is_some() { 50 } else { 250 } }
 
 /// What floats over the pages now: left, top, width and height of each.
 priv fn floating(s: State) -> Vec<(f32, f32, f32, f32)> {
@@ -478,6 +498,20 @@ priv fn ask_web(mut s: State, ask: WebAsk) needs { webview.Host } {
 
 priv fn ask_player(mut s: State, ask: Ask) needs { media.Player } {
     let .Some(p) = std.mem.take(mut s.playing) else { return }
+    tell_player(mut s, mut p, ask)
+    s.playing = .Some(p)
+}
+
+/// What the buttons of a video on a slide do.
+priv fn ask_clip(mut s: State, ask: ClipAsk) needs { media.Player } {
+    if ask is .Full { whole_clip(mut s); return }
+    if ask is .Shut { stop_clip(mut s); return }
+    let .Some(c) = std.mem.take(mut s.clip) else { return }
+    match ask { .Player { ask: what } => tell_player(mut s, mut c.p, what), .Near { on } => c.near = on, _ => {} }
+    s.clip = .Some(move c)
+}
+
+priv fn tell_player(mut s: State, mut p: Playing, ask: Ask) needs { media.Player } {
     try {
         match ask {
             .PlayPause => {
@@ -504,7 +538,6 @@ priv fn ask_player(mut s: State, ask: Ask) needs { media.Player } {
             .Pause => { if p.now.playing { media.Player.pause(p.handle)? } }
         }
     } catch { _ => {} }
-    s.playing = .Some(p)
 }
 
 /// The subtitles beside a video, named as it is: talk.srt or talk.en.srt for talk.mp4.
@@ -1621,7 +1654,11 @@ priv fn turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk, by: u
     s.doc.pages[0] = page.Page { w: f.w.to_f64() * 0.75, h: f.h.to_f64() * 0.75 }
     s.fit = true
     settle(mut s)
-    if seen { turned_from(mut s, was) }
+    if seen {
+        turned_from(mut s, was)
+        let (w, h) = shown_size(s, 0)
+        s.spin = spin_of(img, w, h, s.scale, s.turn_from, std.perf.now_ns() / 1000000)
+    }
 }
 
 /// Has the page seen turning, from the width it had.
@@ -1698,6 +1735,7 @@ priv fn run() -> u8 needs { std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys
     let fonts: Option<Vec<str>> = try winshell.Host.system_fonts()
     let files = fonts ?? []
     for (_, spec) in lettering() { if spec.ends_with(".ttf") { files.push(spec.clone()) } }
+    if page_bold() is .Some(file) { files.push(file) }
     let places = Places { files: files, index: join(home(), "fonts.txt") }
     let jobs = std.sync.Channel.unbounded<Job>()
     let done = std.sync.Channel.unbounded<Done>()
@@ -2015,7 +2053,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             let here = s.unpacking == u.1 && from == u.0
             if s.unpacking == u.1 { s.unpacking = "" }
             if u.2 != "" { if here { s.toast = u.2.clone() } }
-            else if here { s.came.push((u.1.clone(), u.0.clone())); s.todo.push(if s.unpack_beside { Todo.Aside { path: u.1.clone() } } else { .OpenPath { path: u.1.clone() } }) }
+            else if here { s.came.push((u.1.clone(), u.0.clone())); if s.unpack_beside { s.todo.push(.Aside { path: u.1.clone() }) } else if !start_clip(mut s, u.1) { s.todo.push(.OpenPath { path: u.1.clone() }) } }
             r.invalidate(.Main)
             r.wake_now()
         }
@@ -2187,8 +2225,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             }
         }
         if s.auto_update || !(s.update is .Unknown) { updater.step(mut s, std.sys.Clock.wall().ns / 1000000000, reader.is_fetching()) }
-        if s.playing.is_some() { follow(mut s, mut r, mut frame) }
+        if s.playing.is_some() || s.clip.is_some() { follow(mut s, mut r, mut frame) }
         follow_gif(mut s, mut r)
+        follow_spin(mut s, mut r)
         follow_dialog(mut s)
         if s.todo.is_empty() {
             // The first page comes before the taskbar's icon.
@@ -2514,6 +2553,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     try { winshell.Host.set_clipboard_text(text_of(s.doc, sel, s.diff.is_some()))? } catch { e => s.toast = e.text("the clipboard") }
                 }
                 .Player { ask } => ask_player(mut s, ask)
+                .ClipDo { ask } => ask_clip(mut s, ask)
             }
         }
         if looking { if s.quitting { break }; if s.todo.len() > 0 { r.wake_now() }; r.invalidate(.Main); continue }

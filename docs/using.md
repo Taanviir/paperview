@@ -25,7 +25,7 @@ Equations in Word documents and slides show as they do on paper. Ctrl+F finds th
 
 Slides use the fonts that came inside the file.
 
-Videos and sounds in slides have a play sign. Click one and it opens in the player. **Back to** at the left leads to the slides again.
+Videos and sounds in slides have a play sign. Click one and it plays right there. Space pauses it and Esc stops it. A double-click, or the arrows in its corner, opens it by itself, and **Back to** at the left leads to the slides again.
 
 Paperview colours code in about 40 languages, both while you read and while you edit. Web pages, style sheets, settings files and makefiles count too.
 

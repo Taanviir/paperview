@@ -728,6 +728,7 @@ bool pv_lx_event(xcb_connection_t *c, xcb_window_t w, xcb_window_t root, xcb_gen
             free(r);
         }
         tell(g.from, g.from, A_finished, g.w, g.drops.n > 0u ? 1u : 0u, A_copy, 0u, 0u, 0u);
+        g.from = XCB_NONE;
         xcb_flush(g.c);
         if (g.drops.n > 0u) press(5, g.at_x, g.at_y);
         return true;
@@ -792,9 +793,9 @@ int32_t pv_lx_bar(const int32_t *bar, size_t n) {
 }
 
 int32_t pv_lx_frame(int32_t *out, size_t n) {
-    if (n < 5u) return EINVAL;
+    if (n < 6u) return EINVAL;
     // Before the first event, and on Wayland, the desktop has the buttons.
-    out[0] = g.max; out[1] = g.full || g.w == 0u; out[2] = g.hot; out[3] = g.held; out[4] = g.w == 0u || g.active;
+    out[0] = g.max; out[1] = g.full || g.w == 0u; out[2] = g.hot; out[3] = g.held; out[4] = g.w == 0u || g.active; out[5] = g.from != XCB_NONE && g.from_files;
     return 0;
 }
 

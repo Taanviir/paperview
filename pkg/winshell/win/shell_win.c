@@ -725,6 +725,7 @@ uint32_t pv_shell_print_end(uint32_t keep) {
 
 static SRWLOCK g_lock = SRWLOCK_INIT;
 static Text g_drops, g_messages;
+static bool g_files_over;
 
 static uint32_t take(Text *from) {
     text_free(&g_answer);
@@ -916,9 +917,10 @@ uint32_t pv_shell_frame_set(const int32_t *bar, size_t n) {
     return 0u;
 }
 
-// 1 when maximized, 1 when full screen, the button under the mouse, and the one held down.
+// 1 when maximized, 1 when full screen, the button under the mouse, the one held down, 1 when it has the keyboard,
+// and 1 while files are held over it.
 uint32_t pv_shell_frame_get(int32_t *out, size_t n) {
-    NEED(n == 5u);
+    NEED(n == 6u);
     HWND w = ui_window();
     if (w == NULL) return ERROR_INVALID_WINDOW_HANDLE;
     out[0] = IsZoomed(w) ? 1 : 0;
@@ -926,7 +928,56 @@ uint32_t pv_shell_frame_get(int32_t *out, size_t n) {
     out[2] = g_frame_hot;
     out[3] = g_frame_held;
     out[4] = GetForegroundWindow() == w ? 1 : 0;
+    out[5] = g_files_over ? 1 : 0;
     return 0u;
+}
+
+// ---- files dragged over the window ----
+
+typedef struct { IDropTarget face; HWND w; bool files; } Target;
+static bool g_dragging_out;
+
+static FORMATETC g_files = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+
+// The app looks at the flag when a message wakes it.
+static void over(Target *t, bool on) { g_files_over = on; (void)PostMessageW(t->w, WM_NULL, 0u, 0); }
+
+static DWORD taken(const Target *t, DWORD offered) { return !t->files ? DROPEFFECT_NONE : offered & DROPEFFECT_COPY ? DROPEFFECT_COPY : offered & DROPEFFECT_LINK; }
+
+static HRESULT STDMETHODCALLTYPE target_query(IDropTarget *me, REFIID id, void **out) {
+    bool mine = IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &IID_IDropTarget);
+    *out = mine ? me : NULL;
+    return mine ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE target_hold(IDropTarget *me) { (void)me; return 1u; }
+static HRESULT STDMETHODCALLTYPE target_enter(IDropTarget *me, IDataObject *data, DWORD keys, POINTL at, DWORD *effect) {
+    (void)keys; (void)at;
+    Target *t = (Target *)me;
+    t->files = IDataObject_QueryGetData(data, &g_files) == S_OK;
+    *effect = taken(t, *effect);
+    if (t->files && !g_dragging_out) over(t, true);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE target_over(IDropTarget *me, DWORD keys, POINTL at, DWORD *effect) {
+    (void)keys; (void)at;
+    *effect = taken((Target *)me, *effect);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE target_leave(IDropTarget *me) { over((Target *)me, false); return S_OK; }
+static HRESULT STDMETHODCALLTYPE target_drop(IDropTarget *me, IDataObject *data, DWORD keys, POINTL at, DWORD *effect) {
+    (void)keys;
+    Target *t = (Target *)me;
+    *effect = taken(t, *effect);
+    STGMEDIUM held;
+    if (t->files && SUCCEEDED(IDataObject_GetData(data, &g_files, &held))) {
+        add_drops((HDROP)held.hGlobal);
+        ReleaseStgMedium(&held);
+        POINT p = { at.x, at.y };
+        (void)ScreenToClient(t->w, &p);
+        add_press(t->w, PRESS_DROP, p.x, p.y);
+    }
+    over(t, false);
+    return S_OK;
 }
 
 static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
@@ -969,7 +1020,7 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     // Blood's window doesn't tell of the plus and minus beside the digits.
     if (msg == WM_KEYDOWN && GetKeyState(VK_CONTROL) < 0 && (wp == VK_ADD || wp == VK_SUBTRACT)) wp = wp == VK_ADD ? VK_OEM_PLUS : VK_OEM_MINUS;
     if (msg == WM_KEYDOWN && g_arrows_turned && (wp == VK_LEFT || wp == VK_RIGHT)) wp = wp == VK_LEFT ? VK_RIGHT : VK_LEFT;
-    if (msg == WM_NCDESTROY) (void)RemoveWindowSubclass(w, drop_proc, id);
+    if (msg == WM_NCDESTROY) { (void)RevokeDragDrop(w); (void)RemoveWindowSubclass(w, drop_proc, id); }
     return DefSubclassProc(w, msg, wp, lp);
 }
 
@@ -978,7 +1029,11 @@ uint32_t pv_shell_accept_drops(uint64_t window) {
     if (w == NULL) return ERROR_INVALID_WINDOW_HANDLE;
     if (GetWindowThreadProcessId(w, NULL) != GetCurrentThreadId()) return ERROR_INVALID_THREAD_ID;
     if (!SetWindowSubclass(w, drop_proc, 1u, 0u)) return ERROR_GEN_FAILURE;
-    DragAcceptFiles(w, TRUE);
+    static IDropTargetVtbl calls = { target_query, target_hold, target_hold, target_enter, target_over, target_leave, target_drop };
+    static Target target = { .face = { &calls } };
+    target.w = w;
+    // Without this the window still takes files, but can't say so before they're let go.
+    if (FAILED(OleInitialize(NULL)) || FAILED(RegisterDragDrop(w, &target.face))) DragAcceptFiles(w, TRUE);
     return 0u;
 }
 
@@ -1006,7 +1061,9 @@ uint32_t pv_shell_drag_out(uint64_t window, const uint16_t *paths, size_t paths_
         DWORD effect = 0u;
         ReleaseCapture();
         // Copy and link only: a move by the other program would take files without an undo.
+        g_dragging_out = true;
         (void)SHDoDragDrop(w, data, NULL, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
+        g_dragging_out = false;
     }
     if (data != NULL) IDataObject_Release(data);
     if (items != NULL) IShellItemArray_Release(items);

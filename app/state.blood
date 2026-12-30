@@ -4,6 +4,7 @@ namespace paperview
 
 @derive(Eq)
 pub enum Todo {
+    ClipDo { ask: ClipAsk }
     OpenPath { path: str, how: How = How {} }
     Toggle { row: u64 }
     Pick { folder: bool }
@@ -112,6 +113,7 @@ pub enum Msg {
     Fit
     Actual
     Player { ask: Ask }
+    Clip { ask: ClipAsk }
     Space
     AtOnce { what: Still }
     TurnSeen
@@ -371,6 +373,7 @@ pub enum Msg {
     /// Restarts into the new version, or opens where to get it.
     UpdateGo
     DefaultApps
+    Privacy
     ShowLog
     SetupPick { index: u64 }
     SetupTheme { name: str }
@@ -557,6 +560,9 @@ pub struct State {
     pub versions: Vec<(KeptAt, str)> = []
     /// New versions of Paperview are looked for and fetched without being asked.
     pub auto_update: bool = false
+    /// What plays on a slide, and where the one that was asked for goes.
+    pub clip: Option<Clip> = .None
+    pub clip_at: Option<(u64, page.Link)> = .None
     /// What's open was opened with a key, so it's there at once.
     pub still: bool = false
     /// How many signatures were put down, and the last one, which settles on its page.
@@ -566,6 +572,7 @@ pub struct State {
     pub turned: u64 = 0
     pub turn_from: f32 = 1.0
     pub turn_seen: bool = false
+    pub spin: Option<Spin> = .None
     /// The open GIF, when it moves.
     pub moving: Option<Moving> = .None
     /// The edit the page beside the text was last shown at.
@@ -1194,6 +1201,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             settle(mut s)
         }
         .Player { ask } if s.aloud.is_some() && (ask == .Faster || ask == .Slower) => on(mut s, .AloudSpeed { up: ask == .Faster }, mut cmds)
+        .Clip { ask } => { if s.clip.is_some() { s.todo.push(.ClipDo { ask: ask.clone() }) } }
         .Player { ask } => { if s.playing.is_some() { s.todo.push(.Player { ask: ask }) } }
         .AtOnce { what } => {
             on(mut s, match what { .Settings => .Settings, .Keys => .Keys, .Info => .Info, .NewFolder => .NewFolderAsk, .Rename => .RenameOn, .Close => .Close, .CloseFile => .CloseFile }, mut cmds)
@@ -1203,6 +1211,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Space => {
             if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a); return }
             if s.playing.is_some() { s.todo.push(.Player { ask: .PlayPause }) }
+            else if s.clip.is_some() { s.todo.push(.ClipDo { ask: .Player { ask: .PlayPause } }) }
             else { s.scroll += viewer_h(s) - 40.0; settle(mut s) }
         }
         .Tick => {}
@@ -1249,6 +1258,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else if s.folder.is_some() && s.path != "" { s.folder = .None }
             else if s.paging.is_some() { s.paging = .None }
             else if s.link.is_some() { s.link = .None }
+            else if s.clip.is_some() { s.todo.push(.ClipDo { ask: .Shut }) }
             else if s.tool is .Sign(_) { s.tool = after_pad(s) }
             else if escape_pdf(mut s) {}
             else if marking(s) { on(mut s, .MarkUp, mut cmds) }
@@ -1448,6 +1458,8 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.todo.push(.UpdateGo)
         }
         .ShowLog => s.todo.push(.ShowLog)
+        // What Paperview sends and keeps.
+        .Privacy => s.todo.push(.OpenLink { url: "https://taanviir.github.io/paperview/privacy.html" })
         .DefaultApps => s.todo.push(.DefaultApps)
         .SetupPick { index } => { if take_setup(mut s) is .Some(x) { if index < 3 { x.picked[index] = !x.picked[index] }; s.over = .Setup(move x) } }
         .SetupTheme { name } => {
@@ -2295,7 +2307,7 @@ pub fn follow_link(mut s: State, url: str) {
         }
         return
     }
-    if url.starts_with(slides.CLIP) { s.todo.push(.Clip { url: url.clone(), beside: false }); return }
+    if url.starts_with(slides.CLIP) { s.clip_at = clip_place(s, url); s.todo.push(.Clip { url: url.clone(), beside: false }); return }
     if url.starts_with("#") {
         let id = url[1..url.len()].clone()
         for k in 0..s.places.len() {
