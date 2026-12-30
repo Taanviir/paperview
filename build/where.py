@@ -1,4 +1,5 @@
-"""Names the functions behind the +0x… numbers of a crash. where.py VERSION [linux] < report"""
+"""Names the functions behind the +0x… numbers of a crash. where.py VERSION [linux] < report
+It reads the map of that release from ~/paperview-maps/VERSION, or else of your own last build."""
 import bisect, gzip, pathlib, re, struct, sys
 
 def from_pdb(path):
@@ -35,7 +36,10 @@ def from_list(path):
     return sorted((int(a, 16), name.strip()) for a, _, name in lines)
 
 version, linux = sys.argv[1], "linux" in sys.argv[2:]
-home = pathlib.Path(__file__).parent.parent / "dist/symbols"
+home = pathlib.Path.home() / "paperview-maps" / version
+if not home.exists():
+    home = pathlib.Path(__file__).resolve().parent.parent / "dist/symbols"
+    print(f"There's no {pathlib.Path.home()}/paperview-maps/{version}, so these names are from your own last build. They're wrong for a released one.", file=sys.stderr)
 known = from_list(home / f"Paperview-{version}-linux.gz") if linux else from_pdb(home / f"Paperview-{version}.pdb")
 for number in re.findall(r"\+0x([0-9a-f]+)", sys.stdin.read()):
     a = int(number, 16)
