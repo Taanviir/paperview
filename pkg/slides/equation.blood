@@ -1,0 +1,58 @@
+/// Equations: read here, set by `formula`, and put in the line as boxes.
+namespace slides
+
+/// The boxes of equations in a paragraph count from here.
+priv const FORMULAS: u32 = 1 << 24
+
+/// The slide's own properties of a run have the name of the equation's, which hold nothing of theirs.
+priv fn is_look(d: Deck, a: At) -> bool { named(d, a, "rPr") && (there(kid(d, a, "latin")) || there(fill_node(d, a)) || d.parts[a.part.to_u64()].nodes[a.node.to_u64()].from != d.parts[a.part.to_u64()].nodes[a.node.to_u64()].to) }
+
+priv fn formula_of(mut d: Deck, mut s: Scene, a: At, levels: Vec<At>, src: Source, depth: u32) -> formula.Node {
+    let out = formula.Node { name: name_at(d, a), val: attr(d, a, "val") }
+    if out.name == "t" { out.text = text_in(d, a) }
+    if out.name == "r" { out.look = .Some(math_look(mut d, mut s, a, levels, src)) }
+    if depth >= formula.MAX_DEPTH { return out }
+    let k = first(d, a)
+    while there(k) {
+        if !is_look(d, k) { out.kids.push(formula_of(mut d, mut s, k, levels, src, depth + 1)) }
+        k = next(d, k)
+    }
+    out
+}
+
+priv fn math_look(mut d: Deck, mut s: Scene, run: At, levels: Vec<At>, src: Source) -> layout.Style {
+    let own = At {}
+    let words = false
+    for p in kids(d, run, "rPr") {
+        if there(kid(d, p, "nor")) { words = true }
+        if is_look(d, p) { own = p }
+    }
+    let st = style_of(mut d, mut s, own, levels, src)
+    if !words { st.family = "Cambria Math" }
+    st
+}
+
+priv fn put_formula(mut d: Deck, mut s: Scene, a: At, levels: Vec<At>, src: Source, mut b: Block, mut book: layout.Book) needs { layout.FontFiles } {
+    let own = kid(d, a, "oMathPara")
+    let own_line = there(own)
+    if own_line && b.empty {
+        let side = attr(d, kid2(d, own, "oMathParaPr", "jc"), "val")
+        b.para.align = if side == "left" { .Left } else if side == "right" { .Right } else { .Center }
+    }
+    let base = math_look(mut d, mut s, At {}, levels, src)
+    let node = formula_of(mut d, mut s, if own_line { own } else { a }, levels, src, 0)
+    for p in formula.set(node, base, own_line, mut book) {
+        b.para.pieces.push(.Space { id: FORMULAS + b.formulas.len().to_u32(), w: p.w, h: p.h, below: p.below })
+        if p.ends { b.para.text("\n", base) }
+        b.formulas.push(p.clone())
+        b.empty = false
+    }
+}
+
+/// Draws a piece in its box, which is smaller than the piece where the text shrank to fit.
+priv fn draw_formula(p: formula.Piece, q: layout.Placed, had: u64, para: u32, mut sheet: page.Page) {
+    let own = sheet.spans.len()
+    let k = q.w / p.w
+    merge(p.page.clone(), page.Matrix { a: k, d: k, e: q.x, f: q.y }, mut sheet)
+    formula.seat(mut sheet.spans, had, own, q.x, q.y + q.h - p.below * k, .Some(para))
+}

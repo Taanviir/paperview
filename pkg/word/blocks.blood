@@ -117,10 +117,10 @@ priv fn is_wrapper(t: Tree, c: u32) -> bool {
     t.is(c, "ins") || t.is(c, "moveTo") || t.is(c, "customXml") || t.is(c, "smartTag") || t.is(c, "dir") || t.is(c, "bdo") || t.is(c, "sdtContent")
 }
 
-priv fn read_blocks(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut out: Vec<Block>) needs { layout.FontFiles } {
+priv fn read_blocks(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut book: layout.Book, mut out: Vec<Block>) needs { layout.FontFiles } {
     let held: Option<Paragraph> = .None
     let all: Vec<Block> = []
-    read_blocks_into(src, story, id, around, mut shelf, mut all, mut held)
+    read_blocks_into(src, story, id, around, mut shelf, mut book, mut all, mut held)
     if move held is .Some(p) { all.push(.Para(p)) }
     let group = Group {}
     for b in move all { absorb(move b, 0.0, mut group, mut shelf, mut out) }
@@ -202,22 +202,22 @@ priv fn flush_group(mut g: Group, mut shelf: Shelf, mut out: Vec<Block>) {
 }
 
 /// `held` is a paragraph whose mark was deleted: the next one goes on in it.
-priv fn read_blocks_into(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut out: Vec<Block>, mut held: Option<Paragraph>) needs { layout.FontFiles } {
+priv fn read_blocks_into(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut book: layout.Book, mut out: Vec<Block>, mut held: Option<Paragraph>) needs { layout.FontFiles } {
     if around.depth > MAX_NESTING { return }
     let c = story.tree.at(id).child
     while c != 0 {
-        read_block(src, story, c, around, mut shelf, mut out, mut held)
+        read_block(src, story, c, around, mut shelf, mut book, mut out, mut held)
         c = story.tree.at(c).next
     }
 }
 
-priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf: Shelf, mut out: Vec<Block>, mut held: Option<Paragraph>) needs { layout.FontFiles } {
+priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf: Shelf, mut book: layout.Book, mut out: Vec<Block>, mut held: Option<Paragraph>) needs { layout.FontFiles } {
     let t: view Tree = story.tree
     if t.is(c, "p") {
         let was = std.mem.take(mut held)
         // Text that goes on in this paragraph is no item of its own.
         if was is .Some(h) { if h.counted is .Some(n) { shelf.counters.back(n) } }
-        let p = read_paragraph(src, story, c, around, mut shelf)
+        let p = read_paragraph(src, story, c, around, mut shelf, mut book)
         if was is .Some(h) { p = joined(h, move p) }
         let mark = t.path(c, "pPr/rPr")
         let gone = t.child(mark, "del") != 0 || t.child(mark, "moveFrom") != 0
@@ -228,26 +228,27 @@ priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf:
     }
     if t.is(c, "tbl") {
         let_out(mut held, mut shelf, mut out)
-        let table = read_table(src, story, c, around, mut shelf)
+        let table = read_table(src, story, c, around, mut shelf, mut book)
         if table.rows.len() > 0 { out.push(.Table(move table)) }
         return
     }
     if t.is(c, "sdt") {
-        read_blocks_into(src, story, t.child(c, "sdtContent"), Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut out, mut held)
+        read_blocks_into(src, story, t.child(c, "sdtContent"), Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut book, mut out, mut held)
         return
     }
     if t.is(c, "AlternateContent") {
-        read_blocks_into(src, story, t.choice(c), Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut out, mut held)
+        read_blocks_into(src, story, t.choice(c), Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut book, mut out, mut held)
         return
     }
     if is_wrapper(t, c) {
-        read_blocks_into(src, story, c, Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut out, mut held)
+        read_blocks_into(src, story, c, Around { depth: around.depth + 1, ..around.clone() }, mut shelf, mut book, mut out, mut held)
         return
     }
     if t.is(c, "oMathPara") || t.is(c, "oMath") {
         let_out(mut held, mut shelf, mut out)
         let b = Builder { base: around.run.clone() }
-        read_math(src, t, c, 0, mut b)
+        read_math(src, t, c, mut shelf, mut book, mut b)
+        b.para.align = b.alone ?? .Start
         out.push(.Para(Paragraph { text: move b.para, marks: move b.marks }))
     }
 }
@@ -360,6 +361,8 @@ pub struct Builder {
     joins: bool = false
     fields: Vec<Field> = []
     links: Vec<str> = []
+    /// Where an equation on a line of its own stands, while there's nothing else in the paragraph.
+    alone: Option<layout.Align> = .None
 }
 
 /// A field that is open: its instruction until the result begins.
@@ -484,18 +487,18 @@ priv fn in_symbols(text: str) -> str {
     out
 }
 
-priv fn read_inline(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut b: Builder) needs { layout.FontFiles } {
+priv fn read_inline(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut book: layout.Book, mut b: Builder) needs { layout.FontFiles } {
     if depth > MAX_NESTING { return }
     let t: view Tree = story.tree
     let c = t.at(id).child
     while c != 0 {
-        if t.is(c, "r") && t.at(c).space is .Word { read_run_content(src, story, c, depth, mut shelf, mut b) }
+        if t.is(c, "r") && t.at(c).space is .Word { read_run_content(src, story, c, depth, mut shelf, mut book, mut b) }
         else if t.is(c, "hyperlink") {
             let to = rel_by_id(story.rels, t.attr(c, "id"))
             let place = t.attr(c, "anchor")
             if place.len() > 0 { to = "$to#$place" }
             b.links.push(move to)
-            read_inline(src, story, c, depth + 1, mut shelf, mut b)
+            read_inline(src, story, c, depth + 1, mut shelf, mut book, mut b)
             let left = b.links.len() - 1
             b.links.truncate(left)
         }
@@ -503,13 +506,13 @@ priv fn read_inline(src: Source, story: Story, id: u32, depth: u32, mut shelf: S
             let f = Field { code: t.attr(c, "instr") }
             begin_result(src, t, t.child(t.child(c, "r"), "rPr"), mut f, mut b)
             b.fields.push(move f)
-            read_inline(src, story, c, depth + 1, mut shelf, mut b)
+            read_inline(src, story, c, depth + 1, mut shelf, mut book, mut b)
             end_field(mut b)
         }
-        else if t.is(c, "sdt") { read_inline(src, story, t.child(c, "sdtContent"), depth + 1, mut shelf, mut b) }
-        else if t.is(c, "AlternateContent") { read_inline(src, story, t.choice(c), depth + 1, mut shelf, mut b) }
-        else if is_wrapper(t, c) { read_inline(src, story, c, depth + 1, mut shelf, mut b) }
-        else if t.is(c, "oMath") || t.is(c, "oMathPara") { if !muted(b) { read_math(src, t, c, 0, mut b) } }
+        else if t.is(c, "sdt") { read_inline(src, story, t.child(c, "sdtContent"), depth + 1, mut shelf, mut book, mut b) }
+        else if t.is(c, "AlternateContent") { read_inline(src, story, t.choice(c), depth + 1, mut shelf, mut book, mut b) }
+        else if is_wrapper(t, c) { read_inline(src, story, c, depth + 1, mut shelf, mut book, mut b) }
+        else if t.is(c, "oMath") || t.is(c, "oMathPara") { if !muted(b) { read_math(src, t, c, mut shelf, mut book, mut b) } }
         c = t.at(c).next
     }
 }
@@ -618,7 +621,7 @@ priv fn end_field(mut b: Builder) {
     }
 }
 
-priv fn read_run_content(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut b: Builder) needs { layout.FontFiles } {
+priv fn read_run_content(src: Source, story: Story, id: u32, depth: u32, mut shelf: Shelf, mut book: layout.Book, mut b: Builder) needs { layout.FontFiles } {
     let t: view Tree = story.tree
     let rpr = t.child(id, "rPr")
     let was = (b.last_from, b.last_to)
@@ -717,13 +720,13 @@ priv fn read_run_content(src: Source, story: Story, id: u32, depth: u32, mut she
         } else if t.is(c, "lastRenderedPageBreak") { b.mark(.Hint) }
         else if t.is(c, "drawing") || t.is(c, "pict") || t.is(c, "object") {
             if !quiet {
-                read_drawing(src, story, c, depth, mut shelf, mut b)
+                read_drawing(src, story, c, depth, mut shelf, mut book, mut b)
                 fresh = true
             }
         } else if t.is(c, "AlternateContent") {
             let k = t.at(t.choice(c)).child
             while k != 0 {
-                if !quiet && (t.is(k, "drawing") || t.is(k, "pict") || t.is(k, "object")) { read_drawing(src, story, k, depth, mut shelf, mut b) }
+                if !quiet && (t.is(k, "drawing") || t.is(k, "pict") || t.is(k, "object")) { read_drawing(src, story, k, depth, mut shelf, mut book, mut b) }
                 else if !quiet && t.is(k, "t") { say(mut b, t.text(k), true) }
                 k = t.at(k).next
             }
@@ -753,10 +756,10 @@ priv fn read_run_content(src: Source, story: Story, id: u32, depth: u32, mut she
             }
         } else if t.is(c, "ruby") {
             if !quiet {
-                read_inline(src, story, t.child(c, "rubyBase"), depth + 1, mut shelf, mut b)
+                read_inline(src, story, t.child(c, "rubyBase"), depth + 1, mut shelf, mut book, mut b)
                 fresh = true
             }
-        } else if n.space is .Math && t.is(c, "oMath") { if !quiet { read_math(src, t, c, 0, mut b) } }
+        } else if n.space is .Math && t.is(c, "oMath") { if !quiet { read_math(src, t, c, mut shelf, mut book, mut b) } }
         c = n.next
     }
     if b.last_props.border is .Some(e) {
@@ -817,7 +820,7 @@ priv fn add_label(src: Source, t: Tree, ppr: u32, num: i64, level: u32, mut shel
 /// Space above or below that Word works out itself, as a browser would.
 priv const AUTO_SPACE: f64 = 14.0
 
-priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf) -> Paragraph needs { layout.FontFiles } {
+priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut book: layout.Book) -> Paragraph needs { layout.FontFiles } {
     let t: view Tree = story.tree
     let ppr = t.child(id, "pPr")
     let own = read_para(t, ppr, src.theme)
@@ -850,7 +853,7 @@ priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut s
     }
     let label = b.len.to_u32()
     let counted: Option<Tally> = if listed { shelf.counters.last } else { .None }
-    read_inline(src, story, id, 0, mut shelf, mut b)
+    read_inline(src, story, id, 0, mut shelf, mut book, mut b)
 
     let mark = look_of_run(run_props(src, t, t.child(ppr, "rPr"), b.base), behind, "")
     let em = b.base.size ?? 10.0
@@ -886,7 +889,7 @@ priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut s
     if out.before_auto { out.before = if listed { 0.0 } else { AUTO_SPACE } }
     if out.after_auto { out.after = if listed { 0.0 } else { AUTO_SPACE } }
     let text = move b.para
-    text.align = p.align ?? .Start
+    text.align = (if only_boxes(text) { b.alone } else { p.align }) ?? p.align ?? .Start
     text.rtl = bidi
     text.start = in_chars(p.start_chars, em) ?? p.start ?? 0.0
     text.end = in_chars(p.end_chars, em) ?? p.end ?? 0.0
@@ -906,6 +909,12 @@ priv fn read_paragraph(src: Source, story: Story, id: u32, around: Around, mut s
         if src.settings.end.restart is .Section { shelf.notes.end = 0 }
     }
     out
+}
+
+/// Whether nothing but what stands in the lines is in it.
+priv fn only_boxes(p: layout.Para) -> bool {
+    for x in p.pieces { if x is .Text { text, .. } { if text != "\n" { return false } } }
+    true
 }
 
 priv fn has_floats(p: Paragraph) -> bool {
@@ -928,7 +937,7 @@ priv fn heading_of(s: Styles, p: ParaProps, style: Option<u32>) -> u32 {
 priv const MAX_COLUMNS: u64 = 256
 priv const MAX_ROWS: u64 = 200_000
 
-priv fn read_table(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf) -> Table needs { layout.FontFiles } {
+priv fn read_table(src: Source, story: Story, id: u32, around: Around, mut shelf: Shelf, mut book: layout.Book) -> Table needs { layout.FontFiles } {
     let t: view Tree = story.tree
     let own = read_table_props(t, t.child(id, "tblPr"), src.theme)
     let style = table_style(src.styles, own.style)
@@ -980,7 +989,7 @@ priv fn read_table(src: Source, story: Story, id: u32, around: Around, mut shelf
             let shade = cell.shade ?? props.shade ?? .Auto
             inner.behind = if shade is .Is(c) { .Some(c) } else { around.behind }
             let blocks: Vec<Block> = []
-            read_blocks(src, story, cells[i], inner, mut shelf, mut blocks)
+            read_blocks(src, story, cells[i], inner, mut shelf, mut book, mut blocks)
             settle_cell(mut blocks)
             col += cell.span.to_u64()
             row.cells.push(Cell { props: move cell, blocks: move blocks })

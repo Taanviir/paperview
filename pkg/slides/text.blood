@@ -176,6 +176,7 @@ priv struct Block {
     para: layout.Para
     empty: bool = true
     upright: Vec<(str, layout.Style)> = []
+    formulas: Vec<formula.Piece> = []
     /// What stands before the first line, and how far before the text at the least.
     bullet: Option<layout.Para> = .None
     hang: f64 = 0.0
@@ -216,7 +217,7 @@ priv fn add_text(mut b: Block, text: str, st: layout.Style, east_down: bool) {
     if run.len() > 0 { b.para.text(run, st) }
 }
 
-priv fn paragraph(mut d: Deck, mut s: Scene, p: At, src: Source, mut counts: Counts, east_down: bool) -> Block {
+priv fn paragraph(mut d: Deck, mut s: Scene, p: At, src: Source, mut counts: Counts, east_down: bool, mut book: layout.Book) -> Block needs { layout.FontFiles } {
     let own = kid(d, p, "pPr")
     let level = sane(num_or(d, own, "lvl", 0.0), 0.0, 8.0).to_u64()
     let levels: Vec<At> = if src.charted { [own] } else { [] }
@@ -271,14 +272,7 @@ priv fn paragraph(mut d: Deck, mut s: Scene, p: At, src: Source, mut counts: Cou
             b.empty = false
             if look.is_none() { look = .Some(st) }
         } else if named(d, r, "m") {
-            let text = math_text(d, r, 0)
-            if text.len() > 0 {
-                let st = style_of(mut d, mut s, find_run(d, r, 0), levels, src)
-                st.family = "Cambria Math"
-                st.italic = true
-                add_text(mut b, text, st, false)
-                b.empty = false
-            }
+            put_formula(mut d, mut s, r, levels, src, mut b, mut book)
         }
         r = next(d, r)
     }
@@ -366,94 +360,6 @@ priv fn put_bullet(mut d: Deck, mut s: Scene, chain: Vec<At>, base: layout.Style
 }
 
 priv fn first_char(s: str) -> str { if s.len() == 0 { "" } else { s[..std.text.decode_char(s, 0).len].clone() } }
-
-priv fn find_run(d: Deck, a: At, depth: u64) -> At {
-    if depth > 20 { return At {} }
-    let k = first(d, a)
-    while there(k) {
-        if named(d, k, "rPr") && there(kid(d, k, "latin")) { return k }
-        let deep = find_run(d, k, depth + 1)
-        if there(deep) { return deep }
-        k = next(d, k)
-    }
-    At {}
-}
-
-/// Formulas on one line: fractions as a/b, roots and scripts with their usual signs.
-priv fn math_text(d: Deck, a: At, depth: u64) -> str {
-    if depth > 60 { return "" }
-    match name_at(d, a) {
-        "t" => return plain_letters(text_in(d, a))
-        "f" => return "${wrapped(math_text(d, kid(d, a, "num"), depth + 1))}/${wrapped(math_text(d, kid(d, a, "den"), depth + 1))}"
-        "rad" => return "${math_text(d, kid(d, a, "deg"), depth + 1)}√${wrapped(math_text(d, kid(d, a, "e"), depth + 1))}"
-        "sSup" => return "${math_text(d, kid(d, a, "e"), depth + 1)}${scripted(math_text(d, kid(d, a, "sup"), depth + 1), true)}"
-        "sSub" => return "${math_text(d, kid(d, a, "e"), depth + 1)}${scripted(math_text(d, kid(d, a, "sub"), depth + 1), false)}"
-        "d" => {
-            let look = kid(d, a, "dPr")
-            let open = kid(d, look, "begChr")
-            let shut = kid(d, look, "endChr")
-            let inner = ""
-            for e in kids(d, a, "e") { inner.push(math_text(d, e, depth + 1)) }
-            return "${if there(open) { attr(d, open, "val") } else { "(" }}$inner${if there(shut) { attr(d, shut, "val") } else { ")" }}"
-        }
-        "nary" => {
-            let sign = attr(d, kid2(d, a, "naryPr", "chr"), "val")
-            return "${if sign.len() > 0 { sign } else { "∫" }}${scripted(math_text(d, kid(d, a, "sub"), depth + 1), false)}${scripted(math_text(d, kid(d, a, "sup"), depth + 1), true)}${math_text(d, kid(d, a, "e"), depth + 1)}"
-        }
-        _ => {}
-    }
-    let out = ""
-    let k = first(d, a)
-    while there(k) {
-        out.push(math_text(d, k, depth + 1))
-        k = next(d, k)
-    }
-    out
-}
-
-/// Formulas are written with letters of their own that hardly any font has: the usual ones, in italics.
-priv fn plain_letters(s: str) -> str {
-    let out = ""
-    for c in s.chars() {
-        let at: u32 = c
-        if at >= 0x1d400 && at < 0x1d6a4 { at = (at - 0x1d400) % 52 } else if at >= 0x1d6a8 && at < 0x1d7ca {
-            let n = (at - 0x1d6a8) % 58
-            // A few signs stand among the letters: theta, nabla, and seven after omega.
-            out.push_scalar(match n { 17 => 0x3f4, 25 => 0x2207, 51 => 0x2202, 52 => 0x3f5, 53 => 0x3d1, 54 => 0x3f0, 55 => 0x3d5, 56 => 0x3f1, 57 => 0x3d6, _ => if n < 25 { 0x391 + n } else { 0x3b1 + n - 26 } })
-            continue
-        } else {
-            out.push_scalar(if at == 0x210e { 'h' } else { at })
-            continue
-        }
-        out.push_scalar(if at < 26 { 'A' + at } else { 'a' + at - 26 })
-    }
-    out
-}
-
-priv fn wrapped(s: str) -> str {
-    let n: u64 = 0
-    for _ in s.chars() { n += 1 }
-    if n > 1 { "($s)" } else { s.clone() }
-}
-
-/// Digits and a few signs have raised and lowered forms of their own.
-priv fn scripted(s: str, up: bool) -> str {
-    let plain = "0123456789+-=()n"
-    let forms = if up { "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ" } else { "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₙ" }
-    let out = ""
-    for c in s.chars() {
-        let hit: Option<u32> = .None
-        let at: u64 = 0
-        for p in plain.chars() {
-            let f = std.text.decode_char(forms, at)
-            at += f.len
-            if p == c { hit = .Some(f.c) }
-        }
-        let .Some(f) = hit else { return if s.len() == 0 { "" } else { "${if up { "^" } else { "_" }}${wrapped(s)}" } }
-        out.push_scalar(f)
-    }
-    out
-}
 
 /// Changes a paragraph's sizes for text that shrinks to fit.
 priv fn shrink(mut p: layout.Para, k: f64, less: f64) {
@@ -544,7 +450,7 @@ priv fn put_text(mut d: Deck, mut s: Scene, mut b: layout.Book, body: At, src: S
     let blocks: Vec<Block> = []
     for p in ps {
         if blocks.len() >= MAX_PARAS { break }
-        blocks.push(paragraph(mut d, mut s, p, src, mut counts, way == "eaVert"))
+        blocks.push(paragraph(mut d, mut s, p, src, mut counts, way == "eaVert", mut b))
     }
     if stacked { for x in mut blocks { stack_letters(mut x.para) } }
 
@@ -631,14 +537,16 @@ priv fn put_text(mut d: Deck, mut s: Scene, mut b: layout.Book, body: At, src: S
                         y = y0
                     }
                     if j == 0 { draw_bullet(flow, i, blocks[i].para.rtl, x + dx + col * (column + gap), y, s.para, mut sheet) }
+                    let had = sheet.spans.len()
                     let placed = layout.draw(flow.lines[i], j, j + 1, x + dx + col * (column + gap), y, mut sheet, .Some(s.para))
-                    put_uprights(blocks[i].upright, placed, s.para, mut b, mut sheet)
+                    put_boxes(blocks[i], placed, had, s.para, mut b, mut sheet)
                     y += tall_line
                 }
             } else {
                 draw_bullet(flow, i, blocks[i].para.rtl, x + dx, y, s.para, mut sheet)
+                let had = sheet.spans.len()
                 let placed = layout.draw(flow.lines[i], 0, flow.lines[i].lines.len(), x + dx, y, mut sheet, .Some(s.para))
-                put_uprights(blocks[i].upright, placed, s.para, mut b, mut sheet)
+                put_boxes(blocks[i], placed, had, s.para, mut b, mut sheet)
                 y += flow.lines[i].height()
             }
             s.para += 1
@@ -704,8 +612,16 @@ priv fn stack_letters(mut p: layout.Para) {
     p.first = 0.0
 }
 
-priv fn put_uprights(all: Vec<(str, layout.Style)>, placed: Vec<layout.Placed>, para: u32, mut b: layout.Book, mut sheet: page.Page) needs { layout.FontFiles } {
-    for q in placed { if q.id < all.len() { put_upright(all[q.id.to_u64()].0, all[q.id.to_u64()].1, q, para, mut b, mut sheet) } }
+/// Draws what stands in the lines. The spans of their text begin at `had`.
+priv fn put_boxes(x: Block, placed: Vec<layout.Placed>, had: u64, para: u32, mut b: layout.Book, mut sheet: page.Page) needs { layout.FontFiles } {
+    for q in placed {
+        if q.id < FORMULAS {
+            if q.id < x.upright.len() { put_upright(x.upright[q.id.to_u64()].0, x.upright[q.id.to_u64()].1, q, para, mut b, mut sheet) }
+            continue
+        }
+        let i = (q.id - FORMULAS).to_u64()
+        if i < x.formulas.len() { draw_formula(x.formulas[i], q, had, para, mut sheet) }
+    }
 }
 
 /// Draws a character on its feet in text that runs down the page.

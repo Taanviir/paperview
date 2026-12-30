@@ -338,7 +338,8 @@ priv fn read_joined(body: str) -> Paragraph needs { layout.FontFiles } fails { E
     let src = open_source(file_of(body, "")?)?
     let shelf = Shelf {}
     let out: Vec<Block> = []
-    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut out)
+    let book = layout.Book.new(font.Library.new())
+    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut book, mut out)
     if out[0] is .Para(p) { return p.clone() }
     Paragraph {}
 }
@@ -402,7 +403,8 @@ priv fn placed_table(xml: str) -> PlacedTable needs { layout.FontFiles } fails {
     let src = open_source(file_of(xml, "")?)?
     let shelf = Shelf {}
     let out: Vec<Block> = []
-    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut out)
+    let book = layout.Book.new(font.Library.new())
+    read_blocks(src, src.main, src.main.tree.child(src.main.tree.top(), "body"), Around {}, mut shelf, mut book, mut out)
     let book = layout.Book.new(font.Library.new())
     if out[0] is .Table(t) { return place_table(src, shelf, t.clone(), 200.0, false, 1, mut book) }
     fail Error.Malformed
@@ -435,21 +437,17 @@ test "a scrambled font that starts like UTF-16 comes out as it is" {
     assert f.tree("a.xml").top() != 0
 }
 
-test "scripts in front come first, and one symbol under a slash needs no brackets" {
-    let scripts = "<m:sPre><m:sub><m:r><m:t>6</m:t></m:r></m:sub><m:sup><m:r><m:t>14</m:t></m:r></m:sup><m:e><m:r><m:t>C</m:t></m:r></m:e></m:sPre>"
-    for want in [(scripts, "614C"), ("<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>∞</m:t></m:r></m:den></m:f>", "1/∞"), ("<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>a+b</m:t></m:r></m:den></m:f>", "1/(a+b)")] {
-        assert math_words("<m:oMath>${want.0}</m:oMath>")? == want.1
+test "an equation's words are found where it stands in the text" {
+    provide { layout.FontFiles.None } {
+        let half = "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>a+b</m:t></m:r></m:den></m:f>"
+        let d = laid("<w:p><w:r><w:t>before </w:t></w:r><m:oMath>$half</m:oMath><w:r><w:t> after</w:t></w:r></w:p>", "")?
+        assert all_text(d).replace(",", "") == "before1/(a+b)after"
+        let (one, below) = (d.pages.pages[0].spans[1].clone(), d.pages.pages[0].spans[4].clone())
+        assert one.text == "1" && below.text == "a" && one.y < below.y && one.para == d.pages.pages[0].spans[0].para
+        // Alone on its line it stands in the middle.
+        let own = laid("<w:p><m:oMathPara><m:oMath>$half</m:oMath></m:oMathPara></w:p>", "")?
+        assert own.pages.pages[0].spans[0].x > d.pages.pages[0].spans[0].x + 20.0
     }
-}
-
-priv fn math_words(xml: str) -> str fails { Error, zip.Error } {
-    let src = open_source(file_of("", "")?)?
-    let t = read_tree(std.bytes.of_str(xml))
-    let b = Builder {}
-    math_in(src, t, t.top(), 0, .Normal, mut b)
-    let out = ""
-    for p in b.para.pieces { if p is .Text { text, .. } { out.push(text) } }
-    out
 }
 
 test "a web page inside a document is left out, and said to be" {

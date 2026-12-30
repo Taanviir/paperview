@@ -215,7 +215,7 @@ priv fn have(mut j: Job, i: u64, mut book: layout.Book) -> bool needs { layout.F
         let got: Vec<Block> = []
         if j.next < j.nodes.len() {
             let raw: Vec<Block> = []
-            read_block(j.src, j.src.main, j.nodes[j.next], Around {}, mut j.shelf, mut raw, mut j.held)
+            read_block(j.src, j.src.main, j.nodes[j.next], Around {}, mut j.shelf, mut book, mut raw, mut j.held)
             draw_figures(j.src, mut j.shelf, mut book)
             j.next += 1
             let room = j.src.sections[std.num.min<u64>(j.section, j.src.sections.len() - 1)].columns[0].w
@@ -227,7 +227,7 @@ priv fn have(mut j: Job, i: u64, mut book: layout.Book) -> bool needs { layout.F
             flush_group(mut j.group, mut j.shelf, mut last)
             got = move last
             for b in move got { put_item(mut j, move b) }
-            add_endnotes(mut j)
+            add_endnotes(mut j, mut book)
             draw_figures(j.src, mut j.shelf, mut book)
             continue
         } else { return false }
@@ -244,22 +244,22 @@ priv fn put_item(mut j: Job, move b: Block) {
     }
 }
 
-priv fn add_endnotes(mut j: Job) needs { layout.FontFiles } {
+priv fn add_endnotes(mut j: Job, mut book: layout.Book) needs { layout.FontFiles } {
     let ids = j.shelf.notes.end_ids.clone()
     if ids.len() == 0 { return }
     j.items.push(Step { sort: .Rule })
     for id in ids {
-        for b in note_blocks(j.src, true, id, mut j.shelf) { put_item(mut j, b.clone()) }
+        for b in note_blocks(j.src, true, id, mut j.shelf, mut book) { put_item(mut j, b.clone()) }
     }
 }
 
-priv fn note_blocks(src: Source, end: bool, id: i64, mut shelf: Shelf) -> Vec<Block> needs { layout.FontFiles } {
+priv fn note_blocks(src: Source, end: bool, id: i64, mut shelf: Shelf, mut book: layout.Book) -> Vec<Block> needs { layout.FontFiles } {
     let story: view Story = if end { src.endnotes } else { src.footnotes }
     let out: Vec<Block> = []
     let c = story.tree.at(story.tree.top()).child
     while c != 0 {
         if story.tree.int(c, "id") == .Some(id) && (story.tree.is(c, "footnote") || story.tree.is(c, "endnote")) {
-            read_blocks(src, story, c, Around { depth: 1 }, mut shelf, mut out)
+            read_blocks(src, story, c, Around { depth: 1 }, mut shelf, mut book, mut out)
             break
         }
         c = story.tree.at(c).next
@@ -337,7 +337,7 @@ priv fn load_head(mut j: Job, part: str, mut book: layout.Book) needs { layout.F
     let blocks: Vec<Block> = []
     // Lists in headers count apart from the text.
     let counters = std.mem.replace(mut j.shelf.counters, Counters {})
-    read_blocks(j.src, story, story.tree.top(), Around { depth: 1 }, mut j.shelf, mut blocks)
+    read_blocks(j.src, story, story.tree.top(), Around { depth: 1 }, mut j.shelf, mut book, mut blocks)
     draw_figures(j.src, mut j.shelf, mut book)
     j.shelf.counters = move counters
     j.stories.insert(part.clone(), move blocks)
@@ -736,7 +736,7 @@ priv fn note_rule(mut j: Job, mut book: layout.Book) -> f64 needs { layout.FontF
     let c = t.at(t.top()).child
     while c != 0 {
         if t.attr_is(c, "type", "separator") {
-            read_blocks(j.src, j.src.footnotes, c, Around { depth: 1 }, mut j.shelf, mut blocks)
+            read_blocks(j.src, j.src.footnotes, c, Around { depth: 1 }, mut j.shelf, mut book, mut blocks)
             break
         }
         c = t.at(c).next
@@ -797,7 +797,7 @@ priv fn notes_in(mut j: Job, marks: [Mark], from: u32, to: u32, last: bool, mut 
         if m.at < from || m.at >= to && !(last && m.at == to) { continue }
         if m.what is .Note { end, id, .. } {
             if end || out.len() > 200 { continue }
-            let blocks = note_blocks(j.src, false, id, mut j.shelf)
+            let blocks = note_blocks(j.src, false, id, mut j.shelf, mut book)
             draw_figures(j.src, mut j.shelf, mut book)
             if blocks.len() > 0 { out.push(stack_blocks(j.src, j.shelf, move blocks, w, .None, 1, mut book)) }
         }

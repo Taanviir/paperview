@@ -1,0 +1,109 @@
+/// With no fonts at hand every letter is half as wide as it is high.
+namespace formula
+
+priv fn text(s: str) -> Node { Node { name: "r", kids: [Node { name: "t", text: "$s" }] } }
+priv fn of(name: str, kids: Vec<Node>) -> Node { Node { name: "$name", kids: kids.clone() } }
+priv fn props(name: str, sets: [(str, str)]) -> Node {
+    let out = Node { name: "$name" }
+    for s in sets { out.kids.push(Node { name: s.0.clone(), val: s.1.clone() }) }
+    out
+}
+
+priv fn drawn(n: Node, display: bool) -> Vec<Piece> needs { layout.FontFiles } {
+    let book = layout.Book.new(font.Library.new())
+    set(of("oMath", [n.clone()]), layout.Style { size: 10.0 }, display, mut book)
+}
+
+priv fn one(n: Node) -> Piece needs { layout.FontFiles } {
+    let all = drawn(n, true)
+    assert all.len() == 1
+    all[0].clone()
+}
+
+priv fn words(p: Piece) -> str {
+    let out = ""
+    for s in p.page.spans { out.push(s.text) }
+    out
+}
+
+/// Where the text `s` is: its left, its top and its height.
+priv fn at(p: Piece, s: str) -> (f64, f64, f64) {
+    for x in p.page.spans { if x.text == s { return (x.x, x.y, x.h) } }
+    (-1.0, 0.0, 0.0)
+}
+
+priv fn cell(s: str) -> Node { of("e", [text(s)]) }
+priv fn span(s: str, x: f64, y: f64) -> page.Span { page.Span { text: "$s", x, y, w: 10.0, h: 10.0 } }
+
+test "a fraction has its top over its bottom" {
+    provide { layout.FontFiles.None } {
+        let p = one(of("f", [of("num", [text("ab")]), of("den", [text("c")])]))
+        assert words(p) == "ab/c"
+        assert at(p, "ab").1 + at(p, "ab").2 / 2.0 < at(p, "c").1
+        assert (at(p, "ab").0 + 5.0 - at(p, "c").0 - 2.5).abs() < 0.01
+        let flat = one(of("f", [props("fPr", [("type", "lin")]), of("num", [text("ab")]), of("den", [text("c")])]))
+        assert at(flat, "ab").1 == at(flat, "c").1 && words(flat) == "ab/c"
+    }
+}
+
+test "scripts are smaller, and stand high and low" {
+    provide { layout.FontFiles.None } {
+        let p = one(of("sSubSup", [of("e", [text("x")]), of("sub", [text("i")]), of("sup", [text("n")])]))
+        assert words(p) == "xin"
+        assert at(p, "i").2 < at(p, "x").2 && at(p, "n").2 == at(p, "i").2
+        assert at(p, "n").1 < at(p, "x").1 && at(p, "i").1 > at(p, "n").1 + at(p, "n").2 * 0.8
+    }
+}
+
+test "limits stand over and under a sum on its own line, and beside it in the text" {
+    provide { layout.FontFiles.None } {
+        let n = of("nary", [props("naryPr", [("chr", "∑")]), of("sub", [text("i")]), of("sup", [text("n")]), of("e", [text("a")])])
+        let p = one(n)
+        assert words(p) == "∑ina" && at(p, "i").0 < at(p, "a").0 - 5.0
+        assert (at(p, "i").0 - at(p, "n").0).abs() < 0.01
+        let inline = drawn(n, false)
+        assert at(inline[0], "i").0 > at(p, "i").0 && inline[0].h < p.h
+    }
+}
+
+test "brackets are as tall as what is in them" {
+    provide { layout.FontFiles.None } {
+        let m = of("m", [of("mr", [cell("a"), cell("b")]), of("mr", [cell("c"), cell("d")])])
+        let p = one(of("d", [props("dPr", [("begChr", "["), ("endChr", "")]), of("e", [m])]))
+        assert words(p) == "[a b\nc d"
+        assert at(p, "[").2 > 20.0 && at(one(of("d", [of("e", [text("a")])])), "(").2 < 13.0
+        assert at(p, "a").0 == at(p, "c").0 && at(p, "a").1 == at(p, "b").1 && at(p, "c").1 > at(p, "a").1 + 8.0
+    }
+}
+
+test "equations under each other line up at their marks" {
+    provide { layout.FontFiles.None } {
+        let p = one(of("eqArr", [of("e", [text("aaa&=1")]), of("e", [text("b&=2")])]))
+        assert words(p) == "aaa=1\nb=2"
+        assert (at(p, "1").0 - at(p, "2").0).abs() < 0.01
+    }
+}
+
+test "a line may end in front of a sign, but not after one that is part of a number" {
+    provide { layout.FontFiles.None } {
+        let all = drawn(text("a+b=-c"), false)
+        assert all.len() == 3 && words(all[1]) == "+b" && words(all[2]) == "=-c"
+    }
+}
+
+test "deep nesting and strange content end" {
+    provide { layout.FontFiles.None } {
+        let n = text("x")
+        for _ in 0..200 { n = of("rad", [of("e", [n]), of("deg", [])]) }
+        assert drawn(n, true).len() == 1
+        for name in ["f", "m", "d", "nary", "acc", "bar", "groupChr", "borderBox", "eqArr", "sPre", "func", "limLow", "phant", "strange"] { assert drawn(of(name, []), true).len() >= 1 }
+    }
+}
+
+test "an equation's words are read where it stands in the line" {
+    let all: Vec<page.Span> = [span("before", 0.0, 0.0), span("after", 40.0, 0.0), span("next", 0.0, 20.0), span("eq", 20.0, 0.0)]
+    seat(mut all, 0, 3, 20.0, 8.0, .Some(4))
+    let read = ""
+    for s in all { read.push(s.text) }
+    assert read == "beforeeqafternext" && all[1].para == .Some(4)
+}
