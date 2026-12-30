@@ -368,7 +368,7 @@ test "a double-click on a folder's card opens the folder, and nothing in it" {
     assert s.todo == [Todo.Browse { dir: "/d/sub" }]
     s.todo.clear()
     s.folder = .Some(Folder { dir: "/d/sub", cards: [Card { path: "/d/sub/in", name: "in", is_dir: true }] })
-    send(mut s, .PressAt { x: x, y: y, ctrl: false, shift: false, clicks: 2 })
+    send(mut s, .PressAt { x: x, y: y, ctrl: false, shift: false })
     send(mut s, .PressUp)
     assert s.todo.is_empty()
 }
@@ -548,4 +548,14 @@ test "two pinned folders with one name have room to say where they are" {
     let low = pin_h(s)
     s.pins.push("/c/docs")
     assert pin_h(s) > low && has_twin(s, 0) && !has_twin(s, 1)
+}
+
+test "the last cards can be scrolled into view, also with no file open" {
+    let s = State { win_w: 1100.0, win_h: 760.0, sidebar: false }
+    s.folder = .Some(Folder { dir: "/d" })
+    for i in 0..60u64 { if std.mem.take(mut s.folder) is .Some(f) { f.cards.push(Card { path: "/d/$i.txt", name: "$i.txt", is_dir: false }); s.folder = .Some(move f) } }
+    send(mut s, .CardScroll { dy: 1000000.0 })
+    assert match s.folder { .Some(f) => f.scroll == folder_h(s, f) - viewer_h(s), .None => false }
+    send(mut s, .CardEdge { end: true })
+    assert match s.folder { .Some(f) => f.on == 59, .None => false }
 }

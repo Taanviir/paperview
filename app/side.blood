@@ -164,6 +164,9 @@ pub struct Press {
     pub home: u64 = 0
 }
 
+@derive(Copy)
+pub struct WentIn { pub at: u64 = 0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+
 /// The files a drag, a cut or a move is about: everything selected when `path` is part of that.
 pub fn with_picked(s: State, path: str) -> Vec<str> {
     if s.folder is .Some(f) { if f.picked.contains(path) { return f.picked.clone() } }
@@ -244,10 +247,16 @@ pub fn show_tree(mut s: State, move t: Tree) needs { std.sys.Fs } {
 }
 
 pub fn press(mut s: State, x: f32, y: f32, ctrl: bool, shift: bool, clicks: u32) {
+    s.tip = .None
     let at = under(s, x, y)
     let .Some((path, is_dir)) = thing_at(s, at) else { return }
     if at is .Within { return }
-    if (at is .Card { .. }) || (at is .Cards) { s.side_focus = false }
+    if (at is .Card { .. }) || (at is .Cards) {
+        s.side_focus = false
+        // The second half of a double-click would open what's in the folder that just opened. It's a new card, so its clicks aren't counted together.
+        let w = s.went_in
+        if std.perf.now_ns() - w.at < 450000000 && (x - w.x).abs() < 6.0 && (y - w.y).abs() < 6.0 { return }
+    }
     if at is .Card { i } {
         if ctrl || shift { pick_card(mut s, i, shift); return }
     }
@@ -323,8 +332,7 @@ pub fn press_up(mut s: State, mut cmds: ui.Cmds<Msg>) {
         // The one that's listed, or a second click, shows what's in it.
         .Pin { .. } => s.todo.push(if p.clicks >= 2 || p.path == s.tree.root && !s.alone { Todo.Browse { dir: p.path.clone() } } else { .ListOf { dir: p.path.clone() } })
         .Card { i } => {
-            // The second half of a double-click would open what's in the folder that just opened.
-            if p.clicks > 1 { return }
+            if p.is_dir { s.went_in = WentIn { at: std.perf.now_ns(), x: p.x, y: p.y } }
             on(mut s, .CardPick { index: i }, mut cmds)
         }
         _ => {}
