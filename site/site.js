@@ -201,7 +201,7 @@ const DO = {
     b.lastChild.textContent = on ? 'Done' : 'Edit';
     if (on) page.querySelector('[contenteditable]').focus({ preventScroll: true });
   }],
-  mark: ['Mark up', () => {
+  mark: ['Sign', () => {
     fit();
     const w = Math.min(ink.offsetWidth * .5, 340), x = ink.offsetWidth * .08, y = ink.offsetHeight * .9, h = Math.min(ink.offsetHeight * .6, 100);
     const at = (t) => [x + w * t + h * .22 * Math.sin(t * 27), y - h * (.34 + (.62 - .5 * t) * Math.sin(t * 27 + 1.1) * (.55 + .45 * Math.sin(t * 9 + 1.6)))];

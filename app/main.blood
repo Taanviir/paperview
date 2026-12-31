@@ -66,6 +66,12 @@ priv fn close_file(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk)
     s.what = .Pages
     s.whole = false
     s.short = ""
+    s.tracked = false
+    s.comments.clear()
+    s.web_doc = page.Doc {}
+    s.web_asked = false
+    s.web_lit = ""
+    s.comment_on = .None
     s.code = false
     s.diff = .None
     s.signable = false
@@ -1305,7 +1311,7 @@ priv fn open_pages(mut s: State, mut desk: Desk) needs { std.sys.Fs } {
     if locked { s.toast = "This PDF is locked against changes, so its pages can't be changed."; return }
     s.sheet = .None
     leave_folder(mut s)
-    if s.right == .Details { s.right = .None }
+    if s.right == .Details || s.right == .Outline || s.right == .Comments { s.right = .None }
     s.find = .None
     s.aloud = .None
     s.tool = .None
@@ -1347,11 +1353,45 @@ priv fn add_pdfs(mut s: State, paths: Vec<str>, at: Option<u64>) needs { std.sys
 }
 
 /// Asks for the small pictures that show, a few at a time, and puts up those that came.
+priv fn put_mini(mut s: State, mut r: ui.app.Runner<Win, Msg>, i: u64, b: paint.Bitmap) needs { ui.WindowHost } {
+    if i >= s.minis.len() || !s.minis[i].image.is_none() { return }
+    let id = ui.ImageId.none()
+    let _ = r.with_window(.Main, { mut w => id = w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) })
+    s.minis[i] = Mini { image: id, asked: true }
+    r.invalidate(.Main)
+}
+
+/// Asks the crew for the next small pictures of a PDF or slides, once the pages in view are there.
+priv fn fill_minis(mut s: State, mut crew: Crew, files: std.sync.Channel<Job>) {
+    tidy_minis(mut s)
+    while crew.sheeting < 2 && s.drawing == 0 && (s.what == .Pages || s.what == .Slides) {
+        let .Some(i) = next_mini(s) else { break }
+        s.minis[i].asked = true
+        crew.sheeting += 1
+        let _ = files.try_send(.Sheet { path: s.path.clone(), i: i, which: i, sharp: mini_sharp(s, i), turn: s.turn })
+    }
+}
+
+/// The same for a Word document, which is in the window's hands. One a turn, so that it stays quick.
+priv fn draw_mini(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost } {
+    if s.what != .Word { return }
+    let .Some(i) = next_mini(s) else { return }
+    s.minis[i].asked = true
+    desk.ready(mut s, i)
+    let drawn: Option<paint.Bitmap> = try paint.render(s.doc.pages[i], s.doc, mut desk.faces, (mini_sharp(s, i) * 4.0 / 3.0).to_f64(), 0, .None)
+    if drawn is .Some(b) { put_mini(mut s, mut r, i, b) }
+    r.wake_now()
+}
+
 priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew, files: std.sync.Channel<Job>) needs { ui.WindowHost } {
     let came = std.mem.take(mut crew.sheets)
     crew.sheeting -= std.num.min(crew.sheeting, came.len())
     let shown = pages_shown(s)
-    let .Some(p) = std.mem.take(mut s.arrange) else { return }
+    let .Some(p) = std.mem.take(mut s.arrange) else {
+        for c in came { if c.0 == s.path && c.2 == s.turn { if c.3 is .Some(b) { put_mini(mut s, mut r, c.1, b) } } }
+        fill_minis(mut s, mut crew, files)
+        return
+    }
     for c in came {
         if c.1 >= p.all.len() || p.files[p.all[c.1].file].path != c.0 { continue }
         let .Some(b) = c.3 else { continue }
@@ -1807,14 +1847,21 @@ priv fn save(mut s: State) needs { winshell.Host } {
 /// Saves what's open, and goes on to what was asked for when it was still unsaved.
 priv fn save_all(mut s: State) needs { std.sys.Env, std.sys.Fs, winshell.Host } {
     let quit = leaving(s) == .Some(.Quit)
-    if s.edit.is_none() && !(quit && !s.changed && s.drafts.len() > 0) {
+    if s.edit.is_none() && !(quit && !s.changed && s.drafts.len() + s.kept_back.len() > 0) {
         if quit && !save_drafts(mut s) { let _ = take_leave(mut s); return }
         save(mut s)
         return
     }
     // What went wrong is behind the question, so that goes either way.
     let good = (s.edit.is_none() || save_edit(mut s, false)) && (!quit || save_drafts(mut s))
-    if take_leave(mut s) is .Some(next) { if good { s.todo.push(next.todo()) } }
+    if take_leave(mut s) is .Some(next) { if good { if next == .Quit { quit_or_next(mut s) } else { s.todo.push(next.todo()) } } }
+}
+
+/// Closes, or opens the next file with something unsaved on its pages to ask where that goes.
+priv fn quit_or_next(mut s: State) {
+    if s.kept_back.is_empty() { s.quitting = true; return }
+    s.save_next = true
+    s.todo.push(.OpenPath { path: s.kept_back[0].clone() })
 }
 
 /// Closes the open file and shows the folder it's in.
@@ -1859,7 +1906,9 @@ priv fn copied(mut s: State, to: str, good: bool) {
     if s.quit_after { s.quit_after = false; let sink = ui.Cmds<Msg>.new(); on(mut s, .Close, mut sink); return }
     s.todo.push(.Reread)
     // Whoever has gone on to something else since stays there.
+    if then == .Some(.Quit) && !s.changed && s.drafts.is_empty() { quit_or_next(mut s); return }
     if then == .Some(.Quit) { let sink = ui.Cmds<Msg>.new(); on(mut s, .Close, mut sink); return }
+    if then is .Some(.Done { path }) { if path == s.path && !s.changed { put_tools_away(mut s) }; return }
     if then is .Some(next) { if s.path == of && !s.changed { s.todo.push(next.todo()) } }
 }
 
@@ -2116,11 +2165,14 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let left = left_work()
         if left.len() > 0 && !left.contains(last_file) { last_file = left[0].clone(); there = .Some(true) }
     }
+    if !looking { s.kept_back = left_work() }
     s.last_stop = if there == .Some(true) { last_file.clone() } else if s.tree.root != "" { "${s.tree.root}\\" } else { "" }
     if looking { if args.len() > 0 { s.todo.push(.OpenPath { path: args[0].clone() }) } }
     else if args.len() > 0 { s.todo.push(asked_for(args[0])) }
     else if last_file != "" && last_file != s.shunned && there == .Some(true) { s.todo.push(.OpenPath { path: last_file }) }
     else if s.tree.root != "" { s.todo.push(.Browse { dir: s.tree.root.clone() }) }
+    // What comes back with the first file is said.
+    if s.todo.len() > 0 { if s.todo[0] is .OpenPath { path, .. } { let first = path.clone(); s.kept_back.retain({ p => p != first }) } }
     s.scale = kept.scale.to_f32()
     if looking { s.win_w = 940.0; s.win_h = 704.0 } else if kept.inside.len() == 2 && kept.place.len() == 5 { s.win_w = kept.inside[0].to_f32(); s.win_h = kept.inside[1].to_f32() }
     // The file is read while Windows makes the window.
@@ -2194,10 +2246,11 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if s.tip is .Some(t) { if !t.shown && !t.spent { sh.every("tip", std.time.millis(450), .TipOn) } }
             if table_pull(s) != (0.0, 0.0) { sh.every("pull", std.time.millis(16), .TablePull) }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
+            if s.fact_copied.is_some() { sh.every("copied ${s.facts_copied}", std.time.millis(1400), .FactDone) }
             if s.toast != "" { sh.every("toast ${s.toast}", std.time.millis(if offers_report(s) { 15000 } else { toast_ms(s.toast) }), .ToastDone) }
-        }, { _w, s, mut v => if ready || s.linux { draw(s, mut v) } }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (s.right != .Details || m is .Info) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
+        }, { _w, s, mut v => if ready || s.linux { draw(s, mut v) } }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (!(s.right is .Details | .Outline | .Comments) || m is .Info | .Outline | .PageClick | .Comments) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
-        if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear() }
+        if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear(); for p in s.kept_back { forget_work(p) }; s.kept_back.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }
         if !more || s.quitting { break }
         if !r.is_open(.Main) { continue }
@@ -2253,6 +2306,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         if sent is .Some(paths) { if looking { for p in paths { match asked_of(p) {
             // Only the last file asked for counts.
             .Show { path } => { s.todo.retain({ t => !(t is .OpenPath { .. }) && !(t is .Glance { .. }) }); if path == s.path { s.looked = true; place_glance(s); winshell.Look.paged(has_pages(s)); s.coming = .None; r.invalidate(.Main); r.wake_now() } else { s.todo.push(.OpenPath { path: path.clone() }) } }
+            .Behind { on } => { let _: Option<()> = try winshell.Look.behind(on) }
             .Turn { right } => { let sink = ui.Cmds<Msg>.new(); on(mut s, .Arrow { right: right }, mut sink); r.invalidate(.Main); r.wake_now() }
             .Hide => { s.todo.retain({ t => !(t is .OpenPath { .. }) }); s.looked = false; s.sizing = false; hidden_at = std.sys.Clock.wall().ns; s.coming = .None; r.invalidate(.Main); r.wake_now() }
             .Quit => s.quitting = true
@@ -2416,7 +2470,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
-        if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files, done) } else { draw_pages(mut s, mut r, mut desk) }
+        if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files, done) } else { draw_pages(mut s, mut r, mut desk); draw_mini(mut s, mut r, mut desk) }
         if s.pair && (now_at - beside_at > 1500000000 || s.beside[0].seen == AGAIN) { beside_at = now_at; renew_aside(mut s, mut r, mut desk, mut second) }
         fit_aside(mut s)
         do_aside(mut s, mut second)
@@ -2502,9 +2556,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         show_stamps(mut s, mut r)
         if desk.say_cells(mut s) { r.invalidate(.Main) }
         show_table(mut s, mut r, desk.table_picture(mut s))
-        if s.right == .Details {
+        if s.right == .Details || s.right == .Outline || s.outline_asked.is_some() {
             let about = "${s.path} ${s.seen} ${s.leaves.len()} ${s.gone_fonts.len()} ${match s.playing { .Some(p) => p.now.duration.to_u64(), .None => 0 }}"
-            if about != s.facts_for { s.facts = desk.describe_file(mut s); s.facts_for = about; r.invalidate(.Main) }
+            if about != s.facts_for { let found = desk.describe_file(mut s); take_facts(mut s, move found); s.facts_for = about; r.invalidate(.Main) }
+            if s.outline_asked.is_some() { open_outline(mut s); r.invalidate(.Main) }
         }
         draw_art(mut s, mut r, mut crew, jobs, done)
         fill_cards(mut s, mut r, jobs)
@@ -2517,6 +2572,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         let at = caret_place(s)
         if at != typing_at { typing_at = at; winshell.Host.type_at(at.0, at.1, at.2) }
         let said = said_now(s)
+        follow_aloud(mut s)
         reader.step(mut s, mut desk, lines)
         show_voice(mut s)
         if said_now(s) != said { r.invalidate(.Main) }
@@ -2575,7 +2631,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     // Another one was asked for since.
                     s.coming = .None
                     if how.way != .None && !stands(path) && !(match changed_file(s, path) { .Some(f) => f.kind == .Deleted, .None => false }) { skip_stop(mut s, path, how.way); continue }
-                    if s.edit.is_some() && path != s.path { put_aside(mut s) }
+                    if path != s.path { if s.edit.is_some() { put_aside(mut s) } else { let _ = keep_back(mut s) } }
                     if s.changed { s.over = .Leave(.Open { path: path.clone(), how: how.clone() }) } else {
                         let had = std.mem.take(mut crew.opened)
                         let ready: Option<Opened> = .None
@@ -2627,6 +2683,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                         if s.installed && s.path != from && !is_copy(s, s.path) { let _: Option<()> = try winshell.Host.note_recent(s.path) }
                         s.seen = stamp_of(s.path)
                         bring_back(mut s, mut r, mut desk)
+                        if s.save_next { s.save_next = false; if s.changed { s.over = .Leave(.Quit); save(mut s) } }
                         if s.history && !is_copy(s, s.path) { let _ = versions.try_send(.Note { path: s.path.clone() }) }
                         if how.line > 0 { desk.go_to_line(mut s, how.line) }
                         if how.find != "" && (s.doc.pages.len() > 0 && s.what != .Picture || s.table.is_some()) { s.find = .Some(Find { query: how.find.clone() }) }
@@ -2812,7 +2869,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                     .Pick | .OldThings => {}
                 }
                 .PastMoved { from, to } => { if s.history { let _ = versions.try_send(.Moved { from: from, to: to }) } }
-                .EditsMoved { from, to } => move_edits(mut s, from, to)
+                .EditsMoved { from, to } => { move_edits(mut s, from, to); move_work(mut s, from, to) }
                 .TakePart { path } => take_part(mut s, path)
                 .Clip { url, beside } => { if take_clip(mut s, url, beside) is .Some(job) { let _ = jobs.try_send(job.clone()) } }
                 .Cells { ask } => { try { desk.cells(mut s, ask)? } catch { _ => s.toast = "That sheet can't be read." } }
@@ -2841,8 +2898,14 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .OpenUsual { path } => { try { winshell.Host.open_with_default(path)? } catch { e => s.toast = e.text(base_name(path)) } }
                 .RevealPath { path } => { try { winshell.Host.reveal(came_from(s, path) ?? path)? } catch { e => s.toast = e.text(base_name(path)) } }
                 .CopyText { text } => { try { winshell.Host.set_clipboard_text(text)?; s.toast = "Copied." } catch { e => s.toast = e.text("the clipboard") } }
+                .StepAlone { forward } => {
+                    let listed: Option<Tree> = try open_tree(dir_name(s.path), s.tree.rules)
+                    if move listed is .Some(t) { if beside(t, s.path, forward) is .Some(p) { s.backward = !forward; s.todo.push(.OpenPath { path: p, how: How { step: true, outside: true } }) } }
+                }
+                .CopyFact { row, text } => { try { winshell.Host.set_clipboard_text(text)?; fact_was_copied(mut s, row) } catch { e => s.toast = e.text("the clipboard") } }
                 .Turn { by } => turn(mut s, mut r, mut desk, by)
                 .Export => ask_file(mut s, .Pdf { of: s.path.clone() })
+                .SaveCopy => ask_file(mut s, .Copy { of: s.path.clone() })
                 .PadLoad => ask_file(mut s, .Signature)
                 .Chosen { what, path } => chosen(mut s, desk, jobs, what, path)
                 .Pages => open_pages(mut s, mut desk)

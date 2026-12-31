@@ -34,7 +34,8 @@ enum { PV_PDF_NONE, PV_PDF_WRITING, PV_PDF_DONE, PV_PDF_FAILED };
 
 // Texts pv_web_text hands over. LINKS, FILES and KEYS are emptied by it. KEYS holds two units for
 // each key: its number, then the flags of PV_ASK_KEY with 16 for a repeat.
-enum { PV_SITES, PV_LINKS, PV_FILES, PV_KEYS, PV_MESSAGE, PV_PROMPT, PV_TEXT_COUNT };
+// ANSWER is what the last script asked for with pv_web_run said, on Windows inside what DevTools wraps it in.
+enum { PV_SITES, PV_LINKS, PV_FILES, PV_KEYS, PV_MESSAGE, PV_PROMPT, PV_ANSWER, PV_TEXT_COUNT };
 
 uint32_t pv_web_available(void);
 uint32_t pv_web_open(uint64_t window, const uint16_t *file, size_t file_n, const uint16_t *url, size_t url_n, pv_web_rule rule, uint64_t *handle);
@@ -50,6 +51,8 @@ uint32_t pv_web_holes(uint64_t handle, const int32_t *at, size_t n);
 uint32_t pv_web_do(uint64_t handle, uint32_t what, double value);
 uint32_t pv_web_draft(uint64_t handle, const uint8_t *text, size_t n);
 uint32_t pv_web_find(uint64_t handle, const uint16_t *text, size_t text_n, uint32_t forward);
+// Runs a script of Paperview's own in the page. On Windows it comes as the parameters of Runtime.evaluate.
+uint32_t pv_web_run(uint64_t handle, const uint16_t *script, size_t script_n, uint32_t keep);
 uint32_t pv_web_answer(uint64_t handle, uint32_t accept, const uint16_t *text, size_t text_n);
 uint32_t pv_web_pdf(uint64_t handle, const uint16_t *path, size_t path_n);
 uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n);

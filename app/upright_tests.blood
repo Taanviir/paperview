@@ -85,3 +85,32 @@ test "a photo in a phone's wider colours is shown as bright as it is" {
         }
     }
 }
+
+priv fn put_row(mut o: Vec<u8>, tag: u64, kind: u64, n: u64, v: u64) { for (x, k) in [(tag, 2u64), (kind, 2), (n, 4), (v, 4)] { for i in 0..k { o.push(((x >> (8 * i)) & 255).to_u8()) } } }
+
+priv fn noted_of(d: [u8]) -> str { std.text.join(["${f.name} ${f.value}" for f in photo_facts(d)], "|") }
+
+/// Notes of a camera: its maker and model, and when.
+priv fn noted(make: str, model: str, when: str) -> Vec<u8> {
+    let out: Vec<u8> = std.slice.to_vec(b"II*\x00\x08\x00\x00\x00\x03\x00")
+    let words = std.bytes.Bytes.new()
+    let base: u64 = 8 + 2 + 36 + 4 + 2 + 12 + 4
+    put_row(mut out, 0x10f, 2, make.len() + 1, base)
+    put_row(mut out, 0x110, 2, model.len() + 1, base + make.len() + 1)
+    put_row(mut out, 0x8769, 4, 1, 50)
+    out.push_bytes(b"\x00\x00\x00\x00\x01\x00")
+    put_row(mut out, 0x9003, 2, when.len() + 1, base + make.len() + model.len() + 2)
+    out.push_bytes(b"\x00\x00\x00\x00")
+    for w in [make.clone(), model.clone(), when.clone()] { words.push_str(w); words.push_byte(0) }
+    out.push_bytes(words.view_of())
+    out
+}
+
+test "a photo says when it was taken and with what, and damaged notes say nothing" {
+    let all = noted("NIKON CORPORATION", "NIKON D70", "2005:07:02 10:38:28")
+    assert noted_of(all) == "Taken 2 July 2005, 10:38|Camera NIKON D70"
+    assert noted_of(noted("Apple", "iPhone 15", "2024:01:09 08:00:00")) == "Taken 9 January 2024, 08:00|Camera Apple iPhone 15"
+    assert noted_of(noted("Fuji Film", "Fuji X100", "")) == "Camera Fuji X100"
+    for n in 0..all.len() { let _ = photo_facts(all.view_of()[..n]) }
+    for i in 0..all.len() { let bad = all.clone(); bad[i] = 255; let _ = photo_facts(bad) }
+}

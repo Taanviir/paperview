@@ -22,7 +22,7 @@ build/build-win.sh
 tools/try-windows.sh ~/report.docx settings ctrl:188 wait:700 shot:1
 ```
 
-It works like the one above, with Windows' numbers for keys, and may take 55 seconds. It runs on a hidden desktop, as `Paperview Trial.exe` with fresh settings of its own, in `%TEMP%\paperview-try`. Some things behave differently there: dragging files in and out, the clipboard, which is the real one, and the shape of the mouse pointer.
+It works like the one above, with Windows' numbers for keys, and may take 55 seconds. It runs on a hidden desktop, as `Paperview Trial.exe` with fresh settings of its own, in `%TEMP%\paperview-try`. Some things behave differently there: hovering, which shows no tooltips, dragging files in and out, the clipboard, which is the real one, and the shape of the mouse pointer.
 
 A trial copy with agents switched on would connect the real ones on that PC. Leave them off, or give it a `connected.json` that matches the build: `agents/connected.json` with no `places`, and `exe`, `version` and `setup` as `pkg/agents/connect.blood` works them out.
 

@@ -16,25 +16,50 @@ priv fn lay_files() needs { std.sys.Fs, media.MemoryPlayer } fails { std.sys.IoE
     let z = zip.Archive.new()
     z.put("in.txt", b"x"[..], .Stored)?
     std.sys.Fs.write_atomic("/d/a.zip", z.to_bytes().view_of())?
+    std.sys.Fs.write_atomic("/d/a.docx", word_of("<w:p><w:r><w:t>Plan</w:t></w:r></w:p>")?.view_of())?
+    std.sys.Fs.write_atomic("/d/a.xlsx", tiny_office("xl/workbook.xml", [
+        ("xl/workbook.xml", "<workbook xmlns:r='$REL'><sheets><sheet name='One' sheetId='1' r:id='r1'/></sheets></workbook>")
+        ("xl/_rels/workbook.xml.rels", "<Relationships><Relationship Id='r1' Type='$REL/worksheet' Target='sheet1.xml'/></Relationships>")
+        ("xl/sheet1.xml", "<worksheet><sheetData><row r='1'><c r='A1'><v>5</v></c></row></sheetData></worksheet>")
+    ])?.view_of())?
+    std.sys.Fs.write_atomic("/d/a.pptx", tiny_office("ppt/presentation.xml", [
+        ("ppt/presentation.xml", "<p:presentation $DRAW><p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst><p:sldSz cx='9144000' cy='6858000'/></p:presentation>")
+        ("ppt/_rels/presentation.xml.rels", "<Relationships><Relationship Id='r1' Type='$REL/slide' Target='slide1.xml'/></Relationships>")
+        ("ppt/slide1.xml", "<p:sld $DRAW><p:cSld><p:spTree/></p:cSld></p:sld>")
+    ])?.view_of())?
     let blank = page.Page { w: 600.0, h: 800.0 }
     std.sys.Fs.write_atomic("/d/a.pdf", pdfsave.from_pages(page.Doc { pages: [blank.clone(), blank.clone()] }, paint.Faces.new(), pdfsave.Extras {}).view_of())?
     media.MemoryPlayer.add("/d/a.mp3", media.Clip { duration: 60.0 })
     std.sys.Fs.write("/d/a.mp3", std.bytes.of_str("x"))?
 }
 
+priv const REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+priv const DRAW: str = "xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='$REL'"
+
+/// An Office file with only these parts, the first of which is `main`.
+priv fn tiny_office(main: str, parts: Vec<(str, str)>) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.new()
+    z.put("_rels/.rels", std.bytes.of_str("<Relationships><Relationship Id='m' Type='$REL/officeDocument' Target='$main'/></Relationships>").view_of(), .Stored)?
+    for (name, text) in parts { z.put(name, std.bytes.of_str(text).view_of(), .Stored)? }
+    z.to_bytes()
+}
+
+priv fn word_of(body: str) -> Vec<u8> fails { zip.Error } { tiny_office("word/document.xml", [("word/document.xml", "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body>$body</w:body></w:document>")])? }
+
 priv fn plain_window() -> State { State { win_w: 1100.0, win_h: 800.0, copies: "/tmp/copies", linux: true } }
 
 /// What of a file is on show, as words, so that anything left over from one before stands out.
 priv fn on_show(s: State) -> str {
     let out = ""
-    for (name, on) in [("pages", s.doc.pages.len() > 0), ("leaves", s.leaves.len() > 0), ("table", s.table.is_some()), ("web", s.web.is_some()), ("letter", s.letter.is_some()), ("playing", s.playing.is_some()), ("moving", s.moving.is_some()), ("pack", s.pack.is_some()), ("edit", s.edit.is_some()), ("stamps", s.stamps.len() > 0), ("form", s.form.is_some()), ("find", s.find.is_some()), ("heads", s.heads.len() > 0), ("places", s.places.len() > 0), ("code", s.code), ("note", s.note != ""), ("signable", s.signable), ("changed", s.changed), ("compare", s.compare.is_some()), ("turn", s.turn > 0), ("selected", s.selected.is_some())] { if on { out.push("$name ") } }
+    for (name, on) in [("pages", s.doc.pages.len() > 0), ("leaves", s.leaves.len() > 0), ("table", s.table.is_some()), ("web", s.web.is_some()), ("letter", s.letter.is_some()), ("playing", s.playing.is_some()), ("moving", s.moving.is_some()), ("pack", s.pack.is_some()), ("edit", s.edit.is_some()), ("stamps", s.stamps.len() > 0), ("form", s.form.is_some()), ("find", s.find.is_some()), ("heads", s.heads.len() > 0), ("places", s.places.len() > 0), ("code", s.code), ("note", s.note != ""), ("signable", s.signable), ("tracked", s.tracked), ("changed", s.changed), ("compare", s.compare.is_some()), ("turn", s.turn > 0), ("selected", s.selected.is_some())] { if on { out.push("$name ") } }
     out.trim().clone()
 }
 
 /// Every kind of file, and what shows of it.
-priv const SHOWN: [(str, str); 12] = [
+priv const SHOWN: [(str, str); 15] = [
     ("/d/a.txt", "pages leaves"), ("/d/a.md", "pages leaves heads places"), ("/d/a.py", "pages leaves code"), ("/d/a.csv", "table"), ("/d/a.svg", "pages leaves signable"), ("/d/a.html", "web")
     ("/d/a.eml", "web letter"), ("/d/a.gif", "pages leaves moving signable"), ("/d/a.png", "pages leaves signable"), ("/d/a.zip", "pack"), ("/d/a.pdf", "pages leaves signable"), ("/d/a.mp3", "playing")
+    ("/d/a.docx", "pages leaves signable"), ("/d/a.xlsx", "table"), ("/d/a.pptx", "pages leaves signable")
 ]
 
 test "every kind of file opens after every other, with nothing left over, and closes clean" {
@@ -198,10 +223,106 @@ test "text left unsaved for another file is there on coming back, and quitting s
         open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
         s.over = .Leave(.Quit)
         save_all(mut s)
-        assert std.sys.Fs.read_text("/d/a.txt")? == "xone\ntwo\n" && s.todo == [Todo.Quit] && s.drafts.is_empty()
+        assert std.sys.Fs.read_text("/d/a.txt")? == "xone\ntwo\n" && s.quitting && s.drafts.is_empty()
     }
 }
 
 priv fn type_one(mut s: State, text: str) { let c = ui.Cmds<Msg>.new(); if std.mem.take(mut s.edit) is .Some(d) { d.e.typed(text); s.edit = .Some(move d) }; s.changed = true }
 
 priv fn typed_now(s: State) -> str { match s.edit { .Some(d) => d.e.text(), .None => "" } }
+
+test "tracked changes in a Word document are said, and show and hide where the reader was" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let line = "<w:p><w:r><w:t>line</w:t></w:r></w:p>"
+        std.sys.Fs.write_atomic("/d/rent.docx", word_of("<w:p><w:del w:id='1'><w:r><w:delText>500</w:delText></w:r></w:del><w:ins w:id='2'><w:r><w:t>900</w:t></w:r></w:ins></w:p>${line.repeat(200)}")?.view_of())?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        let second = Desk {}
+        open_path(mut s, mut r, mut desk, "/d/rent.docx", "", How {}, .None)
+        assert s.tracked && short_bar(s) > 0.0 && short_text(s) == "This document has tracked changes."
+        s.scroll = 700.0
+        settle(mut s)
+        let at = s.scroll
+        for show in [true, false] {
+            s.todo.clear()
+            send(mut s, .ShowTracked)
+            assert s.todo == [Todo.Reload] && (s.marked == s.path) == show
+            read_again(mut s, mut r, mut desk, mut second)
+            assert s.tracked && at > 0.0 && (s.scroll - at).abs() < 2.0
+        }
+        // What was added to the page would be lost, so that comes first.
+        s.changed = true
+        s.todo.clear()
+        send(mut s, .ShowTracked)
+        assert s.todo.is_empty() && s.toast != "" && s.marked == ""
+        s.changed = false
+        open_path(mut s, mut r, mut desk, "/d/a.docx", "", How {}, .None)
+        assert !s.tracked && short_bar(s) == 0.0
+    }
+}
+
+test "a signature left unsaved for another file is there on coming back, and closing asks where each goes" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        for path in ["/d/a.pdf", "/d/a.docx"] {
+            open_path(mut s, mut r, mut desk, path, "", How {}, .None)
+            s.stamps.push(Stamp { kind: .Text { text: "x", look: Wording {} }, page: 0, x: 5.0, y: 6.0, w: 20.0, h: 10.0 })
+            s.changed = true
+            assert keep_back(mut s) && !s.changed
+        }
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        assert s.stamps.is_empty() && has_draft(s, "/d/a.pdf") && has_draft(s, "/d/a.docx") && !has_draft(s, "/d/a.png")
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
+        s.toast = ""
+        bring_back(mut s, mut r, mut desk)
+        assert s.changed && s.stamps.len() == 1 && s.stamps[0].x == 5.0 && s.toast == "" && s.kept_back == ["/d/a.docx"]
+        assert keep_back(mut s)
+        // A moved file takes it along.
+        std.sys.Fs.rename("/d/a.docx", "/d/b.docx")?
+        move_work(mut s, "/d/a.docx", "/d/b.docx")
+        assert s.kept_back == ["/d/b.docx", "/d/a.pdf"] && read_work("/d/b.docx").is_some() && read_work("/d/a.docx").is_none()
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        s.todo.clear()
+        send(mut s, .Close)
+        assert s.over is .Leave(.Quit) && !s.quitting
+        save_all(mut s)
+        assert s.save_next && s.todo.len() == 1 && s.todo[0] is .OpenPath { path, .. } && path == "/d/b.docx"
+        // Without saving, nothing is left behind.
+        send(mut s, .Close)
+        send(mut s, .Leave)
+        assert s.quitting && s.drop_drafts
+        for p in s.kept_back { forget_work(p) }
+        assert left_work().is_empty()
+    }
+}
+
+test "Save says what it does, and Done is in one place" {
+    provide { std.sys.MemFs } {
+        for (kind, what) in [("pdf", What.Pages), ("docx", .Word), ("pptx", .Slides), ("png", .Picture)] {
+            let s = State { win_w: 1240.0, win_h: 800.0, path: "/d/a.$kind", what: what, signable: true }
+            s.leaves.push(Leaf { w: 600.0, h: 800.0 })
+            s.doc.pages.push(page.Page { w: 450.0, h: 600.0 })
+            send(mut s, .MarkUp)
+            s.changed = true
+            let t = tools_of(s)
+            let ends = [match p { .Word { text, .. } => text.clone(), _ => "" } for p in t.end]
+            assert ends[0] == (if what == .Slides { "Save as PDF" } else { "Save a copy" }) && ends[1] == "Done"
+            assert t.start.any({ p => p is .Both { text, .. } && text == "Sign" })
+        }
+    }
+}
+
+test "a copy of a PDF nobody changed is the same file" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, winshell.Pictures.Memory, winshell.Programs.None, media.Player.Memory } {
+        lay_files()?
+        assert write_copy(Copying { path: "/d/a.pdf", to: "/d/a (copy).pdf", pdf: false }, Places {}) == ""
+        assert std.sys.Fs.read("/d/a (copy).pdf")? == std.sys.Fs.read("/d/a.pdf")?
+    }
+}

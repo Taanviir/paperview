@@ -198,6 +198,7 @@ priv fn piece_with(a: Aloud, p: Spot) -> u64 {
 
 /// Starts from the selected words, else from what's in view.
 pub fn start_aloud(mut s: State) {
+    if s.web.is_some() { s.selected = .None; s.aloud = .Some(Aloud { page: 0, speed: s.aloud_speed, voice: voice_named(s.aloud_voice) }); return }
     if s.doc.pages.is_empty() || (s.what == .Picture) { return }
     let (first, _) = in_view(s, 0.0)
     let from: Option<Spot> = match s.selected { .Some(r) => .Some(r.from), .None => .None }
@@ -221,7 +222,7 @@ priv fn Aloud.begin(mut a: Aloud, mut s: State, mut d: Desk) -> str needs { std.
             return ""
         }
         a.seen += 1
-        if a.seen > s.doc.pages.len() { return if s.what == .Pages { "There's no text to read here. In a scan, the text is part of the picture." } else { "There's no text to read here." } }
+        if a.seen > s.doc.pages.len() { return if s.what == .Pages && s.web.is_none() { "There's no text to read here. In a scan, the text is part of the picture." } else { "There's no text to read here." } }
         a.page = (a.page + 1) % s.doc.pages.len()
     }
     ""
@@ -285,6 +286,14 @@ pub fn Reader.is_fetching(r: Reader) -> bool { r.fetching }
 
 /// Does the next bit of work: a download, a sentence, or following the one playing.
 pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Channel<Line>) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, media.Player, winshell.Host } {
+    // A web page still has to give its words.
+    if s.web.is_some() && s.aloud.is_some() && s.web_doc.pages.is_empty() { return }
+    swap_words(mut s)
+    r.step_on(mut s, mut d, lines)
+    swap_words(mut s)
+}
+
+priv fn Reader.step_on(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Channel<Line>) needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, media.Player, winshell.Host } {
     let .Some(a) = std.mem.take(mut s.aloud) else {
         if r.handle.is_some() { r.stop() }
         // One that was called off still comes to its end, and keeps the only place for a download until then.
@@ -354,7 +363,8 @@ pub fn Reader.step(mut r: Reader, mut s: State, mut d: Desk, lines: std.sync.Cha
         media.Player.play(h)?
     } catch { _ => { r.stop(); s.toast = "The sound couldn't be played."; return } }
     r.words = n.speech.words.clone()
-    show(mut s, piece_range(a, a.at))
+    // A web page brings it into view itself.
+    if s.web.is_none() { show(mut s, piece_range(a, a.at)) }
     s.aloud = .Some(move a)
 }
 

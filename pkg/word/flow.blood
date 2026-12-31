@@ -16,6 +16,9 @@ pub struct Doc {
     pub places: Vec<(str, u32, f64)> = []
     /// A web page or another file is part of the text, which isn't shown.
     pub left_out: bool = false
+    /// It has changes that someone still has to accept or not.
+    pub tracked: bool = false
+    pub comments: Vec<Comment> = []
     pub pictures: Pictures = Pictures {}
 }
 
@@ -146,9 +149,13 @@ pub struct Job {
 priv const MAX_PAGES: u64 = 20_000
 priv const NOTE_LINE: f64 = 144.0
 
-/// Lays out a whole document.
-pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.FontFiles } fails { Error } {
-    let src = open_source(data)?
+/// Lays out a whole document, as it is with every change accepted.
+pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.FontFiles } fails { Error } { open_marked(move data, false, mut book)? }
+
+/// With `marked`, what was removed shows struck through and what was added underlined.
+pub fn open_marked(move data: Vec<u8>, marked: bool, mut book: layout.Book) -> Doc needs { layout.FontFiles } fails { Error } {
+    let src = open_source(data, marked)?
+    let tracked = is_tracked(src)
     // What Word counted last time stands in until the pages are counted here.
     let left_out = std.text.from_utf8_lossy(src.files.xml(src.files.main_part()?)).contains(":altChunk ")
     let app = src.files.tree("docProps/app.xml")
@@ -161,7 +168,9 @@ pub fn open(move data: Vec<u8>, mut book: layout.Book) -> Doc needs { layout.Fon
         job = lay(move job.src, found, move counts, mut book)
     }
     job.doc.left_out = left_out
+    job.doc.tracked = tracked
     job.doc.places = places_of(job.src, job.doc.starts)
+    place_comments(job.src, mut job.doc)
     job.doc.pictures = Pictures { files: .Some(move job.src.files), parts: move job.shelf.parts }
     move job.doc
 }

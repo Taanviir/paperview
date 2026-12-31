@@ -5,6 +5,7 @@
 #
 # Steps, in pixels of the screen, which is 1240 by 1000:
 #   wait:MS click:X,Y double:X,Y right:X,Y move:X,Y drag:X,Y,X,Y wheel:TURNS (below 0 is up) key:NAME (as xdotool names them) type:TEXT shot:NAME
+#   F keys go by their number, key:67 for F1 to key:76 for F10 and key:95 for F11: by name, Alt comes with them
 #   run:COMMAND, where $P is Paperview's process. A crash is run:'kill -SEGV $P'.
 # EXE is another program to try. THEME is light or dark. KEEP=1 goes on with the settings of the last try. PICK is the file its
 # dialogs choose. N, 100 by default, is the screen: give each of several at once its own.

@@ -1,5 +1,5 @@
-/// Copies of what's been put on a file's pages, filled in or moved but not saved, so a crash or a power cut
-/// doesn't take it. Each file has one, in Paperview's own folder, gone once it's saved or dropped.
+/// Copies of what's been put on a file's pages, filled in or moved but not saved, for when another file is
+/// opened meanwhile, and so that a crash or a power cut doesn't take it. Each file has one, in Paperview's own folder, gone once it's saved or dropped.
 namespace paperview
 
 @derive(std.Json)
@@ -62,6 +62,48 @@ pub fn keep_work(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     if done.is_some() { if whole { s.kept_work = text }; s.kept_for = s.path.clone() }
 }
 
+/// Leaves what isn't saved in its copy until the file is open again. False when it can't, as with a password in a form,
+/// which doesn't go on the disk.
+pub fn keep_back(mut s: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if !s.changed || s.edit.is_some() { return false }
+    let_go(mut s)
+    if s.form is .Some(f) { for x in s.pdf.fills { if x.field < f.fields.len() && f.fields[x.field].secret { return false } } }
+    keep_work(mut s)
+    if s.kept_for != s.path || s.kept_work == "" { return false }
+    s.kept_back.push(std.mem.take(mut s.kept_for))
+    s.kept_inks.clear()
+    s.kept_work = ""
+    s.changed = false
+    true
+}
+
+/// Throws away what was kept of a file.
+fn forget_work(path: str) needs { std.sys.Env, std.sys.Fs } {
+    if read_work(path) is .Some(w) { for t in w.stamps { if t.picture > 0 { let _: Option<()> = try std.sys.Fs.remove(picture_file(path, t.picture)) } } }
+    let _: Option<()> = try std.sys.Fs.remove(work_at(path))
+}
+
+/// What's kept of files goes along with one, or a folder, that's been moved.
+pub fn move_work(mut s: State, from: str, to: str) needs { std.sys.Env, std.sys.Fs } {
+    for i in 0..s.kept_back.len() {
+        let was = s.kept_back[i].clone()
+        let now = moved(was, from, to)
+        if now == was { continue }
+        let .Some(w) = read_work(was) else { continue }
+        w.path = now.clone()
+        let whole = true
+        for t in w.stamps {
+            if t.picture == 0 { continue }
+            let got: Option<Vec<u8>> = try std.sys.Fs.read(picture_file(was, t.picture))
+            let put: Option<()> = match got { .Some(b) => try std.sys.Fs.write_atomic(picture_file(now, t.picture), b.view_of()), .None => .None }
+            if put.is_none() { whole = false }
+        }
+        let done: Option<()> = try std.sys.Fs.write_atomic(work_at(now), std.bytes.of_str(std.json.encode(w)).view_of())
+        if whole && done.is_some() { forget_work(was) }
+        s.kept_back[i] = now
+    }
+}
+
 /// Lets go of the copy once there's nothing unsaved.
 pub fn drop_work(mut s: State) needs { std.sys.Env, std.sys.Fs } {
     if s.kept_for == "" || s.changed && s.path == s.kept_for { return }
@@ -100,6 +142,9 @@ pub fn left_work() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 /// Puts back what was added and filled in. The order of the pages is for the caller. What it was, when there was any.
 pub fn put_work_back(mut s: State) -> Option<KeptWork> needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, winshell.Pictures } {
     if s.changed || s.looking || s.leaves.is_empty() { return .None }
+    let mine = s.kept_back.contains(s.path)
+    let here = s.path.clone()
+    s.kept_back.retain({ p => p != here })
     let .Some(w) = read_work(s.path) else { return .None }
     if w.stamps.is_empty() && w.fills.is_empty() && w.order.is_none() { let _: Option<()> = try std.sys.Fs.remove(work_at(s.path)); return .None }
     for t in w.stamps {
@@ -119,7 +164,9 @@ pub fn put_work_back(mut s: State) -> Option<KeptWork> needs { std.tasks.Tasks, 
     // Pictures go by other numbers now, and are written again.
     for t in w.stamps { if t.picture > 0 { let _: Option<()> = try std.sys.Fs.remove(picture_file(s.path, t.picture)) } }
     let same = w.seen == s.seen
-    s.toast = "Paperview closed without saving. Your changes to ${base_name(s.path)} are back. ${if same { "Save keeps them." } else { "The file has changed since, so check that they're in the right place." }}"
+    let check = "The file has changed since, so check that they're in the right place."
+    if !mine { s.toast = "Paperview closed without saving. Your changes to ${base_name(s.path)} are back. ${if same { "Save keeps them." } else { check }}" }
+    else if !same { s.toast = "Your changes to ${base_name(s.path)} are back. $check" }
     .Some(move w)
 }
 

@@ -18,6 +18,11 @@ pub struct Source {
     sections: Vec<Section>
     /// The `sectPr` of each section.
     ends: Vec<u32>
+    /// What was removed shows too, and what was added is marked.
+    marked: bool
+    /// In order, each with the node where its place starts.
+    comments: Vec<(Comment, u32)>
+    said: Vec<Said>
 }
 
 @derive(Copy, Eq)
@@ -97,7 +102,7 @@ priv fn open_story(f: Files, name: str) -> Story {
     Story { tree: f.tree(name), rels: f.rels(name), name: name.clone() }
 }
 
-priv fn open_source(data: [u8]) -> Source fails { Error } {
+priv fn open_source(data: [u8], marked: bool) -> Source fails { Error } {
     let f = open_files(data)?
     let name = f.main_part()?
     let main = open_story(f, name)
@@ -119,7 +124,20 @@ priv fn open_source(data: [u8]) -> Source fails { Error } {
     }
     let ends: Vec<u32> = []
     let sections = read_sections(main, th, settings, mut ends)
-    Source { sections: move sections, ends: move ends, files: move f, main: move main, theme: move th, styles: move styles, nums: move nums, settings, footnotes: move footnotes, endnotes: move endnotes, paras: move paras }
+    let said: Vec<Said> = []
+    let comments = read_comments(f, main, mut said)
+    Source { marked, comments: move comments, said: move said, sections: move sections, ends: move ends, files: move f, main: move main, theme: move th, styles: move styles, nums: move nums, settings, footnotes: move footnotes, endnotes: move endnotes, paras: move paras }
+}
+
+/// Whether someone's changes are kept in it to be accepted or not.
+priv fn is_tracked(s: Source) -> bool { has_changes(s.main.tree) || has_changes(s.footnotes.tree) || has_changes(s.endnotes.tree) }
+
+priv fn has_changes(t: Tree) -> bool {
+    for i in 1..t.nodes.len() {
+        let c = i.to_u32()
+        if t.nodes[i].space is .Word && (t.is(c, "ins") || t.is(c, "del") || t.is(c, "moveFrom") || t.is(c, "moveTo")) { return true }
+    }
+    false
 }
 
 /// The number of a paragraph of the main part.

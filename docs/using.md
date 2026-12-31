@@ -21,6 +21,10 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open. A web page saved under a .csv or .xls name, as some banks export them, opens as its table.
 
+A Word document with tracked changes shows as if they were all accepted, and a line above it says so. **Show changes** in that line marks them: removed words are red and struck through, added ones are green and underlined.
+
+Words with a comment are marked in yellow. Hold the mouse over them to read it, or click **Show comments** in the line above for all of them. Comments aren't printed.
+
 Equations in Word documents and slides show as they do on paper. Ctrl+F finds the letters and numbers in them.
 
 Slides use the fonts that came inside the file. A font with many weights in one file shows at the weight the document asks for.
@@ -35,7 +39,7 @@ Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Mark
 
 ## Finding files
 
-Ctrl+O, or a click on the panel in the middle of the top bar, opens the search. Before you type, it lists the files and folders you opened last.
+Ctrl+O, or a click on the panel in the middle of the top bar, opens the search. Before you type, it lists the files and folders you opened last, and what's in the open folder.
 
 - **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your home folder, or near a folder you've opened before, in WSL too.
 - **By path.** Type a Windows path such as `C:\Users\me`, or a Linux one such as `/home/me` or `~`. The list shows what's in there. Tab goes into the folder you're on.
@@ -58,7 +62,7 @@ This is only on Windows.
 Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a small window, even while Paperview is closed.
 
 - The up and down arrows still move in File Explorer, and the window follows. The left and right arrows turn the pages when File Explorer shows its files as a list with details. In its other views they go to the next file. After a click in the window they always turn pages.
-- Space or Esc closes it, and so does going to another app. After a click in the window, Enter or **Open** opens the file in Paperview.
+- Space or Esc closes it. When you go to another app, it stays open behind that one, and it's in front again when you're back in the folder. After a click in the window, Enter or **Open** opens the file in Paperview.
 - Double-click it, press F11 or click the arrows at its top to fill the screen, and again to go back. It opens the next file the same way.
 - With a folder or several files selected, or while you type a name, Space does what it always does.
 - A web page shows as its code.
@@ -70,7 +74,7 @@ For this, a part of Paperview starts with Windows and stays running. It can't se
 
 The panel in the middle of the top bar says what's open. Click it to search, or right-click it for the file's menu.
 
-The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
+The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page, or to choose one by its heading or its look, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
 
 ## Going between files
 
@@ -88,9 +92,11 @@ If another app saves the open file, Paperview shows the new version within a cou
 
 Ctrl+B shows or hides it. Drag its edge to make it wider.
 
-Click a folder to open or close it in the list, and double-click it to see what's in it. A file's own headings are in its details (Ctrl+I).
+Click a folder to open or close it in the list, and double-click it to see what's in it.
 
 The folder you opened is the first row. Click it to fold the list away. Right-click it to sort by newest, show hidden folders or collapse every folder.
+
+Click the page number, or press Ctrl+Shift+O, for the file's **Outline**: its headings, or its pages as small pictures. It follows along as you read. **Details** (Ctrl+I) says what's known about the file: click any of it to copy it, or the button beside the folder to open that. A photo also says when it was taken and with what camera.
 
 **Pin** a folder from its right-click menu to keep it at the top of the sidebar.
 
@@ -147,7 +153,7 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 
 ## Signing and marking up
 
-In a PDF, press **Sign**. Text and dates are under **Edit** there. In a Word document, PowerPoint slides or a picture, press **Mark up**, and a bar with the tools shows at the bottom.
+Press **Sign** in a PDF, a Word document, PowerPoint slides or a picture, and a bar with the tools shows at the bottom. **Done** at the right puts it away, and asks what to do with changes you haven't saved.
 
 - **Signature.** Draw it, or use a picture of it. **Save for next time** keeps it on your computer. It can keep eight.
 - **Text** and **Date** add words. Type right on the page.
@@ -156,9 +162,9 @@ Drag anything you added to move it, and drag a corner to resize it. While it's s
 
 ## Editing a PDF
 
-Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your computer, and any colour under the coloured wheel. **Done** or Esc goes back to reading.
+Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your computer, and any colour under the coloured wheel. **Done** goes back to reading, and asks about changes you haven't saved. Esc goes back without asking, and your changes stay on the page.
 
-- **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text.
+- **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text. From the keyboard, go to the tool with Tab and press Enter: the text starts in the middle of the page, and the arrows move it once you've pressed Esc.
 - **Picture**, the date and a note go in the middle of the page. Drag them into place.
 - **White out.** Drag over a part of the page to cover it. What's under it is taken out of the saved copy too: text, pictures, form fields, notes and links. If a picture is only partly covered, as in a scan, the whole page is saved as a picture.
 - **Highlight, underline and strike out** share a button. Pick one, then select text. Without editing, the same three show beside text you select.
@@ -199,18 +205,19 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 ## Saving, exporting and printing
 
-**Save** (Ctrl+S) writes a copy, and the original stays as it was. Paperview asks where it goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `(signed)`, `(filled)` or `(turned)` when that's all you did.
+**Save a copy** (Ctrl+S) writes a new file, and the original stays as it was. Only text is saved in its own file, and there the button says **Save**. For slides it's **Save as PDF**. Paperview asks where a copy goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `(signed)`, `(filled)` or `(turned)` when that's all you did.
 
-**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ⋯ menu.
+**Export PDF** makes a PDF of a document, slides, the sheet you're on, a picture, text or a web page. In a PDF it's **Save a copy** instead. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ⋯ menu.
 
 Ctrl+R turns a picture or PDF, and saving then keeps the turn.
+
+You can open other files before you save. What you added or typed is kept, a dot marks those files in the sidebar and the search, and Paperview asks about them when you close it. Only a password you typed in a form isn't kept, so it asks about that file first.
 
 ## Editing text
 
 **Edit** (Ctrl+E) opens text, code, Markdown and web pages up to 2 MB. **Save** writes the file, and **Done** goes back to reading.
 
 - Markdown and web pages show the result beside the text, when the window is wide enough.
-- You can open other files before saving. A dot marks the ones with changes, and Paperview asks before it closes them.
 - Older files in Arabic, Hebrew, Russian, Chinese, Japanese or Korean often don't say how their letters are stored. Paperview works it out from the text, and saves the file the same way. If a very short file shows the wrong letters, that guess was wrong.
 - Unsaved changes are kept on disk while you type, so they come back after a crash.
 - If another app changed the file too, a bar at the top lets you choose **Keep mine** or **Take theirs** for each place, or for all of them.
@@ -281,7 +288,7 @@ The page can use only the files in its own folder. The internet is off until you
 
 ## Reading aloud
 
-**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your computer.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. It also reads web pages and emails. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your computer.
 
 Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 

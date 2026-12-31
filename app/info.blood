@@ -30,6 +30,9 @@ pub fn when_text(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
     if s.starts_with("0") { s[1..s.len()].clone() } else { s }
 }
 
+/// More than any book has. It's a limit for broken files.
+priv const MOST_LEADS: u64 = 20_000
+
 /// The text inside one tag of a small XML file.
 pub fn tag_text(text: str, tag: str) -> str {
     let open: Option<u64> = try text.find("<$tag")
@@ -90,7 +93,7 @@ pub fn headings(doc: page.Doc) -> Vec<Lead> {
     // A list's own line isn't a heading, however large.
     let listed: Option<(u64, f64)> = .None
     for i in 0..doc.pages.len() {
-        if out.len() >= 500 { break }
+        if out.len() >= MOST_LEADS { break }
         for x in doc.pages[i].spans {
             let k = (x.h * 2.0).round().to_i64()
             let mark = x.text.trim()
@@ -110,7 +113,7 @@ pub fn headings(doc: page.Doc) -> Vec<Lead> {
             if !tall.contains(k) { tall.push(k) }
             out.push(Lead { title: x.text.clone(), depth: k.to_u32(), page: i, down: x.y })
             last = .Some((i, x.y, k))
-            if out.len() >= 500 { break }
+            if out.len() >= MOST_LEADS { break }
         }
     }
     tall.sort_by({ a, b => if a > b { std.Ordering.Less } else if a < b { std.Ordering.Greater } else { std.Ordering.Equal } })
@@ -126,12 +129,17 @@ pub fn headings(doc: page.Doc) -> Vec<Lead> {
 
 /// The heading being read: the last one at or above the top of the view.
 pub fn lead_here(s: State) -> Option<u64> {
-    let here: Option<u64> = if s.facts.outline.is_empty() { .None } else { .Some(0) }
+    if s.facts.outline.is_empty() { return .None }
+    let z = shown_zoom(s)
+    let tops: Vec<f32> = Vec.with_capacity<f32>(s.leaves.len())
+    let y = top_of(s, 0)
+    for l in s.leaves { tops.push(y); y += l.h * z + gap(s) }
+    let here: u64 = 0
     for i in 0..s.facts.outline.len() {
         let o = s.facts.outline[i]
-        if o.page < s.leaves.len() && top_of(s, o.page) + o.down.to_f32() * shown_zoom(s) * 4.0 / 3.0 - rim(s) <= s.scroll + 60.0 { here = .Some(i) }
+        if o.page < tops.len() && tops[o.page] + o.down.to_f32() * z * 4.0 / 3.0 - rim(s) <= s.scroll + 60.0 { here = i }
     }
-    here
+    .Some(here)
 }
 
 /// What a file is, in words.
@@ -156,7 +164,7 @@ pub fn Desk.describe_file(mut d: Desk, mut s: State) -> Info needs { std.sys.Fs,
     if s.table is .Some(t) { i.file.push(Fact { name: "Sheets", value: "${t.names.len()}" }) }
     else if n > 0 && s.what == .Slides { i.file.push(Fact { name: "Slides", value: "$n" }) }
     else if n > 0 && (s.what == .Pages || s.what == .Word) { i.file.push(Fact { name: "Pages", value: "$n" }) }
-    if (s.what == .Picture) { i.file.push(Fact { name: "Size in pixels", value: "${s.leaves[0].w.to_u64()} × ${s.leaves[0].h.to_u64()}" }) }
+    if (s.what == .Picture) { i.file.push(Fact { name: "Size in pixels", value: "${s.leaves[0].w.to_u64()} × ${s.leaves[0].h.to_u64()}" }); for f in camera_notes(s.path) { i.file.push(f.clone()) } }
     if s.playing is .Some(p) {
         if p.now.has_video { i.file.push(Fact { name: "Size in pixels", value: "${p.now.width} × ${p.now.height}" }) }
     }
@@ -195,7 +203,7 @@ pub fn Desk.describe_file(mut d: Desk, mut s: State) -> Info needs { std.sys.Fs,
 fn leads_of(marks: Vec<pdfpage.Bookmark>) -> Vec<Lead> {
     let out: Vec<Lead> = []
     let last: u64 = 0
-    for k in 0..std.num.min(marks.len(), 1000) {
+    for k in 0..std.num.min(marks.len(), MOST_LEADS) {
         let at = marks[k].page
         let n = k + 1
         while at.is_none() && n < marks.len() && n < k + 50 && marks[n].depth > marks[k].depth { at = marks[n].page; n += 1 }

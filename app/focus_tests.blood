@@ -124,7 +124,7 @@ test "a clicked button lets go of the keyboard, and a clicked page keeps it" {
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     // The zoom's plus, then the page.
-    for (x, y, keeps) in [(590.0f32, 63.0f32, false), (550.0f32, 400.0f32, true)] {
+    for (x, y, keeps) in [(572.0f32, 63.0f32, false), (550.0f32, 400.0f32, true)] {
         w.input_with(mut s, .Down { x: x, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
         w.input_with(mut s, .Up { x: x, y: y }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -161,4 +161,20 @@ test "the mouse's arrow is a hand over what can be clicked, and not over the pag
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         assert pointer_on(w, s) == want
     }
+}
+
+test "a PDF's text tool writes from the keyboard, and says it's the one in use" {
+    let s = one_open()
+    s.pdf.on = true
+    let had = taps(mut s, [.Tab, .Tab, .Tab, .Tab])
+    assert had.ends_with("Change or add text, button, selected, ")
+    let _ = taps(mut s, [.Tab, .Tab, .Tab, .Tab, .Enter])
+    assert s.stamps.len() == 1 && s.stamps[0].kind is .Text { .. } && is_typing(s) && s.stamps[0].page == 0
+    send(mut s, .EditType { text: "Hi" })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "Hi"
+    let was = s.stamps[0].y
+    let _ = taps(mut s, [.Escape, .Up, .Up])
+    assert !is_typing(s) && s.stamps[0].y < was
+    let _ = taps(mut s, [.Escape])
+    assert s.picked.is_none() && s.stamps.len() == 1 && s.pdf.on
 }

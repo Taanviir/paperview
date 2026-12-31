@@ -102,7 +102,7 @@ fn tip_of(key: str, name: str) -> str {
         "sidebar" => "Show or hide the sidebar (Ctrl+B)"
         "back" => "Back (Alt+←)"
         "forward" => "Forward (Alt+→)"
-        "sign" => "Mark up"
+        "sign" => "Sign"
         "above" => "Previous match (Shift+Enter)"
         "below" => "Next match (Enter)"
         "close" => "Close (Esc)"
@@ -132,7 +132,7 @@ fn tool_on(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look, move msg
 }
 
 fn icon_button(mut v: ui.View<Msg>, key: str, name: str, side: f32, pad: ui.Insets, tip: str, on: bool, l: Look, move msg: Msg) {
-    act_on(mut v, key, .None, name_of(tip), .Plain, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 6.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e => tip_reply(e, tip, l) }) { mut v =>
+    act_on(mut v, key, .None, name_of(tip), if on { .One { on: true } } else { .Plain }, false, ui.Box { w: .Fixed { pt: side + pad.left + pad.right }, align: .Center }, ui.Style { radius: 6.0, pad: pad, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.hover }), pressed_bg: .Some(l.active) }, move msg, tip != "", { move e => tip_reply(e, tip, l) }) { mut v =>
         icon(mut v, "i", side, l.art, .Tools, tool_at(name))
     }
 }
@@ -149,7 +149,7 @@ fn tip_reply(e: ui.InputEvent, tip: str, l: Look) -> ui.Reply<Msg> {
 /// What a word in a bar does, where it doesn't say enough.
 fn word_tip(key: str) -> str {
     match key {
-        "page" => "Go to page (Ctrl+Shift+G)"
+        "page" => "Go to a page or a heading"
         "fit" => "Fit to the window, or actual size (Ctrl+0, Ctrl+1)"
         "save" => "Save (Ctrl+S)"
         "extract" => "Save the selected pages as a new PDF"
@@ -177,7 +177,7 @@ pub fn tip_box(s: State, t: Tip) -> (f32, f32, f32, f32) {
     let h = 9.0 + 16.0 * lines
     let x = std.f32.max(std.f32.min(t.x + t.w / 2.0 - w / 2.0, s.win_w - w - 8.0), 8.0)
     // Over a button in the toolbar, clear of it.
-    (snap(s, x), snap(s, if t.y + t.h + h + 15.0 > s.win_h { t.y - h - 8.0 } else { t.y + t.h + 6.0 }), snap(s, w), snap(s, h))
+    (snap(s, x), snap(s, if t.over && t.y > h + 16.0 || t.y + t.h + h + 15.0 > s.win_h { t.y - h - 8.0 } else { t.y + t.h + 6.0 }), snap(s, w), snap(s, h))
 }
 
 priv const TIP_WIDE: f32 = 400.0
@@ -284,7 +284,7 @@ pub fn keep_type(name: str, room: f32) -> str {
     "${name[0..to].clone().trim()}…${name[end..name.len()]}"
 }
 
-fn has_draft(s: State, path: str) -> bool { for d in s.drafts { if d.path == path { return true } }; false }
+fn has_draft(s: State, path: str) -> bool { for d in s.drafts { if d.path == path { return true } }; s.kept_back.contains(path) }
 
 /// A pinned folder, kept over the list.
 /// Ctrl and an arrow key move a pinned folder, as dragging does.
@@ -508,8 +508,8 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     }
                     .Down { button: .Left, clicks } if e.mods.shift && clicks == 1 && !s.pdf.on => .Send(.PointOn { x: e.x, y: e.y })
                     .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
-                    .Leave => if s.pointer == .Arrow { .Pass } else { .Send(.Pointer { over: .Arrow }) }
-                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { let over = pointer_at(s, e.x, e.y); if over == s.pointer { .Pass } else { .Send(.Pointer { over: over }) } }
+                    .Leave => if s.pointer == .Arrow && s.noted.is_none() { .Pass } else { .Send(.Pointer { over: .Arrow }) }
+                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.comments.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { let over = pointer_at(s, e.x, e.y); if over == s.pointer { .Pass } else { .Send(.Pointer { over: over }) } }
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
                     // A question over the page has the keys.
                     .Key { key: .Enter, .. } if is_modal(s) => .Send(.Enter)
@@ -566,33 +566,6 @@ priv fn note_bubble(s: State, text: str, x: f32, y: f32, mut v: ui.View<Msg>, l:
     }
 }
 
-/// The file, what it says about itself, and its headings.
-priv fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
-    v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, info_w(s)) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
-        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
-        v.col("all", ui.Box { w: .Fixed { pt: info_w(s) - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
-            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Details", strong_of(mut v, 14.0, l.text)); v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Ctrl+I)", false, l, .Info) } }
-            v.scroll("in", ui.Box { h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: 15.0, right: 14.0, bottom: 20.0 } }) }) { mut v =>
-                for i in 0..s.facts.file.len() { fact(mut v, "f", i, s.facts.file[i], l) }
-                if s.facts.about.len() > 0 { info_title(mut v, "ahead", "Document", l) }
-                for i in 0..std.num.min(s.facts.about.len(), 10) { fact(mut v, "a", i, s.facts.about[i], l) }
-                if s.facts.outline.is_empty() { return }
-                info_title(mut v, "ohead", "Outline", l)
-                let here = lead_here(s)
-                for i in 0..std.num.min(s.facts.outline.len(), 300) {
-                    let o = s.facts.outline[i]
-                    let on = here == .Some(i)
-                    act(mut v, "o", .Some(i), o.title, .One { on: on }, false, ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true, pad: ui.Insets { left: 8.0 + 14.0 * o.depth.to_f32(), top: 0.0, right: 6.0, bottom: 0.0 } }, .InfoGo { index: i }) { mut v =>
-                        v.text("t", cut(o.title, 60), text_of_size(mut v, 13.0, if on { l.sel_fg } else { l.text }))
-                    }
-                }
-            }
-        }
-    }
-}
-
-priv fn info_title(mut v: ui.View<Msg>, key: str, text: str, l: Look) { v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .End, pad: ui.Insets { bottom: 5.0 } }) { mut v => v.text("t", text, strong_of(mut v, 13.0, l.text)) } }
-
 /// The list over the page, in a narrow window.
 /// The line under the pinned folders and the scrollbars, which reach past the list's own margin.
 priv fn side_marks(s: State, top: f32, mut v: ui.View<Msg>, l: Look) {
@@ -608,13 +581,6 @@ priv fn side_drawer(s: State, mut v: ui.View<Msg>, l: Look) {
         v.stack("in", ui.Box { w: .Fixed { pt: side_w(s) }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.panel), shadow_blur: 24.0, shadow_dy: 4.0, shadow_alpha: 0.22 }) }) { mut v => sidebar(s, mut v, l); side_marks(s, bar_h(s), mut v, l) }
     }
     v.on_input { move e => if e.kind is .Down { .. } { .Send(.Sidebar) } else { .Pass } }
-}
-
-priv fn fact(mut v: ui.View<Msg>, key: str, i: u64, f: Fact, l: Look) {
-    v.row_at(key, i, ui.Box { gap: 10.0, pad: ui.Insets { top: 4.0, bottom: 4.0 } }) { mut v =>
-        v.text_box("n", f.name, .Fixed { pt: 92.0 }, .Hug, text_of_size(mut v, 13.0, l.muted))
-        v.text_box("v", if f.name == "Folder" { f.value.replace("\\", "\\\u{200b}").replace("/", "/\u{200b}") } else { f.value.clone() }, .Fill, .Hug, text_of_size(mut v, 13.0, l.text))
-    }
 }
 
 /// Highlight, offered beside what's just been selected.
@@ -713,6 +679,10 @@ priv fn cells_view(s: State, t: TableInfo, mut v: ui.View<Msg>, l: Look) {
     v.stack("table", ui.Box { h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(l.bg), clip_children: true }) }) { mut v =>
         if !t.image.is_none() { v.image("cells", ui.Size { w: t.px_w.to_f32() / s.scale, h: t.px_h.to_f32() / s.scale }, t.image) }
         if t.grip == .None { hovered(s, t, mut v, l) }
+        if s.reader && t.spoken != "" {
+            v.text_box("spoken", t.spoken, .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 }, v.style(ui.Style { font: font(1.0), color: .Some(ui.Color.clear()), clip_children: true }))
+            v.describe_live_polite()
+        }
         let (wide, tall) = sheet_long(s)
         // The two workbooks of a comparison move together, so one bar does.
         if !s.passive {
@@ -907,7 +877,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 /// One with no keys starts a group.
 struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
-const KEYS: [KeyRow; 75] = [
+const KEYS: [KeyRow; 76] = [
     KeyRow { keys: "", does: "Files and folders" },
     KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path to open anything", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
@@ -944,6 +914,7 @@ const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "Alt+Z", does: "Wrap long lines, or leave them whole", when: "code" },
     KeyRow { keys: "Ctrl+C", does: "Copy the open picture, or the selected text", when: "picture" },
     KeyRow { keys: "Ctrl+A", does: "Select everything", when: "find" },
+    KeyRow { keys: "Ctrl+Shift+O", does: "Outline", when: "outline" },
     KeyRow { keys: "Ctrl+I", does: "Details", when: "file" },
     KeyRow { keys: "Shift+F5", does: "Present, one page at a time", when: "pages picture" },
     KeyRow { keys: "F11", does: "Full screen", main: true },
@@ -959,12 +930,12 @@ const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "F, M, C", does: "In a video: full screen, mute, subtitles", when: "media" },
     KeyRow { keys: "", does: "Working on a file" },
     KeyRow { keys: "Ctrl+E", does: "Edit a PDF or a text file", when: "edit pdf", main: true },
-    KeyRow { keys: "Ctrl+S", does: "Save", when: "edit sign", main: true },
+    KeyRow { keys: "Ctrl+S", does: "Save text, or a copy of anything else", when: "edit sign", main: true },
     KeyRow { keys: "Ctrl+D", does: "Compare with another file", when: "compare", main: true },
     KeyRow { keys: "F7", does: "Next change, or an agent's next comment (with Shift, the one before)", when: "changes" },
     KeyRow { keys: "Ctrl+Shift+V", does: "Switch between page and code", when: "web" },
     KeyRow { keys: "Ctrl+P", does: "Print", when: "print", main: true },
-    KeyRow { keys: "Ctrl+Shift+S", does: "Export PDF", when: "print" },
+    KeyRow { keys: "Ctrl+Shift+S", does: "Export PDF, or save a copy of one", when: "print" },
     KeyRow { keys: "Ctrl+H", does: "While editing a PDF: find and replace", when: "pdf" },
     KeyRow { keys: "Ctrl+Z", does: "Undo the last change in a PDF (Ctrl+Y: redo)", when: "sign" },
     KeyRow { keys: "Delete", does: "Remove what you added, or the selected pages", when: "sign" },
@@ -992,7 +963,7 @@ priv fn works_now(s: State) -> Vec<str> {
     let now: Vec<str> = ["file"]
     let paged = s.what == .Pages || s.what == .Word || s.what == .Slides
     let pdf = kind_of(s.path) == .Pdf
-    for (name, on) in [("find", findable(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some() || s.diff.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
+    for (name, on) in [("find", findable(s)), ("outline", has_outline(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some() || s.diff.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
     now
 }
 
@@ -1189,8 +1160,9 @@ fn bare_field(mut v: ui.View<Msg>, l: Look, text: str, pad: ui.Insets) -> ui.Sty
 
 /// The words found and selected on page `i`, marked over its picture.
 /// The page's paragraphs for a screen reader, each where it stands. The page itself is a picture.
-priv fn spoken(p: page.Page, unit: f32, mut v: ui.View<Msg>) {
+priv fn spoken(p: page.Page, name: str, unit: f32, mut v: ui.View<Msg>) {
     let quiet = v.style(ui.Style { font: font(1.0), color: .Some(ui.Color.clear()), clip_children: true })
+    v.text_box("page", name, .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 }, quiet)
     let from: u64 = 0
     let n: u64 = 0
     while from < p.spans.len() && n < 200 {
@@ -1224,7 +1196,7 @@ priv fn spoken(p: page.Page, unit: f32, mut v: ui.View<Msg>) {
 
 priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>, l: Look) {
     let p = s.doc.pages[i]
-    if s.reader { spoken(p, unit, mut v) }
+    if s.reader { spoken(p, "Page ${i + 1} of ${s.doc.pages.len()}", unit, mut v) }
     // Once its picture is marked, there's no need to lie over the letters.
     if s.find is .Some(f) && (s.leaves[i].lit == 0 || s.leaves[i].lit != lit_on(s, i)) {
         let n: u64 = 0
@@ -1364,13 +1336,13 @@ priv fn dashes(s: State, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, mut v: u
 
 /// Asked before anything added or typed is lost.
 priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
-    let more = s.drafts.len() + (if s.changed { 1 } else { 0 })
-    let one = if s.edit.is_none() && s.drafts.len() == 1 { base_name(s.drafts[0].path) } else { base_name(s.path) }
+    let more = s.drafts.len() + s.kept_back.len() + (if s.changed { 1 } else { 0 })
+    let one = base_name(if s.changed { s.path } else if s.drafts.len() > 0 { s.drafts[0].path } else if s.kept_back.len() > 0 { s.kept_back[0] } else { s.path })
     question(s, "leave", if leaving(s) == .Some(.Quit) && more > 1 { "Save your changes to $more files?" } else { "Save your changes to ${shorten(one, 30)}?" }, "", mut v, l) { mut v =>
         word(mut v, "drop", "Don't save", l, .Leave)
         v.space()
         word(mut v, "stay", "Cancel", l, .Stay)
-        primary(mut v, "save", if s.edit.is_some() || !s.changed { "Save" } else { "Save a copy" }, l, .Save)
+        primary(mut v, "save", if s.changed { save_label(s) } else if s.drafts.len() > 0 { "Save" } else { "Save a copy" }, l, .Save)
     }
 }
 
@@ -1467,6 +1439,14 @@ priv fn red_word(mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
 }
 
 /// A button with a word on it.
+/// What the line over the page says.
+fn short_text(s: State) -> str {
+    let said = comments_line(s)
+    if !s.tracked { return if said == "" { s.short.clone() } else if s.short == "" { "This document has $said." } else { "${s.short} It has $said." } }
+    if s.marked != s.path && said != "" { return "This document has tracked changes and $said." }
+    if s.marked == s.path { "Removed words are red and struck through. Added ones are green and underlined." } else { "This document has tracked changes." }
+}
+
 fn word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
     act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(13.0, 6.0), border: .Some(l.line), border_w: 1.0, hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg) { mut v =>
         v.text("w", text, v.style(ui.Style { font: font(13.0), color: .Some(l.text) }))
@@ -1864,6 +1844,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.row("toast", ui.Box { w: .Hug, h: .Hug, style: v.style(fading(8.0)), pad: ui.Insets { left: t.0, top: t.1 } }) { mut v =>
                 v.row("t", ui.Box { w: .Fixed { pt: t.2 }, h: .Fixed { pt: t.3 }, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: offers_report(s), bg: .Some(ui.Color.from_rgb(0x2a2a30, 1.0)), radius: 8.0, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.14 }) }) { mut v =>
                     v.text_box("say", from_left(toast_of(s)), .Fixed { pt: t.2 - 2.0 * TOAST_PAD + 1.0 - (if offers_report(s) { REPORT_W } else { 0.0 }) }, .Hug, text_of_size(mut v, 13.0, ui.Color.from_rgb(0xffffff, 1.0)))
+                    v.describe_live_polite()
                     if offers_report(s) { act(mut v, "report", .None, "Report", .Plain, false, ui.Box { w: .Fixed { pt: REPORT_W }, align: .Center, justify: .End }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 3.0) }, .Report) { mut v => v.text("w", "Report", strong_of(mut v, 13.0, ui.Color.from_rgb(0x8ab4ff, 1.0))) } }
                 }
             }
@@ -2020,7 +2001,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     let writes = file && is_typing(s)
     if file && (s.pdf.on || writes) { pdf_keys(s, mut v) } else { v.key(.Char { ch: 'b' }, ctrl, .Sidebar); if file { v.key(.Char { ch: 'i' }, ctrl, .AtOnce { what: .Info }) } }
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
-    if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
+    if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) } else if file { v.key(.Char { ch: 'o' }, both, .Outline) }
     v.key(.Char { ch: 'n' }, both, .AtOnce { what: .NewFolder })
     if editing { v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, opt: true }, .GoLineAsk) }
     v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
@@ -2140,7 +2121,12 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
                         if in_cinema(s) { if s.playing is .Some(p) { player(s, p, mut v, l); return } }
                         if presenting(s) { viewer(s, mut v, Look { bg: ui.Color.from_rgb(0x111111, 1.0), ..l }); return }
                         if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
-                        if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v => v.text("say", s.short, text_of_size(mut v, 13.0, l.sel_fg)) } }
+                        if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v =>
+                            v.text("say", short_text(s), text_of_size(mut v, 13.0, l.sel_fg))
+                            if s.tracked || s.comments.len() > 0 { v.space() }
+                            if s.comments.len() > 0 { blue_word(mut v, "comments", if s.right == .Comments { "Hide comments" } else { "Show comments" }, l, .Comments) }
+                            if s.tracked { blue_word(mut v, "tracked", if s.marked == s.path { "Hide changes" } else { "Show changes" }, l, .ShowTracked) }
+                        } }
                         content(s, mut v, l)
                     }
                     if info_room(s) > 0.0 { if panel_shown(s) { agents_panel(s, mut v, l) } else { info_panel(s, mut v, l) } }

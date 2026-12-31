@@ -13,6 +13,7 @@ pub extern service Web {
     fn act(handle: u64, what: u32, value: f64) -> u32 = "pv_web_do"
     fn draft(handle: u64, text: [u8]) -> u32 = "pv_web_draft"
     fn find(handle: u64, text: [u16], forward: u32) -> u32 = "pv_web_find"
+    fn run(handle: u64, script: [u16], keep: u32) -> u32 = "pv_web_run"
     fn answer(handle: u64, accept: u32, text: [u16]) -> u32 = "pv_web_answer"
     fn pdf(handle: u64, path: [u16]) -> u32 = "pv_web_pdf"
     fn state(handle: u64, mut out: [f64]) -> u32 = "pv_web_state"
@@ -47,6 +48,7 @@ priv const T_FILES: u32 = 2
 priv const T_KEYS: u32 = 3
 priv const T_MESSAGE: u32 = 4
 priv const T_PROMPT: u32 = 5
+priv const T_ANSWER: u32 = 6
 
 /// What every browser is started with. WebRTC may use only a proxy, so it can't tell a site this
 /// PC's addresses, and the browser asks for nothing on its own account.
@@ -204,6 +206,14 @@ priv fn checked(handle: Handle) needs { Web } fails { Error } {
 
 priv fn quiet_end() needs { Web } { Web.end() }
 
+/// A script as DevTools takes it, and what it puts around an answer.
+@derive(std.Json)
+struct Asked { expression: str, returnByValue: bool }
+@derive(std.Json)
+struct Told { result: ToldValue }
+@derive(std.Json)
+struct ToldValue { value: str = "" }
+
 pub layer Host.Live: Host needs { Web } {
     defer quiet_end()
 
@@ -237,6 +247,21 @@ pub layer Host.Live: Host needs { Web } {
     fn find(handle: Handle, text: str, forward: bool) fails { Error } {
         check_find(text)?
         done(Web.find(handle.raw, wide(text), if forward { 1 } else { 0 }))?
+    }
+
+    fn run(handle: Handle, script: str, keep: bool) fails { Error } {
+        let text = if std.os.linux() { script.clone() } else { std.json.encode(Asked { expression: script.clone(), returnByValue: true }) }
+        done(Web.run(handle.raw, wide(text), if keep { 1 } else { 0 }))?
+    }
+
+    fn take_answer(handle: Handle) -> Option<str> fails { Error } {
+        checked(handle)?
+        let got = units(handle.raw, T_ANSWER)
+        if got.is_empty() { return .None }
+        let said = text_from(got)
+        if std.os.linux() { return .Some(said) }
+        let r: Option<Told> = try std.json.decode<Told>(said)
+        .Some(match r { .Some(x) => x.result.value.clone(), .None => "" })
     }
 
     fn stop_find(handle: Handle) fails { Error } { done(Web.act(handle.raw, STOP_FIND, 0.0))? }

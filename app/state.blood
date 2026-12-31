@@ -69,10 +69,14 @@ pub enum Todo {
     NewFolder { dir: str, name: str }
     OpenUsual { path: str }
     RevealPath { path: str }
+    StepAlone { forward: bool }
     CopyText { text: str }
+    /// The value in this row of the details, which shows it by itself.
+    CopyFact { row: u64, text: str }
     DragOut { paths: Vec<str> }
     Turn { by: u64 }
     Export
+    SaveCopy
     PadLoad
     KeptForget { index: u64 }
     UpdateAsk
@@ -221,6 +225,8 @@ pub enum Msg {
     WrapCode
     /// The open file beside what it was, or by itself again.
     FlipDiff
+    /// Shows what was removed from and added to a Word document, or how it is with that done.
+    ShowTracked
     OnlyChanged
     EditType { text: str }
     /// The caret goes, or comes back.
@@ -314,6 +320,14 @@ pub enum Msg {
     DeleteDone
     NewFolderAsk
     GoPageAsk
+    /// On the page number: the box to type one, and the headings to choose from.
+    PageClick
+    Outline
+    Comments
+    CommentGo { index: u64 }
+    /// The outline's panel shows the pages, or the headings.
+    ByLook { on: bool }
+    MiniGo { page: u64 }
     GoLineAsk
     GoPageText { text: str }
     QuickInto
@@ -371,6 +385,11 @@ pub enum Msg {
     Present
     PresentStep { forward: bool }
     InfoGo { index: u64 }
+    InfoScroll { dy: f32 }
+    /// From a heading in the details to the next, which `id` is, with the keyboard.
+    InfoStep { index: u64, id: ui.Id }
+    FactCopy { row: u64 }
+    FactDone
     Hover { x: f32, y: f32 }
     /// A click with Shift, which selects from the last one to here.
     PointOn { x: f32, y: f32 }
@@ -422,6 +441,8 @@ pub enum Msg {
     ClashStep { forward: bool }
     ClashTake { mine: bool, all: bool }
     Tip { text: str, x: f32, y: f32, w: f32, h: f32 }
+    /// One that shows over what it's about, where under it would cover the next row.
+    TipOver { text: str, x: f32, y: f32, w: f32, h: f32 }
     /// A name in a list, which waits each time: going down the list, nothing should jump about.
     NameTip { text: str, x: f32, y: f32, w: f32, h: f32 }
     TipOn
@@ -525,7 +546,7 @@ pub struct Web {
 pub enum WebAsk { Allow, Code, Reload, Answer { yes: bool }, Find { forward: bool }, StopFind }
 
 /// What the button under the mouse does. It shows once the mouse has rested there a moment.
-pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub shown: bool = false, pub spent: bool = false }
+pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub shown: bool = false, pub spent: bool = false, pub over: bool = false }
 
 pub struct State {
     pub tree: Tree = Tree {}
@@ -536,6 +557,10 @@ pub struct State {
     pub leaves: Vec<Leaf> = []
     /// What the pages are drawn from. Empty for a picture.
     pub doc: page.Doc = page.Doc {}
+    /// The words of a web page or an email that's read aloud, whether it was asked for them, and what's marked in it.
+    pub web_doc: page.Doc = page.Doc {}
+    pub web_asked: bool = false
+    pub web_lit: str = ""
     /// How far the pages are scrolled, in window units.
     pub scroll: f32 = 0.0
     /// How far a page wider than the view is moved left.
@@ -584,6 +609,20 @@ pub struct State {
     pub gone_fonts: Vec<str> = []
     /// The file `facts` are about, as it was then.
     pub facts_for: str = ""
+    pub facts_path: str = ""
+    /// The outline opens once the file is known to have one. True when a file without says so.
+    pub outline_asked: Option<bool> = .None
+    /// The pages as small pictures, which file they're of, and the page being read.
+    pub minis: Vec<Mini> = []
+    pub minis_for: str = ""
+    pub mini_here: Option<u64> = .None
+    pub by_look: bool = false
+    pub info_scroll: f32 = 0.0
+    /// The heading being read.
+    pub info_here: Option<u64> = .None
+    /// The row of the details that was just copied, and how many have been.
+    pub fact_copied: Option<u64> = .None
+    pub facts_copied: u64 = 0
     /// The link being pressed, until the mouse lets go of it.
     pub pressed: Option<str> = .None
     /// A Markdown file's headings, and its lines of code by page and height.
@@ -704,6 +743,12 @@ pub struct State {
     pub wrap_code: bool = false
     /// Which folders were open in each folder that's been listed, the last one first.
     pub folds: Vec<Folds> = []
+    /// The Word document has changes someone still has to accept or not, and the path of the one that shows them.
+    pub tracked: bool = false
+    /// What people left beside the text of a Word document, and the one that was picked.
+    pub comments: Vec<word.Comment> = []
+    pub comment_on: Option<u64> = .None
+    pub marked: str = ""
     /// Says what's missing when a file is too big to show whole.
     pub short: str = ""
     pub git: Git = Git {}
@@ -772,6 +817,10 @@ pub struct State {
     pub told: str = ""
     pub told_at: i64 = 0
     pub edit: Option<Edit> = .None
+    /// Other files with something unsaved on their pages, which is kept on the disk until they're open again.
+    pub kept_back: Vec<str> = []
+    /// The next of those is opened to be saved, on the way out.
+    pub save_next: bool = false
     /// Other files with unsaved edits.
     pub drafts: Vec<Draft> = []
     pub replace_with: str = ""
@@ -879,7 +928,8 @@ pub fn has_room(s: State) -> bool { pane_w(s) >= 760.0 }
 /// The page an HTML file makes shows beside its text while that's edited.
 pub fn web_beside(s: State) -> bool { s.web.is_some() && s.edit.is_some() && has_room(s) }
 
-pub fn info_shown(s: State) -> bool { s.right == .Details && s.folder.is_none() && !presenting(s) && s.path != "" }
+/// The details, the outline or the comments. A file without any has none to show, and the next one that has some does again.
+pub fn info_shown(s: State) -> bool { (s.right == .Details || s.right == .Outline && (s.facts.outline.len() > 0 || has_minis(s)) || s.right == .Comments && s.comments.len() > 0) && s.folder.is_none() && !presenting(s) && s.path != "" }
 
 /// An email no longer than a sheet of paper shows whole. A longer one is as wide as there's room for.
 priv fn letter_zoom(s: State, tall: f32) -> f32 {
@@ -896,7 +946,7 @@ pub fn shown_zoom(s: State) -> f32 {
     if s.code && !presenting(s) { return 1.0 }
     let w = (viewer_w(s) - lane(s) - 2.0 * MARGIN) / widest(s)
     let h = (clear_h(s) - 2.0 * MARGIN) / l.h
-    // One page by itself is seen whole. More are read by scrolling, as is text.
+    // One page by itself is seen whole. More are read by scrolling, as are text and a Word document of any length.
     if presenting(s) {
         let p = s.leaves[std.num.min(slide_at(s), s.leaves.len() - 1)]
         let pw = (s.win_w - 32.0) / p.w
@@ -904,7 +954,7 @@ pub fn shown_zoom(s: State) -> f32 {
         return if pw < ph { pw } else { ph }
     }
     // One that's far taller than it's wide, such as a screenshot of a whole web page, would be a strip.
-    let z = if s.leaves.len() == 1 && s.what != .Text && s.compare.is_none() && h < w && l.h <= l.w * 1.6 { h } else { w }
+    let z = if s.leaves.len() == 1 && s.what != .Text && s.what != .Word && s.compare.is_none() && h < w && l.h <= l.w * 1.6 { h } else { w }
     let most = if (s.what == .Picture) || (s.what == .Text) { 1.0 } else { 1.5 }
     if z > most { most } else if z < 0.02 { 0.02 } else { z }
 }
@@ -913,7 +963,7 @@ pub fn shown_zoom(s: State) -> f32 {
 pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - file_bar_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
 
 /// The line over a file that isn't all there.
-pub fn short_bar(s: State) -> f32 { if s.short == "" || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
+pub fn short_bar(s: State) -> f32 { if s.short == "" && !s.tracked && s.comments.is_empty() || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
 priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
@@ -996,6 +1046,7 @@ pub fn stay_inside(mut s: State) {
     let wide = content_w(s) - viewer_w(s)
     if s.scroll_x > wide { s.scroll_x = wide }
     if !(s.scroll_x > 0.0) { s.scroll_x = 0.0 }
+    follow_leads(mut s)
 }
 
 priv fn widest(s: State) -> f32 {
@@ -1117,6 +1168,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.side_on = p.clone()
                 s.todo.push(.OpenPath { path: p, how: How { step: true } })
             }
+            // Opened from outside, it has the window to itself, and its folder was never listed.
+            else if s.alone && s.path != "" && !s.looking && !is_copy(s, s.path) && s.coming is .None { s.todo.push(.StepAlone { forward: forward }) }
         }
         .Pick { folder } => s.todo.push(.Pick { folder: folder })
         .Reveal => { if s.path != "" { s.todo.push(.Reveal) } }
@@ -1224,6 +1277,11 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.git.flip = if s.git.flip == s.path { "" } else { s.path.clone() }
             s.todo.push(.Reload)
         }
+        .ShowTracked => {
+            if s.changed { s.toast = "Save or undo your changes first."; return }
+            s.marked = if s.marked == s.path { "" } else { s.path.clone() }
+            s.todo.push(.Reload)
+        }
         .OnlyChanged => s.todo.push(.Only { root: if s.git.only == "" { s.git.here.clone() } else { "" } })
         .WrapCode => {
             if s.edit.is_some() { on(mut s, .Edit { act: .Wrap }, mut cmds); return }
@@ -1252,7 +1310,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AloudPause => { if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a) } }
         .AloudStep { forward } => {
             if std.mem.take(mut s.aloud) is .Some(a) {
-                if forward { a.at += 1 } else { aloud_back(mut a, s) }
+                if forward { a.at += 1 } else { swap_words(mut s); aloud_back(mut a, s); swap_words(mut s) }
                 a.jump = true
                 s.aloud = .Some(move a)
             }
@@ -1283,6 +1341,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // Files with unsaved edits come first, after the open one, which isn't listed.
             let lately: Vec<str> = [s.path.clone()]
             for d in s.drafts { lately.push(d.path.clone()) }
+            for p in s.kept_back { lately.push(p.clone()) }
             for p in s.recent { if !lately.contains(p) { lately.push(p.clone()) } }
             // With no folder open yet, it's the open file's own that's looked through.
             s.quick = .Some(recent_quick(if s.tree.root == "" && s.path != "" { dir_name(s.path) } else { s.tree.root.clone() }, lately, s.tree.rules))
@@ -1402,7 +1461,15 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TabOn { back } => s.todo.push(.TabOn { back: back })
         .FocusOn { id } => { off_list(mut s); cmds.focus(id) }
         .ListOn => { s.keyboard = .List; let i = side_row(s) ?? 0; if i < s.tree.rows.len() { s.side_on = s.tree.rows[i].path.clone(); show_row(mut s, i) } }
-        .ByKey { act } => { let m: Msg = std.Box.get(act).clone(); on(mut s, move m, mut cmds); s.still = true; if take_menu(mut s) is .Some(m) { m.grows = false; s.over = .Menu(move m); first_on(mut s) } }
+        .ByKey { act } => {
+            let m: Msg = std.Box.get(act).clone()
+            let writes = m is .Pdf { act: .Pick { tool: .Text } }
+            on(mut s, move m, mut cmds)
+            // There's no spot to click from the keyboard.
+            if writes && s.pdf.on { write_in_middle(mut s); refocus(s, mut cmds) }
+            s.still = true
+            if take_menu(mut s) is .Some(m) { m.grows = false; s.over = .Menu(move m); first_on(mut s) }
+        }
         .TurnSeen => { s.turn_seen = true; on(mut s, .Turn { right: true }, mut cmds) }
         .Space => {
             if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a); return }
@@ -1508,7 +1575,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.tip = .None
             leave_folder(mut s)
             let_go(mut s)
-            if can_change(s) && !s.pdf.on { pdf_act(mut s, .Open) }
+            if can_change(s) && !s.pdf.on && !marking(s) { pdf_act(mut s, .Open) }
             s.pdf.tool = .Text
             s.tool = after_pad(s)
             s.pad_kept = .None
@@ -1604,6 +1671,9 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ClashTake { mine, all } => s.todo.push(.Settle { mine: mine, all: all })
+        .TipOver { .. } if s.fact_copied.is_some() => {}
+        .TipOver { text, x, y, w, h } => { on(mut s, .Tip { text: text.clone(), x: x, y: y, w: w, h: h }, mut cmds); if std.mem.take(mut s.tip) is .Some(t) { t.over = true; s.tip = .Some(move t) } }
+        .Tip { .. } if s.fact_copied.is_some() => {}
         .Tip { text, x, y, w, h } => {
             // Going from one to the next, the next shows at once.
             let warm = match s.tip { .Some(t) => t.shown, .None => false }
@@ -1612,11 +1682,14 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NameTip { text, x, y, w, h } => s.tip = .Some(Tip { text: text.clone(), x: x, y: y, w: w, h: h })
         .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = !t.spent; s.tip = .Some(move t) } }
         .TipOff => s.tip = .None
-        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Pins => s.pins_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
+        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Details => s.info_scroll, .Pins => s.pins_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
         .ThumbMove { what, dy } => {
             if what == .Side {
                 s.side_scroll = s.thumb_from + thumb_scroll(list_h(s), side_long(s), dy)
                 settle_side(mut s)
+            } else if what == .Details {
+                s.info_scroll = s.thumb_from + thumb_scroll(info_h(s), info_long(s), dy)
+                settle_info(mut s)
             } else if what == .Pins {
                 s.pins_scroll = s.thumb_from + thumb_scroll(pins_room(s), pins_long(s), dy)
                 settle_side(mut s)
@@ -1643,7 +1716,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .UpdateGo => {
             s.sheet = .None
             if s.update is .Out { .. } { ask_link(mut s, RELEASES); return }
-            if s.changed || s.drafts.len() > 0 { s.toast = "Save your changes first, then update."; return }
+            if s.changed || s.drafts.len() + s.kept_back.len() > 0 { s.toast = "Save your changes first, then update."; return }
             s.todo.push(.UpdateGo)
         }
         .ShowLog => s.todo.push(.ShowLog)
@@ -1711,6 +1784,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Rest => { if s.controls is .Shown { left } { if s.over is .None { s.controls = if left > 1 { .Shown { left: left - 1 } } else { .Hidden } } } }
         .EditAsk => { if shows(s) == .Editor || can_edit(s) || can_change(s) { on(mut s, .EditToggle, mut cmds) } else if !(shows(s) is .Folder | .Presentation | .Comparison | .Nothing) { s.toast = "This kind of file can't be edited." } }
+        // What's a PDF already isn't drawn anew: a copy keeps its links, its form and what was in it.
+        .Export if can_change(s) => s.todo.push(.SaveCopy)
         .Export => { if s.doc.pages.len() > 0 || s.table.is_some() || s.web.is_some() { s.todo.push(.Export) } }
         .InfoGo { index } => {
             if index >= s.facts.outline.len() { return }
@@ -1718,8 +1793,15 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let down = s.facts.outline[index].down
             if page >= s.leaves.len() { return }
             s.scroll = top_of(s, page) + down.to_f32() * shown_zoom(s) * 4.0 / 3.0 - rim(s)
+            // What was clicked stays under the mouse.
+            let was = s.info_scroll
             settle(mut s)
+            s.info_scroll = was
         }
+        .InfoScroll { dy } => { s.tip = .None; s.info_scroll += dy; settle_info(mut s) }
+        .InfoStep { index, id } => { show_lead(mut s, index, 0.0); cmds.focus(id) }
+        .FactCopy { row } => { let f = facts_of(s); if row < f.len() { s.todo.push(.CopyFact { row: row, text: f[row].value.clone() }) } }
+        .FactDone => { s.fact_copied = .None; if s.tip is .Some(t) { if t.text == COPIED { s.tip = .None } } }
         .Hover { x, y } => {
             s.pointer = pointer_at(s, x, y)
             point_agents(mut s, x, y)
@@ -1727,6 +1809,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if page_under(s, x, y) is .Some(at) {
                 if s.pdf.on { let i = at.0; let px = at.1; let py = at.2; hover_pdf(mut s, i, px, py) }
                 for n in s.notes { if n.0 == at.0 && at.1 >= n.1.x && at.1 <= n.1.x + n.1.w && at.2 >= n.1.y && at.2 <= n.1.y + n.1.h { s.noted = .Some((n.2.clone(), x, y)) } }
+                if s.comments.len() > 0 { if comment_at(s, at.0, at.1, at.2) is .Some(k) { s.noted = .Some((comment_words(s, k), x, y)) } }
             }
         }
         .PadPoint { x, y, down } => {
@@ -1815,7 +1898,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Close => {
             // It isn't known yet whether that worked.
             if s.saving is .Some(c) && !c.print { s.quit_after = true; s.toast = "Closing once ${base_name(c.to)} is saved."; return }
-            if !s.changed && s.drafts.is_empty() { s.quitting = true; return }
+            if !s.changed && s.drafts.is_empty() && s.kept_back.is_empty() { s.quitting = true; return }
             s.quick = .None
             s.pad_kept = take_pad(mut s)
             s.over = .Leave(.Quit)
@@ -1829,7 +1912,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.grain = .Letter
             pull_to(mut s, x, y)
         }
-        .Pointer { over } => s.pointer = over
+        .Pointer { over } => { s.pointer = over; s.noted = .None }
         .PressAt { x, y, ctrl, shift, clicks } => press(mut s, x, y, ctrl, shift, clicks)
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
@@ -2004,11 +2087,25 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             into_box(mut s)
             cmds.focus(page_field())
         }
+        .PageClick => { on(mut s, .GoPageAsk, mut cmds); if s.right != .Outline { s.outline_asked = .Some(false) } }
+        .Outline => { if has_outline(s) { if s.right == .Outline && info_shown(s) { shut_right(mut s); settle(mut s) } else { s.outline_asked = .Some(true) } } }
+        .Comments => { if s.comments.len() > 0 { if s.right == .Comments && info_shown(s) { shut_right(mut s) } else { s.comment_on = .None; open_right(mut s, .Comments) }; settle(mut s) } }
+        .ByLook { on } => { if s.by_look != on { s.by_look = on; s.info_scroll = 0.0; s.info_here = .None; s.mini_here = .None; settle(mut s) } }
+        .MiniGo { page } => {
+            if page >= s.leaves.len() { return }
+            s.scroll = top_of(s, page) - rim(s)
+            // What was clicked stays under the mouse.
+            let was = s.info_scroll
+            settle(mut s)
+            s.info_scroll = was
+        }
+        .CommentGo { index } => go_to_comment(mut s, index)
         .GoPageText { text } => s.paging = .Some(text.clone())
         .FindClose => { s.find = .None; if s.edit.is_some() { on(mut s, .EditFocus, mut cmds) }; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
         .MarkUp => {
             if !s.signable || s.edit.is_some() || presenting(s) { return }
             s.tip = .None
+            if marking(s) && s.changed { let_go(mut s); s.over = .Leave(.Done { path: s.path.clone() }); return }
             s.tool = if marking(s) { .None } else { .Ready }
             s.keyboard = .Page
             let_go(mut s)
@@ -2179,11 +2276,11 @@ priv fn escape_page(mut s: State, mut cmds: ui.Cmds<Msg>) {
     else if s.paging.is_some() { s.paging = .None }
     else if s.clip.is_some() { s.todo.push(.ClipDo { ask: .Shut }) }
     else if escape_pdf(mut s) {}
-    else if marking(s) { on(mut s, .MarkUp, mut cmds) }
+    else if marking(s) { leave_tools(mut s) }
     else if s.aloud.is_some() { stop_aloud(mut s) }
     else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
     else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
-    else if s.right == .Details { shut_right(mut s) }
+    else if s.right == .Details || (s.right == .Outline || s.right == .Comments) && info_shown(s) { shut_right(mut s) }
     else if panel_shown(s) { close_said(mut s) }
     else if s.table is .Some(t) {
         if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
@@ -2242,9 +2339,10 @@ pub fn show_presented(mut s: State) {
 /// A menu or a dialog is open, and everything behind it waits.
 /// Where to go once unsaved work has been seen to.
 @derive(Eq, Show)
-pub enum Next { Quit, Close, Pages, Open { path: str, how: How = How {} } }
+/// `Done` is with editing or signing.
+pub enum Next { Quit, Close, Pages, Done { path: str }, Open { path: str, how: How = How {} } }
 
-pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFile, .Pages => .PagesShut, .Open { path, how } => .OpenPath { path: path.clone(), how: how.clone() } } }
+pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFile, .Pages => .PagesShut, .Done { path } => .OpenPath { path: path.clone() }, .Open { path, how } => .OpenPath { path: path.clone(), how: how.clone() } } }
 
 /// What fills the screen. A page or slide is presented one at a time, and a video shows its controls
 /// while the mouse has moved lately. `full` is for a window that filled the screen before. The window follows
@@ -2311,7 +2409,7 @@ pub enum Coming { None, File { path: str, how: How = How {} }, Unpack { from: st
 pub enum Put { Window, Beside, Slide { page: u64, at: page.Link } }
 
 /// Whether this comes from time passing or the mouse moving, and not from something the user did.
-pub fn by_itself(m: Msg) -> bool { m is .Tick | .Tip { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
+pub fn by_itself(m: Msg) -> bool { m is .Tick | .FactDone | .Tip { .. } | .TipOver { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
 
 /// A tooltip goes with the first click or key, and stays away until the mouse has left its button.
 /// The button may be gone by then, and would never say so.
@@ -2350,13 +2448,15 @@ pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.over is .Sign(_)) { return
 
 /// One at a time, all in the same place. `Row` is the row of a sheet that's being read, whose number the table has.
 @derive(Copy, Eq, Show)
-pub enum Right { None, Details, Agents, Row }
+pub enum Right { None, Details, Outline, Comments, Agents, Row }
 
 /// Takes the place of what was there. The row that was being read is let go of.
 pub fn shut_right(mut s: State) { s.went = s.right; s.right = .None }
 
 pub fn open_right(mut s: State, what: Right) {
     s.right = what
+    s.info_scroll = 0.0
+    s.info_here = .None
     if what == .Row { return }
     if std.mem.take(mut s.table) is .Some(t) { if t.row.is_some() { t.row = .None; t.said_for = .None; t.rev += 1 }; s.table = .Some(move t) }
 }

@@ -1,0 +1,41 @@
+namespace paperview
+
+priv fn picked(pages: u64) -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/a.pdf" }
+    for i in 0..pages { let w: f32 = if i % 7 == 3 { 1056.0 } else { 816.0 }; s.leaves.push(Leaf { w: w, h: 1872.0 - w }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    send(mut s, .PageClick)
+    open_outline(mut s)
+    tidy_minis(mut s)
+    s
+}
+
+test "the pages follow what's read, are made from the top of what shows, and stay put when one is clicked" {
+    let s = picked(300)
+    assert info_shown(s) && as_minis(s) && s.minis.len() == 300 && next_mini(s) == .Some(0)
+    s.minis[0].asked = true
+    assert next_mini(s) == .Some(1)
+    send(mut s, .Scroll { dy: 1000000000.0 })
+    let (first, end, _) = minis_in_view(s)
+    assert end == mini_rows(s) && next_mini(s) == .Some(first * 2)
+    send(mut s, .InfoScroll { dy: -3000.0 })
+    let was = s.info_scroll
+    let (row, _, _) = minis_in_view(s)
+    send(mut s, .MiniGo { page: row * 2 + 2 })
+    assert middle_page(s) == row * 2 + 2 && s.info_scroll == was
+}
+
+test "headings and pages are two views of one panel, and its small pictures go with it" {
+    let s = picked(9)
+    let found = Info {}
+    found.outline.push(Lead { title: "One", depth: 0, page: 0, down: 0.0 })
+    take_facts(mut s, move found)
+    assert !as_minis(s)
+    tidy_minis(mut s)
+    assert s.minis.is_empty()
+    send(mut s, .ByLook { on: true })
+    tidy_minis(mut s)
+    assert as_minis(s) && s.minis.len() == 9
+    send(mut s, .Outline)
+    tidy_minis(mut s)
+    assert s.right == .None && s.minis.is_empty() && next_mini(s).is_none()
+}

@@ -225,7 +225,7 @@ pub fn Desk.open_sheet(mut d: Desk, mut s: State, move bytes: Vec<u8>, ext: str)
 pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { std.sys.Fs } fails { word.Error } {
     d.list_fonts()
     let book = layout.Book.new(d.library.clone())
-    let w = provide { DiskFonts } { word.open(move bytes, mut book)? }
+    let w = provide { DiskFonts } { word.open_marked(move bytes, s.marked == s.path, mut book)? }
     for p in w.pages.pages { d.lay(mut s, p.w, p.h) }
     s.doc = move w.pages
     d.starts = move w.starts
@@ -233,6 +233,8 @@ pub fn Desk.open_word(mut d: Desk, mut s: State, move bytes: Vec<u8>) needs { st
     for p in w.places { s.places.push((p.0.clone(), p.1.to_u64(), p.2)) }
     d.pictures = move w.pictures
     if w.left_out { s.short = "Part of this document is a web page inside it, which isn't shown." }
+    s.tracked = w.tracked
+    s.comments = move w.comments
     s.what = .Word
     s.signable = true
     d.book_in(move book)
@@ -1221,6 +1223,7 @@ pub fn Desk.copy_of(mut d: Desk, mut s: State, now: i64) -> Vec<u8> needs { std.
     if d.pdf.is_some() {
         let original = std.sys.Fs.read(s.path)?
         let items = pdf_items(s.stamps)
+        if items.is_empty() && s.pdf.fills.is_empty() && s.turn == 0 { return original }
         d.fonts_like(s.stamps)
         if std.mem.take(mut d.pdf) is .Some(f) { let more = pdfsave.fonts_for(mut f, items.view_of()); f.forget(); d.pdf = .Some(move f); d.want_typed(more) }
         let none = paint.Faces.new()

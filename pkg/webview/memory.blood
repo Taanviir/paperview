@@ -10,6 +10,10 @@ priv struct Open {
     links: Vec<str> = []
     files: Vec<str> = []
     keys: Vec<Key> = []
+    /// What the next script that's asked for something says.
+    says: str = ""
+    answer: Option<str> = .None
+    ran: str = ""
 }
 
 priv struct Desk {
@@ -25,6 +29,8 @@ pub service MemoryPages {
     fn click(handle: Handle, url: str, user: bool) fails { Error }
     fn press(handle: Handle, key: Key) fails { Error }
     fn is_visible(handle: Handle) -> bool fails { Error }
+    fn say(handle: Handle, text: str) fails { Error }
+    fn last_script(handle: Handle) -> str fails { Error }
 }
 
 priv fn spot(desk: Desk, handle: Handle) -> u64 fails { Error } {
@@ -55,6 +61,18 @@ pub layer Host.Memory: Host, MemoryPages {
     }
 
     fn is_visible(handle: Handle) -> bool fails { Error } { desk.with_mutex { mut d => d.pages[spot(d, handle)?].visible } }
+
+    fn say(handle: Handle, text: str) fails { Error } { desk.with_mutex { mut d => d.pages[spot(d, handle)?].says = text.clone() } }
+    fn last_script(handle: Handle) -> str fails { Error } { desk.with_mutex { mut d => d.pages[spot(d, handle)?].ran.clone() } }
+
+    fn run(handle: Handle, script: str, keep: bool) fails { Error } {
+        desk.with_mutex { mut d =>
+            let i = spot(d, handle)?
+            d.pages[i].ran = script.clone()
+            if keep { d.pages[i].answer = .Some(d.pages[i].says.clone()) }
+        }
+    }
+    fn take_answer(handle: Handle) -> Option<str> fails { Error } { desk.with_mutex { mut d => let i = spot(d, handle)?; std.mem.take(mut d.pages[i].answer) } }
 
     fn available() -> bool { true }
 

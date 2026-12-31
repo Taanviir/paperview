@@ -1,0 +1,38 @@
+namespace paperview
+
+priv fn talked_about() -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/a.docx", what: .Word }
+    for _ in 0..9u64 { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    s.comments = [
+        word.Comment { author: "Ana", date: "2024-03-05T10:20:30Z", text: "Is this right?", page: 0, y: 100.0, spots: [(0, 72.0, 100.0, 60.0, 14.0)] }
+        word.Comment { author: "Ben", text: "Yes.", reply: true, page: 0, y: 100.0 }
+        word.Comment { text: "A longer one. ".repeat(20), page: 7, y: 300.0, spots: [(7, 72.0, 300.0, 60.0, 14.0)] }
+    ]
+    s
+}
+
+test "a Word document says it has comments, and lists them at the right" {
+    let s = talked_about()
+    assert short_bar(s) > 0.0 && short_text(s) == "This document has 3 comments."
+    send(mut s, .Comments)
+    assert s.right == .Comments && info_shown(s) && info_room(s) > 0.0
+    send(mut s, .CommentGo { index: 2 })
+    assert middle_page(s) == 7 && s.comment_on == .Some(2)
+    let was = s.scroll
+    send(mut s, .CommentGo { index: 2 })
+    assert s.scroll == was
+    send(mut s, .Escape)
+    assert s.right == .None
+    s.tracked = true
+    assert short_text(s) == "This document has tracked changes and 3 comments."
+}
+
+test "the mouse over commented words shows what was said, and the answers" {
+    let s = talked_about()
+    assert comment_at(s, 0, 100.0, 107.0) == .Some(0) && comment_at(s, 0, 300.0, 107.0).is_none() && comment_at(s, 1, 100.0, 107.0).is_none()
+    assert comment_words(s, 0) == "Ana: Is this right?\nBen: Yes."
+    assert comment_words(s, 2).starts_with("Someone: A longer one.")
+    s.noted = .Some(("Ana: Is this right?", 1.0, 1.0))
+    send(mut s, .Pointer { over: .Arrow })
+    assert s.noted.is_none()
+}

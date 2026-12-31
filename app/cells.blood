@@ -275,6 +275,16 @@ priv fn where_from(mut t: Table, mut info: TableInfo, row: u64, col: u64) {
     else if first_away is .Some(r) { info.away = .Some(Away { of: r.clone() }) }
 }
 
+/// Such as "B2, Jan, 2000", or "B2 to B4".
+priv fn spoken_cells(t: Table, b: (u64, u64, u64, u64)) -> str {
+    let from = cell_name(b.1, .Some(b.0))
+    if !one_cell(b) { return "$from to ${cell_name(b.3, .Some(b.2))}" }
+    let text = tidy(text_in(t.sheet, b.0, b.1))
+    let head = head_of(t, b.1)
+    let named = head != "" && !head.starts_with("Column ") && head != text
+    "$from, ${if named { "$head, " } else { "" }}${if text == "" { "empty" } else { text }}"
+}
+
 /// Fills the bar under the sheet when what's picked has changed.
 pub fn Desk.say_cells(mut d: Desk, mut s: State) -> bool {
     let .Some(t) = d.table else { return false }
@@ -288,6 +298,7 @@ pub fn Desk.say_cells(mut d: Desk, mut s: State) -> bool {
     info.offers.clear()
     info.lit.clear()
     info.away = .None
+    info.spoken = match info.sel { .Some(b) => spoken_cells(t, b), .None => "" }
     if info.sel is .Some(b) {
         if info.row.is_some() {} else if one_cell(b) { info.offers = offers_of(t, b.0, b.1) } else { info.says = totals(t, b) }
     } else if t.only.len() > 0 {

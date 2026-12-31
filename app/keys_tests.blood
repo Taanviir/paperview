@@ -115,6 +115,11 @@ test "edit, print and export each have a key of their own" {
     assert s.todo == [Todo.Print]
     s.todo.clear()
     tap(mut s, .Char { ch: 's' }, ui.Mods { cmd: true, shift: true })
+    // A PDF is copied as it is, and drawn anew only when it's locked.
+    assert s.todo == [Todo.SaveCopy]
+    s.todo.clear()
+    s.locked = true
+    tap(mut s, .Char { ch: 's' }, ui.Mods { cmd: true, shift: true })
     assert s.todo == [Todo.Export]
 }
 
@@ -138,4 +143,20 @@ test "typing over the cards searches, also in another script" {
         tap(mut s, .Char { ch: ch }, ui.Mods { shift: shift })
         assert match s.quick { .Some(q) => q.query == want, .None => false }
     }
+}
+
+test "a file opened from outside goes on to the next in its folder, without the list" {
+    let s = reading()
+    s.tree.rows.clear()
+    s.alone = true
+    send(mut s, .StepFile { forward: true })
+    assert s.todo == [Todo.StepAlone { forward: true }] && s.alone
+    s.todo.clear()
+    s.what = .Picture
+    send(mut s, .Arrow { right: false })
+    assert s.todo == [Todo.StepAlone { forward: false }]
+    s.todo.clear()
+    s.alone = false
+    send(mut s, .StepFile { forward: true })
+    assert s.todo.is_empty()
 }

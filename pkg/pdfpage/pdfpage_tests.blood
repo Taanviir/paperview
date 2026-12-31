@@ -742,3 +742,38 @@ test "a pattern of tiles a point wide is as light as its shapes make it" {
         }
     }
 }
+
+test "a page's pictures can't claim more than it may read, and real ones never get near that" {
+    let f = File.blank([])
+    // 400 megapixels in a few bytes, as a clever file has it: the first ones are read, and no page has them all.
+    let read: u64 = 0
+    for _ in 0..100u64 { if f.may_read(400_000_000, 400) { read += 1 } }
+    assert read == 2
+    // 200 scans of 35 megapixels, each of 600 KB.
+    f.reads = MAX_PAGE_READ
+    for _ in 0..200u64 { assert f.may_read(35_000_000, 600_000) }
+}
+
+test "the pictures a page keeps get smaller before they take all the memory" {
+    let f = File.blank([])
+    let kept: u64 = 0
+    for i in 0..2000u64 {
+        let most = f.most()
+        if i < 6 { assert most == MAX_PIXELS }
+        kept += most
+        f.room -= std.num.min(f.room, most)
+    }
+    assert kept < MAX_PAGE_KEPT + 2000 * 4096
+}
+
+test "a small picture among huge claims still shows" {
+    provide { std.tasks.PoolTasks } {
+        let body = small("/XObject<</A 5 0 R/B 6 0 R>>", stream(4, "", "q 20 0 0 20 0 0 cm /A Do Q q 2 0 0 2 0 0 cm /B Do Q"))
+        body.push(stream(5, "/Subtype/Image/Width 4294967295/Height 4294967295/BitsPerComponent 1/ColorSpace/DeviceGray/Filter/JBIG2Decode", "xx"))
+        body.push(stream(6, "/Subtype/Image/Width 2/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray/Filter/AHx", "00FF>"))
+        let f = File.open(std.bytes.of_str(body), "")?
+        let doc = page.Doc {}
+        let _ = f.page(0, mut doc)?
+        assert doc.images.len() == 1 && doc.images[0].w == 2
+    }
+}

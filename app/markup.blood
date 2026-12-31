@@ -45,6 +45,8 @@ pub struct Filled { pub field: u64, pub value: Vec<str> }
 pub struct PdfEdit {
     pub on: bool = false
     pub tool: PdfTool = .Text
+    /// The words being typed were begun from the keyboard.
+    pub by_key: bool = false
     /// What the two buttons with a menu do.
     pub marker: MarkHow = .Highlight
     pub shape: PdfTool = .Box
@@ -413,10 +415,18 @@ priv fn write_at(mut s: State, i: u64, x: f64, y: f64) {
     type_on(mut s, k, .None, .None)
 }
 
+/// Words in the middle of what's in view, ready to be typed.
+fn write_in_middle(mut s: State) {
+    let .Some((i, x, y)) = page_under(s, viewer_w(s) / 2.0, viewer_h(s) / 2.0) else { return }
+    write_at(mut s, i, x, y)
+    s.pdf.by_key = true
+}
+
 /// A press on a page while the PDF is being edited. True when it's been used.
 pub fn press_pdf(mut s: State, i: u64, x: f64, y: f64, clicks: u32) -> bool {
     s.on_field = .None
     s.pdf.sizing = .None
+    s.pdf.by_key = false
     // A tool that's dragged starts something new wherever it's pressed.
     let hit = if s.pdf.on && is_dragged(s.pdf.tool) { Option<Held>.None } else { grab(s, i, x, y) }
     if hit is .Some(h) && h.grip != .Move { s.pdf.again = false; s.pdf.key = ""; return false }
@@ -691,12 +701,8 @@ pub fn pdf_act(mut s: State, act: PdfAct) {
         }
         .Shut => {
             let_go(mut s)
-            if s.changed && s.pdf.on { s.toast = "Not saved yet. Save makes a copy with your changes." }
-            s.pdf.on = false
-            s.pdf.tool = .Text
-            s.pdf.over = .None
-            s.pdf.swap = .None
-            s.tool = .None
+            if s.changed && s.pdf.on { s.over = .Leave(.Done { path: s.path.clone() }); return }
+            put_tools_away(mut s)
         }
         .Pick { tool } => {
             let_go(mut s)
@@ -740,10 +746,32 @@ pub fn escape_pdf(mut s: State) -> bool {
         if stamp_with(s, d.id) is .Some(k) { drop_quietly(mut s, k); drop_last_past(mut s); s.changed = s.stamps.len() + s.pdf.fills.len() > 0 }
         return true
     }
+    // Words begun from the keyboard stay picked, so the arrows can move them.
+    if std.mem.take(mut s.pdf.by_key) && s.pdf.typing is .Some(t) {
+        let id = t.id
+        let_go(mut s)
+        s.picked = stamp_with(s, id)
+        return true
+    }
     if is_typing(s) || s.picked.is_some() || s.on_field.is_some() { let_go(mut s); return true }
     if !s.pdf.on { return false }
-    if s.pdf.swap.is_some() { s.pdf.swap = .None } else if s.pdf.tool != .Text { s.pdf.tool = .Text } else { pdf_act(mut s, .Shut) }
+    if s.pdf.swap.is_some() { s.pdf.swap = .None } else if s.pdf.tool != .Text { s.pdf.tool = .Text } else { leave_tools(mut s) }
     true
+}
+
+pub fn put_tools_away(mut s: State) {
+    let_go(mut s)
+    s.pdf.on = false
+    s.pdf.tool = .Text
+    s.pdf.over = .None
+    s.pdf.swap = .None
+    s.tool = .None
+}
+
+/// With Escape, which always leads out: a question would only come back with the next press.
+pub fn leave_tools(mut s: State) {
+    put_tools_away(mut s)
+    if s.changed { s.toast = "Not saved yet. ${save_label(s)} keeps your changes." }
 }
 
 /// Nothing came of the change that was about to be made.
@@ -789,5 +817,5 @@ pub fn copy_word(s: State) -> str {
     let signed = false
     let edited = false
     for t in s.stamps { if t.kind is .Signature { signed = true } else { edited = true } }
-    if edited { "(edited)" } else if signed { "(signed)" } else if s.pdf.fills.len() > 0 { "(filled)" } else { "(turned)" }
+    if edited { "(edited)" } else if signed { "(signed)" } else if s.pdf.fills.len() > 0 { "(filled)" } else if s.turn > 0 { "(turned)" } else { "(copy)" }
 }

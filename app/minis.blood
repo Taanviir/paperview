@@ -1,0 +1,106 @@
+/// The pages of a document as small pictures, two beside each other, in the panel the outline is in.
+namespace paperview
+
+/// A page as a small picture. `asked` is when it's on its way or can't be drawn.
+pub struct Mini { pub image: ui.ImageId = ui.ImageId.none(), pub asked: bool = false }
+
+priv const MINI_W: f32 = 122.0
+priv const MINI_GAP: f32 = 14.0
+priv const MINI_NAME: f32 = 26.0
+/// Rows out of sight that keep their pictures.
+priv const NEAR_ROWS: u64 = 40
+
+/// Whether the open file has pages to choose from.
+pub fn has_minis(s: State) -> bool { s.leaves.len() > 1 && s.doc.pages.len() == s.leaves.len() && (s.what == .Pages || s.what == .Word || s.what == .Slides) }
+
+/// The panel has the pages in it now and not the headings.
+pub fn as_minis(s: State) -> bool { has_minis(s) && (s.by_look || s.facts.outline.is_empty()) }
+
+priv fn mini_h(s: State, i: u64) -> f32 { let l = s.leaves[i]; (MINI_W * std.f32.clamp(l.h / std.f32.max(l.w, 1.0), 0.2, 2.2)).round() }
+
+fn mini_row_h(s: State, row: u64) -> f32 { let i = row * 2; (if i + 1 < s.leaves.len() { std.f32.max(mini_h(s, i), mini_h(s, i + 1)) } else { mini_h(s, i) }) + MINI_NAME }
+
+fn mini_rows(s: State) -> u64 { (s.leaves.len() + 1) / 2 }
+
+pub fn mini_top(s: State, row: u64) -> f32 {
+    let y: f32 = 4.0
+    for k in 0..std.num.min(row, mini_rows(s)) { y += mini_row_h(s, k) }
+    y
+}
+
+/// The rows in view, and where the first of them starts.
+fn minis_in_view(s: State) -> (u64, u64, f32) {
+    let n = mini_rows(s)
+    let first: u64 = 0
+    let top: f32 = 4.0
+    while first < n && top + mini_row_h(s, first) < s.info_scroll { top += mini_row_h(s, first); first += 1 }
+    let end = first
+    let y = top
+    while end < n && y < s.info_scroll + info_h(s) { y += mini_row_h(s, end); end += 1 }
+    (first, end, top)
+}
+
+/// Keeps the page being read in view, once it's another one.
+pub fn follow_minis(mut s: State) {
+    let here = middle_page(s)
+    if s.mini_here == .Some(here) { settle_info(mut s); return }
+    s.mini_here = .Some(here)
+    let y = mini_top(s, here / 2)
+    let h = mini_row_h(s, here / 2)
+    if y - 8.0 < s.info_scroll { s.info_scroll = y - 8.0 }
+    if y + h + 8.0 > s.info_scroll + info_h(s) { s.info_scroll = y + h + 8.0 - info_h(s) }
+    settle_info(mut s)
+}
+
+/// The next page to make a small picture of, from the top of what shows.
+pub fn next_mini(s: State) -> Option<u64> {
+    if !info_shown(s) || s.right != .Outline || !as_minis(s) || s.minis.len() != s.leaves.len() { return .None }
+    let (first, end, _) = minis_in_view(s)
+    for i in first * 2..std.num.min((end + 1) * 2, s.leaves.len()) { if s.minis[i].image.is_none() && !s.minis[i].asked { return .Some(i) } }
+    .None
+}
+
+pub fn mini_sharp(s: State, i: u64) -> f32 { (MINI_W * s.scale - 0.02) / std.f32.max(s.leaves[i].w, 1.0) }
+
+/// Lets go of all of them when they're of another file or another turn, and of those far from what shows.
+pub fn tidy_minis(mut s: State) {
+    let mine = if as_minis(s) && s.right == .Outline { "${s.path} ${s.seen} ${s.turn} ${s.leaves.len()} ${s.scale}" } else { "" }
+    if mine != s.minis_for {
+        for m in s.minis { if !m.image.is_none() { s.loose.push(m.image) } }
+        s.minis = if mine == "" { [] } else { [Mini {} for _ in 0..s.leaves.len()] }
+        s.minis_for = mine.clone()
+        s.mini_here = .None
+        if mine != "" { follow_minis(mut s) }
+        return
+    }
+    if s.minis.len() < NEAR_ROWS * 4 { return }
+    let (first, end, _) = minis_in_view(s)
+    for i in 0..s.minis.len() {
+        if (i / 2 + NEAR_ROWS < first || i / 2 > end + NEAR_ROWS) && !s.minis[i].image.is_none() { s.loose.push(s.minis[i].image); s.minis[i] = Mini {} }
+    }
+}
+
+fn mini_list(s: State, mut v: ui.View<Msg>, l: Look) {
+    let (first, end, top) = minis_in_view(s)
+    let left = (info_w(s) - 1.0 - 2.0 * MINI_W - MINI_GAP) / 2.0
+    let here = middle_page(s)
+    v.list("pages", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, ui.ListAt { first: first, end: end, anchor: first, top: snap(s, top - s.info_scroll), sticky: .None, count: mini_rows(s) }) { mut v =>
+        for r in first..end {
+            let h = mini_row_h(s, r)
+            v.row_ix(r, ui.Box { h: .Fixed { pt: h }, gap: MINI_GAP, pad: ui.Insets { left: left } }) { mut v =>
+                for i in r * 2..std.num.min(r * 2 + 2, s.leaves.len()) {
+                    let on = i == here
+                    let tall = mini_h(s, i)
+                    act(mut v, "", .Some(i), "Page ${i + 1}", .One { on: on }, true, ui.Box { w: .Fixed { pt: MINI_W }, h: .Fixed { pt: h } }, ui.Style { radius: 4.0 }, .MiniGo { page: i }) { mut v =>
+                        v.stack("p", ui.Box { w: .Fixed { pt: MINI_W }, h: .Fixed { pt: tall }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 2.0, clip_children: true }) }) { mut v =>
+                            if i < s.minis.len() && !s.minis[i].image.is_none() { v.image("i", ui.Size { w: MINI_W, h: tall }, s.minis[i].image) }
+                            // Over the picture, which would hide the page's own edge.
+                            v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border: .Some(if on { l.accent } else { l.line }), border_w: if on { 2.0 } else { 1.0 }, radius: 2.0 }) })
+                        }
+                        v.row("n", ui.Box { h: .Fixed { pt: MINI_NAME - 6.0 }, align: .Center, justify: .Center }) { mut v => v.text("t", "${i + 1}", text_of_size(mut v, 12.0, if on { l.accent } else { l.muted })) }
+                    }
+                }
+            }
+        }
+    }
+}

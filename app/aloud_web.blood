@@ -1,0 +1,160 @@
+/// Reading web pages and emails aloud. The page gives its words, a paragraph at a time, and shows the sentence being read.
+namespace paperview
+
+/// Between paragraphs, and after the number of the first one in view.
+priv const BREAK: str = "\u{1}"
+
+/// Gathers what a reader sees, letter by letter with its place, so that any part of it can be marked later. Nothing of
+/// this changes the page.
+priv const GATHER: str = r"(root => {
+  const all = [], most = 100000, skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG|MATH|NAV|BUTTON|SELECT|TEXTAREA|INPUT|IFRAME|OBJECT|VIDEO|AUDIO|CANVAS)$/i;
+  let now = null, n = 0;
+  const put = node => {
+    const t = node.data;
+    for (let i = 0; i < t.length && n < most; i++) {
+      const c = t.charCodeAt(i) <= 32 || t[i] === '\u00a0' ? ' ' : t[i];
+      if (!now) { if (c === ' ') continue; now = { text: '', at: [] }; all.push(now); }
+      if (c === ' ' && now.text.endsWith(' ')) continue;
+      now.text += c; now.at.push([node, i]); n++;
+    }
+  };
+  const walk = el => {
+    for (const c of (el.shadowRoot || el).childNodes) {
+      if (n >= most) return;
+      if (c.nodeType === 3) { put(c); continue; }
+      if (c.nodeType !== 1 || skip.test(c.tagName) || c.getAttribute('aria-hidden') === 'true') continue;
+      if (c.tagName === 'BR') { now = null; continue; }
+      const s = getComputedStyle(c);
+      if (s.display === 'none' || s.visibility === 'hidden') continue;
+      const block = !/^(inline|contents|ruby)/.test(s.display);
+      if (block) now = null;
+      walk(c);
+      if (block) now = null;
+    }
+  };
+  if (root) walk(root);
+  let first = 0;
+  while (first < all.length) {
+    const p = all[first].at, r = new Range(), last = p[p.length - 1];
+    r.setStart(last[0], last[1]); r.setEnd(last[0], last[1] + 1);
+    if (r.getBoundingClientRect().bottom > 4) break;
+    first++;
+  }
+  window.__paperview = all;
+  return [first, ...all.map(p => p.text)].join('\u0001');
+})"
+
+/// Marks a sentence and a word of it, and brings the sentence into view when it's a new one.
+priv const MARK: str = r"((line, word, go) => {
+  const all = window.__paperview, C = CSS.highlights;
+  if (!C) return;
+  // WebKit only draws the old places anew when they're taken out one by one.
+  for (const k of ['paperview-line', 'paperview-word']) if (C.has(k)) C.get(k).clear();
+  if (!all) { C.delete('paperview-line'); C.delete('paperview-word'); return; }
+  const part = ([k, a, b]) => { try { const p = all[k].at, r = new Range(); r.setStart(p[a][0], p[a][1]); r.setEnd(p[b - 1][0], p[b - 1][1] + 1); return r; } catch { return null; } };
+  const lines = line.map(part).filter(Boolean), words = word.map(part).filter(Boolean);
+  for (const r of lines) {
+    const home = r.startContainer.getRootNode();
+    if (!home.adoptedStyleSheets || home.paperviewLook) continue;
+    const look = new CSSStyleSheet();
+    look.replaceSync('::highlight(paperview-line){background-color:rgba(43,95,217,.16)}::highlight(paperview-word){background-color:rgba(43,95,217,.4)}');
+    home.adoptedStyleSheets = [...home.adoptedStyleSheets, look];
+    home.paperviewLook = true;
+  }
+  C.set('paperview-line', new Highlight(...lines)); C.set('paperview-word', new Highlight(...words));
+  if (!go || !lines.length) return;
+  const q = lines[0].getBoundingClientRect();
+  if (q.top >= 30 && q.bottom <= innerHeight - 90) return;
+  const was = scrollY;
+  scrollBy(0, q.top - innerHeight / 3);
+  if (scrollY === was) lines[0].startContainer.parentElement.scrollIntoView({ block: 'center' });
+})"
+
+/// What the page said, as pages of paragraphs, and the paragraph to start from.
+pub fn web_words(said: str) -> (page.Doc, u64) {
+    let doc = page.Doc {}
+    let parts = said.split(BREAK)
+    let first: Option<u64> = try std.num.parse_u64(parts[0].trim())
+    let held: u64 = 0
+    for k in 1..parts.len() {
+        let t = parts[k].trim_end()
+        if doc.pages.is_empty() || held > 2500 { doc.pages.push(page.Page { w: 612.0, h: 100000.0 }); held = 0 }
+        let n = doc.pages.len() - 1
+        held += t.len() + 1
+        doc.pages[n].spans.push(page.Span { text: t.clone(), x: 72.0, y: 30000.0 + doc.pages[n].spans.len().to_f64() * 20.0, w: 400.0, h: 12.0, para: .Some((k - 1).to_u32()) })
+    }
+    (doc, first ?? 0)
+}
+
+/// The letters `from` up to `to` of what's read: which paragraph each part is in, and where in it as scripts count.
+priv fn parts_in(a: Aloud, doc: page.Doc, from: u64, to: u64) -> str {
+    let out: Vec<str> = []
+    for i in 0..a.runs.len() {
+        let r = a.runs[i]
+        let end = if i + 1 < a.runs.len() { a.runs[i + 1].at } else { a.text.len() }
+        if end <= from || r.at >= to || r.page >= doc.pages.len() || r.span >= doc.pages[r.page].spans.len() { continue }
+        let x = doc.pages[r.page].spans[r.span]
+        let start = std.num.min((if from > r.at { from - r.at } else { 0 }), x.text.len())
+        let stop = std.num.min(to - r.at, x.text.len())
+        while stop > start && x.text.byte(stop - 1) == ' ' { stop -= 1 }
+        if stop <= start || !x.text.is_char_boundary(start) || !x.text.is_char_boundary(stop) { continue }
+        let before = units_in(x.text[0..start])
+        out.push("[${x.para ?? 0},$before,${before + units_in(x.text[start..stop])}]")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn units_in(s: str) -> u64 {
+    let n: u64 = 0
+    for c in s.chars() { n += if c > 0xffff { 2 } else { 1 } }
+    n
+}
+
+/// The words of a page that's a web page or an email stand in for those of a document while reading goes on.
+pub fn swap_words(mut s: State) {
+    if s.web.is_none() { return }
+    std.mem.swap(mut s.doc, mut s.web_doc)
+}
+
+/// Asks the page for its words when reading starts, and keeps what's being read marked in it.
+pub fn follow_aloud(mut s: State) needs { webview.Host } {
+    let .Some(w) = s.web else { return }
+    let h = w.handle
+    let .Some(a) = std.mem.take(mut s.aloud) else {
+        if s.web_asked {
+            s.web_asked = false
+            s.web_doc = page.Doc {}
+            s.web_lit = ""
+            let _: Option<()> = try webview.Host.run(h, "window.__paperview = null; $MARK([], [], false)", false)
+        }
+        return
+    }
+    if !s.web_asked {
+        s.web_asked = true
+        s.web_doc = page.Doc {}
+        let root = if s.letter.is_some() { "document.querySelector('.body')" } else { "document.body" }
+        let sent: Option<()> = try webview.Host.run(h, "$GATHER($root)", true)
+        if sent.is_none() { s.web_asked = false; s.toast = "This page can't be read aloud."; return }
+    }
+    if s.web_doc.pages.is_empty() {
+        let got: Option<Option<str>> = try webview.Host.take_answer(h)
+        if got is .Some(x) { if x is .Some(said) {
+            let (doc, first) = web_words(said)
+            if doc.pages.is_empty() { s.toast = "There's no text to read here."; return }
+            s.web_doc = move doc
+            for p in 0..s.web_doc.pages.len() { for k in 0..s.web_doc.pages[p].spans.len() { if s.web_doc.pages[p].spans[k].para == .Some(first.to_u32()) { a.page = p; a.start = .Some(Spot { page: p, span: k, at: 0 }) } } }
+        } }
+        s.aloud = .Some(move a)
+        return
+    }
+    if a.at < a.pieces.len() && (a.phase == .Reading || a.phase == .Paused) && !a.fresh {
+        let line = parts_in(a, s.web_doc, a.pieces[a.at].from, a.pieces[a.at].to)
+        let word = match a.word { .Some(x) => parts_in(a, s.web_doc, x.0, x.1), .None => "[]" }
+        if "$line $word" != s.web_lit {
+            let anew = !s.web_lit.starts_with("$line ")
+            s.web_lit = "$line $word"
+            let _: Option<()> = try webview.Host.run(h, "$MARK($line, $word, $anew)", false)
+        }
+    }
+    s.aloud = .Some(move a)
+}

@@ -20,7 +20,10 @@ pids = lambda name: [l.split('","')[1] for l in run(system + "tasklist.exe", "/f
 def until(what, seconds, done):
     end = time.time() + seconds
     while time.time() < end:
-        if done(): return print("ok", what, flush=True)
+        # A file that's being replaced can't be read for a moment.
+        try:
+            if done(): return print("ok", what, flush=True)
+        except OSError: pass
         time.sleep(0.3)
     sys.exit(f"NOT OK: {what}")
 

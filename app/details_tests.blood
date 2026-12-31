@@ -1,0 +1,105 @@
+namespace paperview
+
+priv fn book(chapters: u64) -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/book.pdf" }
+    for _ in 0..chapters { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    let found = Info { file: [Fact { name: "Type", value: "PDF" }, Fact { name: "Folder", value: "/home/someone/Documents/Books" }] }
+    for i in 0..chapters { found.outline.push(Lead { title: "Chapter ${i + 1}", depth: 0, page: i, down: 0.0 }) }
+    take_facts(mut s, move found)
+    send(mut s, .Outline)
+    open_outline(mut s)
+    s
+}
+
+priv fn seen(s: State, i: u64) -> bool { let y = i.to_f32() * 28.0; y >= s.info_scroll && y + 28.0 <= s.info_scroll + info_h(s) }
+
+test "the headings follow the page, both ways, and stay put when one is clicked" {
+    let s = book(900)
+    assert s.info_here == .Some(0) && s.info_scroll == 0.0
+    send(mut s, .Scroll { dy: 1000000000.0 })
+    let .Some(last) = s.info_here else { assert false; return }
+    assert last >= 898 && seen(s, last)
+    send(mut s, .Scroll { dy: -1000000000.0 })
+    assert s.info_here == .Some(0) && s.info_scroll == 0.0
+    send(mut s, .InfoScroll { dy: 2000.0 })
+    let was = s.info_scroll
+    assert was == 2000.0
+    send(mut s, .Scroll { dy: 3.0 })
+    assert s.info_scroll == was
+    send(mut s, .InfoGo { index: 75 })
+    assert s.info_here == .Some(75) && s.info_scroll == was
+}
+
+test "the outline scrolls to its last heading and no further" {
+    let s = book(400)
+    send(mut s, .InfoScroll { dy: 1000000.0 })
+    assert (s.info_scroll + info_h(s) - info_long(s)).abs() < 1.0
+    send(mut s, .InfoScroll { dy: -1000000.0 })
+    assert s.info_scroll == 0.0
+}
+
+test "another file starts its details at the top" {
+    let s = book(400)
+    send(mut s, .InfoScroll { dy: 900.0 })
+    s.path = "/d/other.pdf"
+    take_facts(mut s, Info { file: [Fact { name: "Type", value: "PDF" }] })
+    assert s.info_scroll == 0.0 && s.info_here.is_none()
+    // Without headings its pages are there to choose from, and with only one of those the page has all the room.
+    assert info_shown(s) && as_minis(s)
+    s.leaves.truncate(1)
+    s.doc.pages.truncate(1)
+    assert !info_shown(s) && info_room(s) == 0.0 && s.right == .Outline
+}
+
+test "a click on a value asks for a copy of all of it, and shows it for a moment" {
+    let s = book(3)
+    send(mut s, .FactCopy { row: 1 })
+    assert s.todo == [Todo.CopyFact { row: 1, text: "/home/someone/Documents/Books" }]
+    send(mut s, .FactCopy { row: 99 })
+    assert s.todo.len() == 1
+    send(mut s, .Info)
+    fact_was_copied(mut s, 1)
+    let .Some(t) = s.tip else { assert false; return }
+    assert t.shown && t.text == "Copied" && t.x > viewer_w(s) && t.y > 100.0 && t.y < 200.0
+    let (_, y, _, h) = tip_box(s, t)
+    assert y + h < t.y
+    send(mut s, .TipOver { text: "Copy", x: t.x, y: t.y, w: t.w, h: t.h })
+    assert match s.tip { .Some(x) => x.text == "Copied", .None => false }
+    send(mut s, .FactDone)
+    assert s.fact_copied.is_none() && s.tip.is_none() && s.toast == ""
+}
+
+test "a path is parted between folders, and inside one only when it has to be" {
+    assert in_lines("/home/someone/Documents/Books", 110.0) == ["/home/someone/", "Documents/Books"]
+    assert in_lines("5 March 2024", 500.0) == ["5 March 2024"]
+    assert in_lines("", 100.0) == [""]
+    let long = in_lines("/a/${"m".repeat(60)}/b", 100.0)
+    assert long.len() > 3 && std.text.join(long, "") == "/a/${"m".repeat(60)}/b"
+    for x in long { assert said_wide(x, 13.0) <= 100.0 }
+}
+
+test "the page number opens the box and the outline, or the pages of a file without headings" {
+    let s = book(5)
+    send(mut s, .Escape)
+    assert !info_shown(s) && s.right == .None
+    send(mut s, .PageClick)
+    open_outline(mut s)
+    assert s.paging == .Some("1") && s.right == .Outline && info_room(s) == info_w(s)
+    send(mut s, .Info)
+    assert s.right == .Details && info_shown(s)
+    send(mut s, .Outline)
+    open_outline(mut s)
+    assert s.right == .Outline
+    send(mut s, .Outline)
+    assert s.right == .None && s.outline_asked.is_none()
+    s.facts.outline.clear()
+    send(mut s, .PageClick)
+    open_outline(mut s)
+    assert s.right == .Outline && as_minis(s) && s.toast == "" && s.paging.is_some()
+    send(mut s, .Outline)
+    s.leaves.truncate(1)
+    s.doc.pages.truncate(1)
+    s.outline_asked = .Some(true)
+    open_outline(mut s)
+    assert s.right == .None && s.toast != ""
+}
