@@ -229,7 +229,7 @@ priv fn chart_words(area: str) -> str fails { Error, zip.Error } {
         ("word/_rels/document.xml.rels", "<Relationships><Relationship Id=\"c\" Type=\"$kind/chart\" Target=\"chart1.xml\"/></Relationships>"),
         ("word/chart1.xml", "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea>$area</c:plotArea></c:chart></c:chartSpace>"),
     ])?
-    let src = open_source(data)?
+    let src = open_source(data, false)?
     let shelf = Shelf {}
     // In a group, as a chart may be.
     shelf.arts.push(Art { w: 400.0, h: 200.0, shape: Shape { w: 400.0, h: 200.0, kind: .Group { parts: [Shape { w: 400.0, h: 200.0, kind: .Chart { part: "word/chart1.xml" } }], w: 400.0, h: 200.0 } } })
@@ -286,7 +286,7 @@ test "a compressed metafile is unpacked, cut and drawn, and its words are found"
         let data = with_parts(file_of("", "")?, [("word/x.txt", "")])?
         let z = zip.Archive.from_bytes(data)?
         z.put("word/media/a.wmz", std.compress.gzip.compress(tiny_wmf()), .Stored)?
-        let src = open_source(z.to_bytes())?
+        let src = open_source(z.to_bytes(), false)?
         let b = layout.Book.new(font.Library.new())
         // With its left half cut off, "Hi" is gone with it.
         for want in [(0.0f64, "Hi", 1.0f64), (0.5, "", 0.5)] {
@@ -335,7 +335,7 @@ test "a paragraph that goes on in the next brings its boxes, and leaves its numb
 
 /// The first paragraph of a text as it is read.
 priv fn read_joined(body: str) -> Paragraph needs { layout.FontFiles } fails { Error, zip.Error } {
-    let src = open_source(file_of(body, "")?)?
+    let src = open_source(file_of(body, "")?, false)?
     let shelf = Shelf {}
     let out: Vec<Block> = []
     let book = layout.Book.new(font.Library.new())
@@ -375,7 +375,7 @@ test "what stands outside does so on the same side in the text as in a header" {
     provide { layout.FontFiles.None } {
         let body = "${many(0, 10)}<w:p><w:r><w:t>second</w:t></w:r></w:p>"
         let book = layout.Book.new(font.Library.new())
-        let src = open_source(file_of(body, "")?)?
+        let src = open_source(file_of(body, "")?, false)?
         let sizes = Vec.filled<u64>(src.sections.len(), 1)
         let j = Job { src: move src, nodes: [], sizes: move sizes }
         for n in [1i64, 2] {
@@ -400,7 +400,7 @@ test "a box around text after a picture is round that text" {
 }
 
 priv fn placed_table(xml: str) -> PlacedTable needs { layout.FontFiles } fails { Error, zip.Error } {
-    let src = open_source(file_of(xml, "")?)?
+    let src = open_source(file_of(xml, "")?, false)?
     let shelf = Shelf {}
     let out: Vec<Block> = []
     let book = layout.Book.new(font.Library.new())
@@ -500,3 +500,29 @@ test "links inside a document know the page and height they lead to" {
         assert after == "between" && then == 1 && lower > y
     }
 }
+
+test "tracked changes are noticed, and show when asked for" {
+    provide { layout.FontFiles.None } {
+        let body = "<w:p><w:r><w:t xml:space=\"preserve\">The rent is </w:t></w:r><w:del w:id=\"1\"><w:r><w:delText xml:space=\"preserve\">500 </w:delText></w:r></w:del><w:ins w:id=\"2\"><w:r><w:t xml:space=\"preserve\">900 </w:t></w:r><w:del w:id=\"3\"><w:r><w:delText>euros</w:delText></w:r></w:del></w:ins><w:r><w:t>a month.</w:t></w:r></w:p>"
+        let plain = laid(body, "")?
+        assert plain.tracked && words(plain) == "The rent is 900 a month."
+        let book = layout.Book.new(font.Library.new())
+        let marked = open_marked(file_of(body, "")?, true, mut book)?
+        assert marked.tracked && words(marked) == "The rent is 500 900 eurosa month."
+        assert !laid(many(0, 2), "")?.tracked
+    }
+}
+
+test "a paragraph whose end was removed stays apart when changes show" {
+    provide { layout.FontFiles.None } {
+        let body = "<w:p><w:pPr><w:rPr><w:del w:id=\"1\"/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p>${line_p("two", "")}"
+        let together = laid(body, "")?.pages.pages[0].spans
+        assert together[0].y == together[together.len() - 1].y
+        let book = layout.Book.new(font.Library.new())
+        let apart = open_marked(file_of(body, "")?, true, mut book)?.pages.pages[0].spans
+        assert apart[0].y < apart[apart.len() - 1].y
+    }
+}
+
+/// All text of the first page, in the order it's drawn.
+priv fn words(d: Doc) -> str { let out = ""; for s in d.pages.pages[0].spans { out.push(s.text); }; out }

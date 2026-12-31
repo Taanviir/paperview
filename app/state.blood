@@ -221,6 +221,8 @@ pub enum Msg {
     WrapCode
     /// The open file beside what it was, or by itself again.
     FlipDiff
+    /// Shows what was removed from and added to a Word document, or how it is with that done.
+    ShowTracked
     OnlyChanged
     EditType { text: str }
     /// The caret goes, or comes back.
@@ -704,6 +706,9 @@ pub struct State {
     pub wrap_code: bool = false
     /// Which folders were open in each folder that's been listed, the last one first.
     pub folds: Vec<Folds> = []
+    /// The Word document has changes someone still has to accept or not, and the path of the one that shows them.
+    pub tracked: bool = false
+    pub marked: str = ""
     /// Says what's missing when a file is too big to show whole.
     pub short: str = ""
     pub git: Git = Git {}
@@ -913,7 +918,7 @@ pub fn shown_zoom(s: State) -> f32 {
 pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - file_bar_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
 
 /// The line over a file that isn't all there.
-pub fn short_bar(s: State) -> f32 { if s.short == "" || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
+pub fn short_bar(s: State) -> f32 { if s.short == "" && !s.tracked || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
 priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
@@ -1222,6 +1227,11 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .FlipDiff => {
             if by_pages(s.path) { if s.compare.is_some() { end_compare(mut s) } else { s.todo.push(.CompareBefore) }; return }
             s.git.flip = if s.git.flip == s.path { "" } else { s.path.clone() }
+            s.todo.push(.Reload)
+        }
+        .ShowTracked => {
+            if s.changed { s.toast = "Save or undo your changes first."; return }
+            s.marked = if s.marked == s.path { "" } else { s.path.clone() }
             s.todo.push(.Reload)
         }
         .OnlyChanged => s.todo.push(.Only { root: if s.git.only == "" { s.git.here.clone() } else { "" } })

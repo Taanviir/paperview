@@ -21,6 +21,8 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open. A web page saved under a .csv or .xls name, as some banks export them, opens as its table.
 
+A Word document with tracked changes shows as if they were all accepted, and a line above it says so. **Show changes** in that line marks them: removed words are red and struck through, added ones are green and underlined. Comments in a Word document don't show.
+
 Equations in Word documents and slides show as they do on paper. Ctrl+F finds the letters and numbers in them.
 
 Slides use the fonts that came inside the file. A font with many weights in one file shows at the weight the document asks for.

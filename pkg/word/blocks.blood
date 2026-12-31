@@ -220,7 +220,7 @@ priv fn read_block(src: Source, story: Story, c: u32, around: Around, mut shelf:
         let p = read_paragraph(src, story, c, around, mut shelf, mut book)
         if was is .Some(h) { p = joined(h, move p) }
         let mark = t.path(c, "pPr/rPr")
-        let gone = t.child(mark, "del") != 0 || t.child(mark, "moveFrom") != 0
+        let gone = !src.marked && (t.child(mark, "del") != 0 || t.child(mark, "moveFrom") != 0)
         if gone && p.ends.is_none() { held = .Some(move p) }
         else if hides(story, c, p) { if hint_after(p, 0, 0).is_some() { held = .Some(Paragraph { marks: [Mark { at: 0, what: .Hint }] }) } }
         else { out.push(.Para(move p)) }
@@ -342,6 +342,9 @@ priv fn joined(first: Paragraph, move b: Paragraph) -> Paragraph {
 }
 
 /// Builds up one paragraph's text.
+@derive(Copy, Eq)
+pub enum Change { None, Added, Removed }
+
 pub struct Builder {
     para: layout.Para = layout.Para {}
     marks: Vec<Mark> = []
@@ -359,6 +362,9 @@ pub struct Builder {
     ready: bool = false
     /// The last piece is text in the look last used, so more can join it.
     joins: bool = false
+    /// Whose change the text is in, when changes show.
+    change: Change = .None
+    last_change: Change = .None
     fields: Vec<Field> = []
     links: Vec<str> = []
     /// Where an equation on a line of its own stands, while there's nothing else in the paragraph.
@@ -446,7 +452,7 @@ priv fn run_props(src: Source, t: Tree, rpr: u32, base: RunProps) -> RunProps {
 priv fn use_look(src: Source, t: Tree, rpr: u32, mut b: Builder) {
     let n = t.at(rpr)
     let link = if b.links.len() > 0 { b.links[b.links.len() - 1].clone() } else { "" }
-    if b.ready && b.last_look.link == link {
+    if b.ready && b.last_look.link == link && b.last_change == b.change {
         // Runs differ in revision marks more often than in looks, so compare what they say.
         let (from, to) = (b.last_from, b.last_to)
         let old = t.src.view_of()[from.to_u64()..to.to_u64()]
@@ -458,6 +464,15 @@ priv fn use_look(src: Source, t: Tree, rpr: u32, mut b: Builder) {
     b.last_to = if rpr == 0 { 0 } else { n.end }
     b.last_props = run_props(src, t, rpr, b.base)
     b.last_look = look_of_run(b.last_props, b.behind, link)
+    b.last_change = b.change
+    if b.change == .Added {
+        b.last_look.color = rgb(0x1a7438)
+        b.last_look.underline = .Single
+        b.last_look.underline_color = .None
+    } else if b.change == .Removed {
+        b.last_look.color = rgb(0xb3261e)
+        b.last_look.strike = true
+    }
     b.ready = true
 }
 
@@ -511,6 +526,13 @@ priv fn read_inline(src: Source, story: Story, id: u32, depth: u32, mut shelf: S
         }
         else if t.is(c, "sdt") { read_inline(src, story, t.child(c, "sdtContent"), depth + 1, mut shelf, mut book, mut b) }
         else if t.is(c, "AlternateContent") { read_inline(src, story, t.choice(c), depth + 1, mut shelf, mut book, mut b) }
+        else if src.marked && (t.is(c, "ins") || t.is(c, "moveTo") || t.is(c, "del") || t.is(c, "moveFrom")) {
+            let was = b.change
+            // What someone added and someone else took out again is gone.
+            b.change = if was == .Removed || t.is(c, "del") || t.is(c, "moveFrom") { .Removed } else { .Added }
+            read_inline(src, story, c, depth + 1, mut shelf, mut book, mut b)
+            b.change = was
+        }
         else if is_wrapper(t, c) { read_inline(src, story, c, depth + 1, mut shelf, mut book, mut b) }
         else if t.is(c, "oMath") || t.is(c, "oMathPara") { if !muted(b) { read_math(src, t, c, mut shelf, mut book, mut b) } }
         c = t.at(c).next
@@ -636,7 +658,7 @@ priv fn read_run_content(src: Source, story: Story, id: u32, depth: u32, mut she
     while c != 0 {
         let n = t.at(c)
         let quiet = hidden || muted(b)
-        if t.is(c, "t") {
+        if t.is(c, "t") || t.is(c, "delText") {
             if !quiet {
                 let s = t.text(c)
                 // A line break typed into the text shows as a space.
@@ -963,7 +985,7 @@ priv fn read_table(src: Source, story: Story, id: u32, around: Around, mut shelf
     let count = rows.len()
     for r in 0..count {
         let row = Row { props: read_row_props(t, t.child(rows[r], "trPr")), cells: [] }
-        if row.props.gone || row.props.hidden { continue }
+        if row.props.gone && !src.marked || row.props.hidden { continue }
         let ex = t.child(rows[r], "tblPrEx")
         if ex != 0 {
             let e = read_table_props(t, ex, src.theme)
