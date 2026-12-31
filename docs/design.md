@@ -47,6 +47,7 @@ The idea: a computer sees code, and Paperview shows what's in it. So the page is
 
 - Nothing is cached on the disk. What's kept in memory has a limit and goes after ten minutes: `app/made.blood`.
 - Memory mustn't grow while it stays open.
+- What a file claims costs nothing until its bytes back it up. A page of a PDF may read and keep only so many pixels of pictures: `pkg/pdfpage/picture.blood`.
 - A saved file is whole or as it was: every save goes through a new file that takes the old one's place.
 - Unsaved work comes back after a crash.
 - Files come from anywhere, so a broken or hostile one may be refused but must never crash the app, run something or reach another computer.

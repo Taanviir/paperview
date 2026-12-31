@@ -6,6 +6,23 @@ priv const MAX_PIXELS: u64 = 16_000_000
 /// A JPEG up to this is read whole before it's made smaller.
 priv const MAX_WHOLE: u64 = 100_000_000
 priv const MAX_SOURCE: u64 = 400_000_000
+/// A few bytes can claim a picture of any size, and a page any number of them. What a page's pictures hold for
+/// each byte is free, and this many pixels more. A page of real scans stays far below that.
+priv const MAX_PAGE_READ: u64 = 1_000_000_000
+priv const FREE_A_BYTE: u64 = 64
+/// All that's kept of a page's pictures: 640 MB. The more there already is, the smaller the next are made.
+priv const MAX_PAGE_KEPT: u64 = 160_000_000
+
+/// Whether a picture of so many pixels, from so many bytes, may still be read for this page.
+fn File.may_read(mut f: File, px: u64, bytes: u64) -> bool {
+    let more = px - std.num.min(px, bytes * FREE_A_BYTE)
+    if more > f.reads { return false }
+    f.reads -= more
+    true
+}
+
+/// The most pixels the next picture is kept at.
+fn File.most(f: File) -> u64 { std.num.clamp(f.room / 4, 4096, MAX_PIXELS) }
 
 /// Samples are `bits` wide and run from 0 to `top`.
 struct Samples { w: u64, h: u64, n: u64, bits: u64, top: u64, stride: u64, data: Vec<u8> }
@@ -27,9 +44,10 @@ fn File.picture(mut f: File, dict: Obj, move raw: Vec<u8>, res: Obj, ink: svg.Rg
     let decode = f.nums(f.key2(dict, b"Decode", b"D"), 64)
     let named: Option<u32> = if stencil { .None } else { f.space(f.either(dict, b"ColorSpace", b"CS"), res, 0) }
     let opacity: Option<Opacity> = .None
+    let bytes = data.len()
     let s: Samples = match left {
         .Nothing => {
-            if w == 0 || h == 0 || w * h > MAX_SOURCE { return .None }
+            if w == 0 || h == 0 || w * h > MAX_SOURCE || !f.may_read(w * h, bytes) { return .None }
             if bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16 { return .None }
             let n: u64 = match named { .Some(id) => space_size(f.spaces, id), .None => 1 }
             if n == 0 { return .None }
@@ -41,10 +59,14 @@ fn File.picture(mut f: File, dict: Obj, move raw: Vec<u8>, res: Obj, ink: svg.Rg
             j
         }
         .Fax(o) => {
+            // How long it is shows once it's read.
+            if f.reads == 0 { return .None }
             let .Ok(b) = try scancodec.fax(data, o) else { return .None }
+            f.reads -= std.num.min(f.reads, b.w.to_u64() * b.h.to_u64() - std.num.min(b.w.to_u64() * b.h.to_u64(), bytes * FREE_A_BYTE))
             from_bits(move b, w, h)
         }
         .Jbig2 { globals } => {
+            if w > 0 && h > 0 && !f.may_read(w * h, bytes) || f.reads == 0 { return .None }
             let .Ok(b) = try scancodec.jbig2(data, globals, w.to_u32(), h.to_u32()) else { return .None }
             from_bits(move b, w, h)
         }
@@ -64,7 +86,7 @@ fn File.picture(mut f: File, dict: Obj, move raw: Vec<u8>, res: Obj, ink: svg.Rg
             planes(j, 0, given)
         }
     }
-    if stencil { return .Some(paint_stencil(s, decode.len() > 0 && decode[0] > 0.5, ink)) }
+    if stencil { return .Some(paint_stencil(s, decode.len() > 0 && decode[0] > 0.5, ink, f.most())) }
     let space: u32 = match named {
         .Some(id) => if space_size(f.spaces, id) == s.n { id } else { plain_space(s.n) }
         .None => plain_space(s.n)
@@ -211,17 +233,17 @@ priv fn flattened(d: [u8], frame: u64, scan: u64, tables: [u8; 4], ink: bool, ca
     jpeg_pixels(copy, caps, options, px)
 }
 
-priv fn shrink_by(w: u64, h: u64) -> u64 {
+priv fn shrink_by(w: u64, h: u64, most: u64) -> u64 {
     let s: u64 = 1
-    while (w / s) * (h / s) > MAX_PIXELS { s += 1 }
+    while (w / s) * (h / s) > most { s += 1 }
     s
 }
 
 /// Averages rows of RGBA `s` by `s` into the picture.
 struct Sink { s: u64, w: u64, h: u64, sums: Vec<u32>, rows: u64, out: Vec<u8> }
 
-fn Sink.new(w: u64, h: u64) -> Sink {
-    let s = shrink_by(w, h)
+fn Sink.new(w: u64, h: u64, most: u64) -> Sink {
+    let s = shrink_by(w, h, most)
     let ow = std.num.max(w / s, 1)
     let oh = std.num.max(h / s, 1)
     Sink { s, w: ow, h: oh, sums: if s > 1 { Vec.filled(ow * 4, 0) } else { [] }, rows: 0, out: Vec.with_capacity(ow * oh * 4) }
@@ -263,8 +285,8 @@ priv const OPAQUE: u32 = 0xff00_0000
 /// The bytes of a colour in one number, as pictures have them.
 priv fn packed(c: svg.Rgba8) -> u32 { c.r.to_u32() | c.g.to_u32() << 8 | c.b.to_u32() << 16 | c.a.to_u32() << 24 }
 
-priv fn paint_stencil(s: Samples, flip: bool, ink: svg.Rgba8) -> page.Picture {
-    let sink = Sink.new(s.w, s.h)
+priv fn paint_stencil(s: Samples, flip: bool, ink: svg.Rgba8, most: u64) -> page.Picture {
+    let sink = Sink.new(s.w, s.h, most)
     let stride = s.stride
     let row = Vec.zeroed_u8(s.w * 4)
     let on = packed(ink)
@@ -286,7 +308,7 @@ fn File.convert(mut f: File, s: Samples, space: u32, decode: Vec<f64>, keys: Vec
     let scale: Vec<f64> = if given { decode.clone() } else { move plain }
     let keyed = keys.len() >= n * 2
     let stride = s.stride
-    let sink = Sink.new(s.w, s.h)
+    let sink = Sink.new(s.w, s.h, f.most())
     let row = Vec.zeroed_u8(s.w * 4)
     let table: Vec<u32> = []
     let shift: u64 = if s.bits == 16 { 8 } else { 0 }
