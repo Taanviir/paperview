@@ -131,3 +131,43 @@ test "a page that gets larger again at the top of a file has no gap left over it
     hold_place(mut s)
     assert s.scroll == 0.0
 }
+
+priv fn long_list(rows: u64) -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, sidebar: true }
+    s.tree.root = "/d"
+    for i in 0..rows { s.tree.rows.push(Row { path: "/d/$i.txt", name: "$i.txt", depth: 0, is_dir: false }) }
+    s
+}
+
+test "a turn of the wheel takes a list there over a few frames, also one that's hardly longer than its room" {
+    let s = long_list(0)
+    let n = (list_h(s) / row_h(s)).to_u64() + 2
+    s = long_list(n)
+    let most = side_long(s) - list_h(s)
+    assert most > 10.0 && most < 96.0
+    send(mut s, .SideScroll { dy: 96.0 })
+    assert s.side_scroll > 0.0 && s.side_scroll < most * 0.6 && is_gliding(s)
+    let last = s.side_scroll
+    let frames: u64 = 0
+    while roll_on(mut s, 16.0) && frames < 100 { assert s.side_scroll >= last; last = s.side_scroll; frames += 1 }
+    assert frames > 4 && (s.side_scroll - most).abs() < 0.01 && !is_gliding(s)
+    // At the end another turn does nothing.
+    send(mut s, .SideScroll { dy: 96.0 })
+    assert !is_gliding(s)
+}
+
+test "turns of the wheel add up, a touchpad is followed at once, and what else moves the list ends it" {
+    let s = long_list(500)
+    send(mut s, .SideScroll { dy: 96.0 })
+    send(mut s, .SideScroll { dy: 96.0 })
+    while roll_on(mut s, 16.0) {}
+    assert (s.side_scroll - 192.0).abs() < 0.01
+    send(mut s, .SideScroll { dy: 10.0 })
+    assert (s.side_scroll - 202.0).abs() < 0.01 && !is_gliding(s)
+    send(mut s, .SideScroll { dy: 96.0 })
+    show_row(mut s, 0)
+    assert !roll_on(mut s, 16.0) && s.side_scroll == 0.0
+    s.calm = true
+    send(mut s, .SideScroll { dy: 96.0 })
+    assert s.side_scroll == 96.0 && !is_gliding(s)
+}

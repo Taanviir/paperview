@@ -72,6 +72,56 @@ pub fn glide_on(mut s: State, ms: f32) -> bool {
     true
 }
 
+@derive(Copy)
+pub struct Rolling { pub what: Scroller, pub left: f32, pub at: f32 }
+
+priv fn list_at(s: State, what: Scroller) -> f32 {
+    match what {
+        .Side => s.side_scroll, .Pins => s.pins_scroll, .Details => s.info_scroll
+        .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, _ => 0.0
+    }
+}
+
+/// Puts a list there, or as near as it goes.
+priv fn list_to(mut s: State, what: Scroller, at: f32) {
+    match what {
+        .Side => { s.side_scroll = at; settle_side(mut s) }
+        .Pins => { s.pins_scroll = at; settle_side(mut s) }
+        .Details => { s.info_scroll = at; settle_info(mut s) }
+        .Cards => { if std.mem.take(mut s.folder) is .Some(f) { f.scroll = at; settle_folder(s, mut f); s.folder = .Some(move f) } }
+        .Pack => { if std.mem.take(mut s.pack) is .Some(p) { p.scroll = std.f32.max(std.f32.min(at, pack_h(s, p) - viewer_h(s)), 0.0); s.pack = .Some(move p) } }
+        _ => {}
+    }
+}
+
+/// Scrolls a list as `glide_by` does a page. A touchpad sends small steps of its own, which are followed at once.
+pub fn roll_by(mut s: State, what: Scroller, dy: f32) {
+    let was = list_at(s, what)
+    let notches = dy / (24.0 * WHEEL)
+    let more = match s.rolling { .Some(r) => if r.what == what && r.at == was { r.left } else { 0.0 }, .None => 0.0 }
+    s.rolling = .None
+    list_to(mut s, what, was + more + dy)
+    if s.calm || notches != notches.round() { return }
+    let end = list_at(s, what)
+    if end == was { return }
+    list_to(mut s, what, was)
+    s.rolling = .Some(Rolling { what: what, left: end - was, at: was })
+    let _ = roll_on(mut s, 16.0)
+}
+
+pub fn roll_on(mut s: State, ms: f32) -> bool {
+    let .Some(r) = s.rolling else { return false }
+    s.rolling = .None
+    // Something else has moved it since.
+    if list_at(s, r.what) != r.at { return false }
+    let step = r.left * (1.0 - std.f32.exp(-ms / PACE))
+    if (r.left - step).abs() < 0.5 { step = r.left }
+    list_to(mut s, r.what, r.at + step)
+    let at = list_at(s, r.what)
+    if step != r.left && at != r.at { s.rolling = .Some(Rolling { what: r.what, left: r.left - step, at: at }) }
+    true
+}
+
 priv fn outside(at: f32, room: f32) -> f32 { if at < 0.0 { at } else if at > room { at - room } else { 0.0 } }
 
 /// In units a second.
@@ -96,6 +146,6 @@ pub fn pull_on(mut s: State, ms: f32) -> bool {
 
 /// Whether the view is moving by itself, so the window has to be drawn again and again.
 pub fn is_gliding(s: State) -> bool {
-    if s.glide != 0.0 { return true }
+    if s.glide != 0.0 || s.rolling.is_some() { return true }
     match s.pull { .Some(p) => s.grip.is_some() && (p.1 < 0.0 || p.1 > viewer_h(s) || too_wide(s) && (p.0 < 0.0 || p.0 > viewer_w(s))), .None => false }
 }

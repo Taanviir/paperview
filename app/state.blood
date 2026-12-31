@@ -717,6 +717,8 @@ pub struct State {
     pub drawing: u64 = 0
     pub side_wide: f32 = SIDE_WIDE
     pub side_scroll: f32 = 0.0
+    /// A list on its way after a turn of the wheel: which, how far it still goes, and where it was left.
+    pub rolling: Option<Rolling> = .None
     pub pins_scroll: f32 = 0.0
     /// When and where a folder's card was last clicked.
     pub went_in: WentIn = WentIn {}
@@ -1205,7 +1207,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); f.anchor = index; f.on = index; s.folder = .Some(move f) }
             card_go(mut s, index)
         }
-        .CardScroll { dy } => { s.tip = .None; if std.mem.take(mut s.folder) is .Some(f) { f.scroll += dy; settle_folder(s, mut f); s.folder = .Some(move f) } }
+        .CardScroll { dy } => { s.tip = .None; roll_by(mut s, .Cards, dy) }
         .QuickWith { text } => {
             if s.tree.root == "" { return }
             s.quick = .Some(Quick { query: text.clone(), ..start_quick(s.tree.root, s.tree.rules) })
@@ -1808,7 +1810,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             settle(mut s)
             s.info_scroll = was
         }
-        .InfoScroll { dy } => { s.tip = .None; s.info_scroll += dy; settle_info(mut s) }
+        .InfoScroll { dy } => { s.tip = .None; roll_by(mut s, .Details, dy) }
         .InfoStep { index, id } => { show_lead(mut s, index, 0.0); cmds.focus(id) }
         .FactCopy { row } => { let f = facts_of(s); if row < f.len() { s.todo.push(.CopyFact { row: row, text: f[row].value.clone() }) } }
         .FactDone => { s.fact_copied = .None; if s.tip is .Some(t) { if t.text == COPIED { s.tip = .None } } }
@@ -2013,8 +2015,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(m) = take_menu(mut s) else { return }
             if index < m.entries.len() { if m.entries[index].msg is .Some(x) { on(mut s, x.clone(), mut cmds) } }
         }
-        .SideScroll { dy } => { s.tip = .None; s.side_scroll += dy; settle_side(mut s) }
-        .PinScroll { dy } => { s.tip = .None; s.pins_scroll += dy; settle_side(mut s) }
+        .SideScroll { dy } => { s.tip = .None; roll_by(mut s, .Side, dy) }
+        .PinScroll { dy } => { s.tip = .None; roll_by(mut s, .Pins, dy) }
         .SideMove { by } => { s.backward = by < 0; side_move(mut s, by) }
         .SideGo => {
             let .Some(i) = side_row(s) else { return }
