@@ -672,6 +672,7 @@ static bool on_button(const xcb_button_press_event_t *b, bool down) {
         }
         return false;
     }
+    if (d == 2) { press(down ? 8 : 9, x, y); return true; }
     if (!down) return d != 4 && d != 5;
     if (d == 3) press(1, x, y);
     else if (d == 8) press(2, x, y);
@@ -766,7 +767,10 @@ bool pv_lx_event(xcb_connection_t *c, xcb_window_t w, xcb_window_t root, xcb_gen
 uint32_t pv_lx_window(void) { return g.w; }
 
 // The same for a press on Wayland, where the toolkit passes on only the left button.
-void pv_lx_button(uint32_t button, double x, double y) { if (button >= 0x111u && button <= 0x114u && button != 0x112u) press(button == 0x111u ? 1 : button == 0x113u ? 2 : 3, (int)x, (int)y); }
+void pv_lx_button(uint32_t button, bool down, double x, double y) {
+    if (button == 0x112u) press(down ? 8 : 9, (int)x, (int)y);
+    else if (down && button >= 0x111u && button <= 0x114u) press(button == 0x111u ? 1 : button == 0x113u ? 2 : 3, (int)x, (int)y);
+}
 
 static void come_forward(void) { if (g.w != 0u) { xcb_map_window(g.c, g.w); tell_wm(A_active, 2u, XCB_CURRENT_TIME, 0u, 0u, 0u); } }
 

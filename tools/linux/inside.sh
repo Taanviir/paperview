@@ -20,6 +20,7 @@ for s in "$@"; do v=${s#*:}; case $s in
     click:*) xdotool mousemove ${v/,/ } click 1; sleep .3 ;;
     double:*) xdotool mousemove ${v/,/ } click --repeat 2 --delay 60 1; sleep .3 ;;
     right:*) xdotool mousemove ${v/,/ } click 3; sleep .3 ;;
+    middle:*) xdotool mousemove ${v/,/ } click 2; sleep .3 ;;
     move:*) xdotool mousemove ${v/,/ }; sleep .3 ;;
     drag:*) IFS=, read -r a b c d <<< "$v"; xdotool mousemove $a $b mousedown 1; for q in 1 2 3 4 5; do xdotool mousemove $((a + (c - a) * q / 5)) $((b + (d - b) * q / 5)); sleep .05; done; xdotool mouseup 1; sleep .3 ;;
     key:*) xdotool key "$v"; sleep .2 ;;

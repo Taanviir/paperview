@@ -26,7 +26,7 @@ version=X.Y.Z; mkdir -p ~/paperview-maps/$version && cp dist/symbols/* ~/papervi
 ## Try
 
 1. Use the builds as in [Testing](testing.md), on Windows and on Linux.
-2. Rehearse the update from the version before.
+2. Rehearse the update from the version before, and run `tools/folder-free.sh`: a folder whose files were opened has to be free to delete.
 3. Ask to have the finished `dist/Paperview-Setup.exe` checked by Windows' virus scanner. This only looks. The scanner is `C:\ProgramData\Microsoft\Windows Defender\Platform\` with the newest folder in there: `MpCmdRun.exe -Scan -ScanType 3 -File FILE -DisableRemediation`. If it finds something, don't release. Microsoft takes reports of false alarms at <https://www.microsoft.com/wdsi/filesubmission>.
 4. Let the maintainer use it for a while: installed on their PC, after a yes.
 

@@ -11,16 +11,16 @@ test "quick look sizes its window for what it shows" {
 }
 
 test "quick look hears what to do, and never mistakes a file for it" {
-    assert asked_of("?hide") is .Hide && asked_of("?quit") is .Quit && asked_of("C:\\hide") is .Show { .. }
+    assert asked_of("?hide") is .Hide && asked_of("?quit") is .Quit && asked_of("C:\\hide") is .Show { .. } && asked_of("?find") is .Find
     assert asked_of("?next") is .Turn { right: true } && asked_of("?back") is .Turn { right: false }
     assert asked_of("?behind") is .Behind { on: true } && asked_of("?front") is .Behind { on: false }
 }
 
-test "quick look has no list, no toolbar and no internet" {
+test "quick look has no list and no internet, and the tools for reading" {
     let s = State { looking: true, path: "/a.html", pins: ["/d"] }
     s.tree.root = "/d"
     s.leaves.push(Leaf { w: 500.0, h: 300.0 })
-    assert !side_shown(s) && dock_parts(s).is_empty() && !may_go_online(s)
+    assert !side_shown(s) && dock_parts(s).is_empty() && !may_go_online(s) && tools_h(s) > 0.0
 }
 
 test "quick look's buttons act once let go, and never stay lit" {
@@ -67,4 +67,39 @@ test "the arrows turn the pages of what quick look shows" {
     send(mut s, .Arrow { right: false })
     send(mut s, .Arrow { right: false })
     assert s.scroll < second
+}
+
+priv fn looked_at() -> State {
+    let s = State { looking: true, looked: true, look_sign: true, path: "/d/a.pdf", win_w: 940.0, win_h: 704.0 }
+    for _ in 0..4u64 { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    s
+}
+
+test "what changes a file in quick look opens it in Paperview, with that begun" {
+    let s = looked_at()
+    let t = tools_of(s)
+    let all = std.text.join([part_key(p) for p in t.start], " ")
+    assert all == "edit mark read"
+    for p in t.start { if p is .Both { key: "mark", msg, .. } { send(mut s, msg.clone()) } }
+    assert s.todo == [Todo.Glance { open: true, with: "--sign" }] && !marking(s) && !s.changed
+    for p in t.end { assert part_key(p) != "beside" && part_key(p) != "save" }
+    s.todo.clear()
+    s.turn = 1
+    for p in tools_of(s).end { assert part_key(p) != "save" }
+}
+
+test "Esc in quick look closes what's open in it before the window" {
+    let s = looked_at()
+    send(mut s, .FindOpen)
+    send(mut s, .GlanceEscape)
+    assert s.find.is_none() && s.todo.is_empty()
+    send(mut s, .Info)
+    send(mut s, .GlanceEscape)
+    assert s.right == .None && s.todo.is_empty()
+    send(mut s, .GlanceEscape)
+    assert s.todo == [Todo.Glance { open: false, with: "" }]
+    send(mut s, .FindOpen)
+    send(mut s, .Info)
+    put_away(mut s)
+    assert s.find.is_none() && s.right == .None
 }

@@ -4,7 +4,7 @@
 #   tools/try-linux.sh ~/a.docx settings key:ctrl+comma wait:700 shot:1    makes .work/shots/settings-1.png
 #
 # Steps, in pixels of the screen, which is 1240 by 1000:
-#   wait:MS click:X,Y double:X,Y right:X,Y move:X,Y drag:X,Y,X,Y wheel:TURNS (below 0 is up) key:NAME (as xdotool names them) type:TEXT shot:NAME
+#   wait:MS click:X,Y double:X,Y right:X,Y middle:X,Y move:X,Y drag:X,Y,X,Y wheel:TURNS (below 0 is up) key:NAME (as xdotool names them) type:TEXT shot:NAME
 #   F keys go by their number, key:67 for F1 to key:76 for F10 and key:95 for F11: by name, Alt comes with them
 #   run:COMMAND, where $P is Paperview's process. A crash is run:'kill -SEGV $P'.
 # EXE is another program to try. THEME is light or dark. KEEP=1 goes on with the settings of the last try. PICK is the file its

@@ -59,22 +59,24 @@ In a PDF, a word that a hyphen splits over two lines is found whole, and so is a
 
 This is only on Windows.
 
-Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a small window, even while Paperview is closed.
+Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a window of its own, even while Paperview is closed, with the same tools for reading as Paperview has: Find (Ctrl+F), the outline and the pages, comments, details, Read aloud and the zoom. **Edit** and **Sign** open the file in Paperview and start there.
 
 - The up and down arrows still move in File Explorer, and the window follows. The left and right arrows turn the pages when File Explorer shows its files as a list with details. In its other views they go to the next file. After a click in the window they always turn pages.
-- Space or Esc closes it. When you go to another app, it stays open behind that one, and it's in front again when you're back in the folder. After a click in the window, Enter or **Open** opens the file in Paperview.
+- Space or Esc closes it. Esc first closes what's open in it, such as Find. When you go to another app, it stays open behind that one, and it's in front again when you're back in the folder. After a click in the window, Enter or **Open** opens the file in Paperview.
 - Double-click it, press F11 or click the arrows at its top to fill the screen, and again to go back. It opens the next file the same way.
 - With a folder or several files selected, or while you type a name, Space does what it always does.
 - A web page shows as its code.
 - PowerToys' Peek, QuickLook and Seer can open on Space too. Then both windows show, or only the other app's. Paperview says so once, and in Settings until one of them is off.
 
-For this, a part of Paperview starts with Windows and stays running. It can't see what you type: While you're in a list of files, Windows tells it about Space and Esc, and about the left and right arrows when the file has pages. It gets no other keys. Switching Quick look off ends it.
+For this, a part of Paperview starts with Windows and stays running. It can't see what you type: While you're in a list of files, Windows tells it about Space and Esc, and about the left and right arrows when the file has pages. While a file shows, it also gets Ctrl+F, to look in that file. It gets no other keys. Switching Quick look off ends it.
 
 ## The window
 
 The panel in the middle of the top bar says what's open. Click it to search, or right-click it for the file's menu.
 
 The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page, or to choose one by its heading or its look, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
+
+Click the mouse's middle button to scroll long files and lists quickly. A mark appears there, and the view moves the way you take the mouse from it, faster further away. Another click, the wheel or Esc ends it. You can also hold the button and let go when you're there.
 
 ## Going between files
 

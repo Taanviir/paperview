@@ -6,7 +6,7 @@ priv const TOOLS_PAD: f32 = 8.0
 pub const ROW_H: f32 = 40.0
 
 pub fn tools_h(s: State) -> f32 {
-    if s.passive || s.looking || presenting(s) || in_cinema(s) || (s.over is .Setup(_)) || s.path == "" && s.folder.is_none() { return 0.0 }
+    if s.passive || presenting(s) || in_cinema(s) || (s.over is .Setup(_)) || s.path == "" && s.folder.is_none() { return 0.0 }
     snap(s, if s.pdf.on && s.arrange.is_none() && tools_of(s).more.len() > 0 { 2.0 * ROW_H - 4.0 } else { ROW_H })
 }
 
@@ -33,6 +33,12 @@ priv fn at_start(s: State) -> Vec<Part> {
     if s.arrange is .Some(p) { return pages_parts(p, pane_w(s) - 130.0) }
     if s.compare.is_some() { return out }
     if s.pdf.on { return pdf_tools(s) }
+    if s.looking {
+        if can_change(s) || can_edit(s) { out.push(both("edit", "edit", "Edit", .GlanceWith { with: "--edit" })) }
+        if s.look_sign { out.push(both("mark", "signature", "Sign", .GlanceWith { with: "--sign" })) }
+        if readable(s) { out.push(.Both { key: "read", art: "aloud", text: "Read aloud", msg: if s.aloud.is_some() { .AloudStop } else { .ReadAloud }, on: s.aloud.is_some() }) }
+        return out
+    }
     if came_from(s, s.path) is .Some(from) { out.push(both("backto", "back", "Back to ${shorten(base_name(from), 22)}", .BrowseUp)) }
     else if s.alone && s.alone_from != "" && s.edit.is_none() { out.push(both("backto", "back", "Back to ${shorten(base_name(bare(s.alone_from)), 22)}", .BackTo)) }
     if can_change(s) { out.push(both("edit", "edit", "Edit", .EditToggle)) }
@@ -60,13 +66,13 @@ priv fn at_end(s: State) -> Vec<Part> {
     let out: Vec<Part> = []
     let single = s.folder.is_none() && s.compare.is_none()
     if single {
-        if s.changed || s.turn != 0 { out.push(.Word { key: "save", text: save_label(s), msg: .Save, main: true }) }
+        if (s.changed || s.turn != 0) && !s.looking { out.push(.Word { key: "save", text: save_label(s), msg: .Save, main: true }) }
         if (s.pdf.on || s.edit.is_some()) && s.arrange.is_none() { out.push(named("done", "Done", .EditToggle)) }
         else if marking(s) && s.arrange.is_none() { out.push(named("done", "Done", .MarkUp)) }
         if s.arrange.is_some() { out.push(named("done", "Done", .Pages { act: .Shut })) }
     }
     if has_said(s) && !s.pdf.on { out.push(.Both { key: "agents", art: "note", text: if said_count(s) > 0 { "${said_count(s)}" } else { "" }, msg: .Agents { ask: .Panel }, on: panel_shown(s) }) }
-    if single && s.arrange.is_none() && !s.pdf.on { out.push(.Tool { key: "beside", art: "beside", msg: .MenuBeside, on: false }) }
+    if single && s.arrange.is_none() && !s.pdf.on && !s.looking { out.push(.Tool { key: "beside", art: "beside", msg: .MenuBeside, on: false }) }
     if findable(s) && !s.pdf.on { out.push(.Tool { key: "find", art: "find", msg: if s.find.is_some() { .FindClose } else { .FindOpen }, on: false }) }
     out.push(.Tool { key: "dots", art: "dots", msg: .MenuMore, on: false })
     out

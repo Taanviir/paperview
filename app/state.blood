@@ -98,7 +98,8 @@ pub enum Todo {
     /// Plays a video or sound of the open slides.
     Clip { url: str, beside: bool }
     History { ask: Past }
-    Glance { open: bool }
+    /// `with` is what to start on the file: "--sign", "--edit" or nothing.
+    Glance { open: bool, with: str }
     GlanceLarge
     /// Quick look goes to the taskbar.
     GlanceAway
@@ -262,6 +263,10 @@ pub enum Msg {
     /// Let go somewhere, which may be further on than the last move said.
     PressDrop { x: f32, y: f32 }
     RightAt { x: f32, y: f32 }
+    MiddleAt { x: f32, y: f32 }
+    MiddleUp
+    DriftTo { x: f32, y: f32 }
+    DriftEnd
     /// Files dropped from another program, or from here by way of outside.
     Dropped { x: f32, y: f32, paths: Vec<str> }
     /// The menu key, for what the keyboard is on.
@@ -427,6 +432,9 @@ pub enum Msg {
     History { ask: Past }
     /// Opens what quick look shows in Paperview's own window, or puts it away.
     Glance { open: bool }
+    GlanceWith { with: str }
+    /// Esc in quick look: first for what's open in it, then for the window.
+    GlanceEscape
     GlanceLarge
     GlanceAway
     /// The button of quick look's window under the mouse, from 1, and the one held down.
@@ -659,6 +667,10 @@ pub struct State {
     pub came: Vec<(str, str)> = []
     /// This is the small window of quick look, and whether it shows now.
     pub looking: bool = false
+    /// In quick look: the file is one that can be signed, in Paperview's own window.
+    pub look_sign: bool = false
+    /// What to do with the file that's opening, once it's there: "--sign" or "--edit", asked for in quick look.
+    pub start_with: str = ""
     pub looked: bool = false
     /// It shows once the player knows how large the video is.
     pub sizing: bool = false
@@ -709,6 +721,9 @@ pub struct State {
     pub drawing: u64 = 0
     pub side_wide: f32 = SIDE_WIDE
     pub side_scroll: f32 = 0.0
+    /// A list on its way after a turn of the wheel: which, how far it still goes, and where it was left.
+    pub rolling: Option<Rolling> = .None
+    pub drift: Option<Drift> = .None
     pub pins_scroll: f32 = 0.0
     /// When and where a folder's card was last clicked.
     pub went_in: WentIn = WentIn {}
@@ -966,7 +981,7 @@ pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h -
 pub fn short_bar(s: State) -> f32 { if s.short == "" && !s.tracked && s.comments.is_empty() || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
-priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
+priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
 
 pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
@@ -1135,6 +1150,10 @@ pub fn step_zoom(from: f32, up: bool) -> f32 {
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.drift.is_some() && !leaves_drift(msg) {
+        s.drift = .None
+        if msg is .Escape | .GlanceEscape | .RightAt { .. } { return }
+    }
     let (was, left) = (s.scroll, s.glide)
     act_on_msg(mut s, move msg, mut cmds)
     hold_place(mut s)
@@ -1197,7 +1216,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if std.mem.take(mut s.folder) is .Some(f) { f.picked.clear(); f.anchor = index; f.on = index; s.folder = .Some(move f) }
             card_go(mut s, index)
         }
-        .CardScroll { dy } => { s.tip = .None; if std.mem.take(mut s.folder) is .Some(f) { f.scroll += dy; settle_folder(s, mut f); s.folder = .Some(move f) } }
+        .CardScroll { dy } => { s.tip = .None; roll_by(mut s, .Cards, dy) }
         .QuickWith { text } => {
             if s.tree.root == "" { return }
             s.quick = .Some(Quick { query: text.clone(), ..start_quick(s.tree.root, s.tree.rules) })
@@ -1428,7 +1447,9 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PackStep { by } => pack_step(mut s, by)
         .History { ask } => past(mut s, ask.clone())
         .Sure => { if s.over is .Sure(q) { let what = q.then.clone(); s.over = .None; s.todo.push(if what == .OldThings { Todo.DropOld } else { .History { ask: what } }) } }
-        .Glance { open } => s.todo.push(.Glance { open: open })
+        .Glance { open } => s.todo.push(.Glance { open: open, with: "" })
+        .GlanceWith { with } => s.todo.push(.Glance { open: true, with: with.clone() })
+        .GlanceEscape => { if is_modal(s) || s.find.is_some() || s.paging.is_some() || s.aloud.is_some() || info_shown(s) || s.selected.is_some() { on(mut s, .Escape, mut cmds) } else { on(mut s, .Glance { open: false }, mut cmds) } }
         .GlanceHot { hot, held } => { s.frame.hot = hot; s.frame.held = held }
         .GlanceAway => { s.frame.hot = 0; s.frame.held = 0; if s.looking { s.todo.push(.GlanceAway) } }
         .GlanceLarge => { s.frame.held = 0; if s.looking { s.look_large = !s.look_large; s.todo.push(.GlanceLarge) } }
@@ -1798,7 +1819,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             settle(mut s)
             s.info_scroll = was
         }
-        .InfoScroll { dy } => { s.tip = .None; s.info_scroll += dy; settle_info(mut s) }
+        .InfoScroll { dy } => { s.tip = .None; roll_by(mut s, .Details, dy) }
         .InfoStep { index, id } => { show_lead(mut s, index, 0.0); cmds.focus(id) }
         .FactCopy { row } => { let f = facts_of(s); if row < f.len() { s.todo.push(.CopyFact { row: row, text: f[row].value.clone() }) } }
         .FactDone => { s.fact_copied = .None; if s.tip is .Some(t) { if t.text == COPIED { s.tip = .None } } }
@@ -1917,6 +1938,10 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PressMove { x, y } => press_move(mut s, x, y)
         .PressUp => press_up(mut s, mut cmds)
         .PressDrop { x, y } => { press_move(mut s, x, y); press_up(mut s, mut cmds) }
+        .MiddleAt { x, y } => drift_start(mut s, x, y)
+        .MiddleUp => drift_up(mut s)
+        .DriftTo { x, y } => drift_to(mut s, x, y)
+        .DriftEnd => s.drift = .None
         .RightAt { x, y } => {
             press_drop(mut s)
             let _ = take_menu(mut s)
@@ -2003,8 +2028,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let .Some(m) = take_menu(mut s) else { return }
             if index < m.entries.len() { if m.entries[index].msg is .Some(x) { on(mut s, x.clone(), mut cmds) } }
         }
-        .SideScroll { dy } => { s.tip = .None; s.side_scroll += dy; settle_side(mut s) }
-        .PinScroll { dy } => { s.tip = .None; s.pins_scroll += dy; settle_side(mut s) }
+        .SideScroll { dy } => { s.tip = .None; roll_by(mut s, .Side, dy) }
+        .PinScroll { dy } => { s.tip = .None; roll_by(mut s, .Pins, dy) }
         .SideMove { by } => { s.backward = by < 0; side_move(mut s, by) }
         .SideGo => {
             let .Some(i) = side_row(s) else { return }
@@ -2967,7 +2992,7 @@ pub fn edit_bars(s: State) -> f32 {
     if d.conflict { find_h(s) + (if d.clash.len() > 0 && d.clash[d.on_clash].theirs > 0 { 20.0 * std.num.min(d.clash[d.on_clash].theirs, 5).to_f32() + 12.0 } else { 0.0 }) } else { 0.0 }
 }
 
-priv fn edit_act(mut s: State, act: EditAct) {
+fn edit_act(mut s: State, act: EditAct) {
     match act { .Copy | .Cut | .Paste => { s.todo.push(.EditClip { act: act }); return }, _ => {} }
     let unit = shown_zoom(s) * 4.0 / 3.0
     if std.mem.take(mut s.edit) is .Some(d) {

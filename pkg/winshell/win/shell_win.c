@@ -761,7 +761,7 @@ static void add_drops(HDROP drop) {
 
 // Presses ui doesn't pass on: kind, x, y. Only the window's own thread touches them.
 #define PRESSES 32u
-enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5, PRESS_FULL_KEY = 6, PRESS_WRAP_KEY = 7 };
+enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5, PRESS_FULL_KEY = 6, PRESS_WRAP_KEY = 7, PRESS_MIDDLE = 8, PRESS_MIDDLE_UP = 9 };
 static int32_t g_press[PRESSES * 3u];
 static uint32_t g_press_n;
 
@@ -1081,6 +1081,16 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         add_press(w, PRESS_RIGHT, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
     }
+    if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK) {
+        SetCapture(w);
+        add_press(w, PRESS_MIDDLE, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+    }
+    if (msg == WM_MBUTTONUP) {
+        if (GetCapture() == w && !(wp & MK_LBUTTON)) (void)ReleaseCapture();
+        add_press(w, PRESS_MIDDLE_UP, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+    }
     if (msg == WM_XBUTTONUP) {
         add_press(w, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? PRESS_BACK : PRESS_FORWARD, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return TRUE;
@@ -1296,6 +1306,16 @@ static DWORD WINAPI warm_graphics(void *unused) {
 void pv_shell_warm_up(void) {
     HANDLE t = CreateThread(NULL, 0u, warm_graphics, NULL, 0u, NULL);
     if (t != NULL) CloseHandle(t);
+}
+
+// Windows starts a program in the folder of the file it opens, and can't delete or rename that folder until the
+// program ends. What this one starts would be in there too. The user's own folder is one nobody deletes.
+void pv_shell_leave_folder(void) {
+    wchar_t to[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", to, MAX_PATH);
+    if (n > 0u && n < MAX_PATH && SetCurrentDirectoryW(to)) return;
+    n = GetSystemDirectoryW(to, MAX_PATH);
+    if (n > 0u && n < MAX_PATH) (void)SetCurrentDirectoryW(to);
 }
 
 // Whether a screen reader is on, looked up once a second. Most say so to Windows, and Narrator only in

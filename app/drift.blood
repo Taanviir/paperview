@@ -1,0 +1,127 @@
+/// Scrolling with the middle button, as in browsers: a click leaves a mark, and the view moves the way the mouse
+/// is from it, faster further away. Anything else pressed ends it. Held down, it lasts until the button is let go.
+namespace paperview
+
+/// Where the mark is and the mouse now, in the window. What's scrolled is a list, or the open file without one.
+@derive(Copy, Eq)
+pub struct Drift {
+    pub list: Option<Scroller>
+    /// It's the second of two files.
+    pub aside: bool
+    /// Which ways there's anything to see.
+    pub across: bool
+    pub down: bool
+    pub x: f32
+    pub y: f32
+    pub to_x: f32
+    pub to_y: f32
+    /// The mouse has been away from the mark.
+    pub left: bool = false
+    /// It goes on until the end is reached.
+    pub going: bool = false
+}
+
+/// What the window says while the mouse only moves or time passes, and the button's own. All else ends it.
+pub fn leaves_drift(m: Msg) -> bool {
+    if m is .Aside { act } { return leaves_drift(act.get()) }
+    if m is .Clip { ask } { return ask is .Near { .. } }
+    by_itself(m) || (m is .MiddleAt { .. } | .MiddleUp | .DriftTo { .. } | .GlanceHot { .. } | .Pointer { .. } | .TableHover { .. } | .TabNear { .. } | .CheckDisk | .Blink | .EditFocus | .PanelFocus | .WebAsked)
+}
+
+/// This near the mark nothing moves.
+priv const STILL: f32 = 14.0
+
+/// In units a second.
+fn drift_speed(by: f32) -> f32 {
+    let far = std.f32.max(by.abs() - STILL, 0.0)
+    let fast = far * 5.0 + far * far * 0.035
+    if by < 0.0 { -fast } else { fast }
+}
+
+/// What the middle button would scroll at a point of the window.
+priv fn drifts_at(s: State, x: f32, y: f32) -> Option<(Option<Scroller>, bool)> {
+    let at = front(s)
+    if !(at is .Page | .Drawer) || presenting(s) || in_cinema(s) || y < bar_h(s) { return .None }
+    if side_shown(s) && x < side_w(s) { return .Some((.Some(if y < pins_top(s) + pins_h(s) { .Pins } else { .Side }), false)) }
+    if at == .Drawer { return .None }
+    if s.folder.is_some() { return .Some((.Some(.Cards), false)) }
+    if aside_w(s) > 0.0 && x >= s.win_w - aside_w(s) { return .Some((view_list(s.beside[0]), true)) }
+    let right = s.win_w - aside_w(s)
+    if info_shown(s) && x >= right - info_w(s) && x < right { return .Some((.Some(.Details), false)) }
+    .Some((view_list(s), false))
+}
+
+priv fn view_list(s: State) -> Option<Scroller> { match shows(s) { .Zip => .Some(.Pack), .Pages => .Some(.Pages), _ => .None } }
+
+priv fn place_in(s: State, list: Option<Scroller>) -> (f64, f64) {
+    if list is .Some(what) { return (0.0, list_at(s, what).to_f64()) }
+    if s.edit is .Some(d) { return (0.0, d.scroll) }
+    if s.table is .Some(t) { return (t.x, t.y) }
+    (s.scroll_x.to_f64(), s.scroll.to_f64())
+}
+
+/// Answers whether anything moved.
+priv fn drift_by(mut s: State, list: Option<Scroller>, dx: f32, dy: f32) -> bool {
+    let was = place_in(s, list)
+    if list is .Some(what) { list_to(mut s, what, list_at(s, what) + dy) }
+    else if s.edit.is_some() { edit_act(mut s, .Scroll { dy: dy }) }
+    else if s.table.is_some() { slide(mut s, dx, dy) }
+    else if shows(s) is .File | .Comparison { s.scroll += dy; s.scroll_x += dx; settle(mut s); s.glide = 0.0 }
+    was != place_in(s, list)
+}
+
+/// There's something that way, or the other way. The view ends up where it was.
+priv fn has_more(mut s: State, list: Option<Scroller>, dx: f32, dy: f32) -> bool {
+    if drift_by(mut s, list, dx, dy) { let _ = drift_by(mut s, list, -dx, -dy); return true }
+    if drift_by(mut s, list, -dx, -dy) { let _ = drift_by(mut s, list, dx, dy); return true }
+    false
+}
+
+/// The middle button went down.
+pub fn drift_start(mut s: State, x: f32, y: f32) {
+    if std.mem.take(mut s.drift).is_some() || s.grip.is_some() { return }
+    press_drop(mut s)
+    if take_menu(mut s).is_some() { return }
+    let .Some((list, aside)) = drifts_at(s, x, y) else { return }
+    s.rolling = .None
+    let (across, down) = if aside { (has_more(mut s.beside[0], list, 1.0, 0.0), has_more(mut s.beside[0], list, 0.0, 1.0)) } else { (has_more(mut s, list, 1.0, 0.0), has_more(mut s, list, 0.0, 1.0)) }
+    if !across && !down { return }
+    s.drift = .Some(Drift { list: list, aside: aside, across: across, down: down, x: x, y: y, to_x: x, to_y: y })
+}
+
+pub fn drift_to(mut s: State, x: f32, y: f32) {
+    if s.drift is .Some(d) {
+        let far = (x - d.x).abs() > STILL || (y - d.y).abs() > STILL
+        s.drift = .Some(Drift { to_x: x, to_y: y, left: d.left || far, going: far, ..d })
+    }
+}
+
+/// The button was let go of. A click leaves it on.
+pub fn drift_up(mut s: State) { if s.drift is .Some(d) { if d.left { s.drift = .None } } }
+
+pub fn drift_on(mut s: State, ms: f32) -> bool {
+    let .Some(d) = s.drift else { return false }
+    if !d.going { return false }
+    let dx = if d.across { drift_speed(d.to_x - d.x) * ms / 1000.0 } else { 0.0 }
+    let dy = if d.down { drift_speed(d.to_y - d.y) * ms / 1000.0 } else { 0.0 }
+    if d.aside && (s.beside.is_empty() || aside_w(s) <= 0.0) { s.drift = .None; return true }
+    let moved = if d.aside { drift_by(mut s.beside[0], d.list, dx, dy) } else { drift_by(mut s, d.list, dx, dy) }
+    if !moved { s.drift = .Some(Drift { going: false, ..d }) }
+    moved
+}
+
+priv const DRIFT_MARK: f32 = 30.0
+
+/// The mark, over a clear sheet that has the mouse while this lasts.
+pub fn drift_view(s: State, d: Drift, mut v: ui.View<Msg>, l: Look) {
+    v.col("drift", ui.Box { h: .Fill, pad: ui.Insets { left: std.f32.max(d.x - DRIFT_MARK / 2.0, 0.0), top: std.f32.max(d.y - DRIFT_MARK / 2.0, 0.0) }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed { pt: DRIFT_MARK }, h: .Fixed { pt: DRIFT_MARK }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(l.pop), radius: DRIFT_MARK / 2.0, shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.28 }) }) { mut v =>
+            icon(mut v, "way", 20.0, l.art, .Tools, tool_at(if !d.down { "driftside" } else if d.across { "driftall" } else { "drift" }))
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Move => .Send(.DriftTo { x: e.rect.x + e.x, y: e.rect.y + e.y })
+        .Down { .. } | .Wheel { .. } => .Send(.DriftEnd)
+        _ => .Pass
+    } }
+}
