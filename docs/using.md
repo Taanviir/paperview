@@ -160,7 +160,7 @@ Drag anything you added to move it, and drag a corner to resize it. While it's s
 
 Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your computer, and any colour under the coloured wheel. **Done** or Esc goes back to reading.
 
-- **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text.
+- **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text. From the keyboard, go to the tool with Tab and press Enter: the text starts in the middle of the page, and the arrows move it once you've pressed Esc.
 - **Picture**, the date and a note go in the middle of the page. Drag them into place.
 - **White out.** Drag over a part of the page to cover it. What's under it is taken out of the saved copy too: text, pictures, form fields, notes and links. If a picture is only partly covered, as in a scan, the whole page is saved as a picture.
 - **Highlight, underline and strike out** share a button. Pick one, then select text. Without editing, the same three show beside text you select.

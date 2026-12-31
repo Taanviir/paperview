@@ -1412,7 +1412,15 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TabOn { back } => s.todo.push(.TabOn { back: back })
         .FocusOn { id } => { off_list(mut s); cmds.focus(id) }
         .ListOn => { s.keyboard = .List; let i = side_row(s) ?? 0; if i < s.tree.rows.len() { s.side_on = s.tree.rows[i].path.clone(); show_row(mut s, i) } }
-        .ByKey { act } => { let m: Msg = std.Box.get(act).clone(); on(mut s, move m, mut cmds); s.still = true; if take_menu(mut s) is .Some(m) { m.grows = false; s.over = .Menu(move m); first_on(mut s) } }
+        .ByKey { act } => {
+            let m: Msg = std.Box.get(act).clone()
+            let writes = m is .Pdf { act: .Pick { tool: .Text } }
+            on(mut s, move m, mut cmds)
+            // There's no spot to click from the keyboard.
+            if writes && s.pdf.on { write_in_middle(mut s); refocus(s, mut cmds) }
+            s.still = true
+            if take_menu(mut s) is .Some(m) { m.grows = false; s.over = .Menu(move m); first_on(mut s) }
+        }
         .TurnSeen => { s.turn_seen = true; on(mut s, .Turn { right: true }, mut cmds) }
         .Space => {
             if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a); return }

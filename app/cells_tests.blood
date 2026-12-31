@@ -417,3 +417,24 @@ test "many sheets' names scroll, and the open one's comes into view without movi
     bring_tab(mut s)
     assert tabs(s) == 0.0
 }
+
+test "a screen reader hears the picked cells" {
+    provide { std.sys.MemFs } {
+        let (s, d) = sheet_open("Name,City\nAda,Paris\nBob,\n")?
+        for (b, words) in [((1u64, 1u64, 1u64, 1u64), "B2, City, Paris"), ((2u64, 1u64, 2u64, 1u64), "B3, City, empty"), ((0u64, 1u64, 0u64, 1u64), "B1, City"), ((1u64, 0u64, 2u64, 1u64), "A2 to B3")] {
+            pick(mut s, b)
+            let _ = d.say_cells(mut s)
+            let .Some(t) = s.table else { assert false; return }
+            assert t.spoken == words
+        }
+        for reader in [false, true] {
+            s.reader = reader
+            let w = ui.Scene.open<Msg>(1024, 900.0, 500.0)
+            let sh = ui.FakeShell {}
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let heard = false
+            for n in w.a11y.update.nodes { if w.a11y.speak(n.id).starts_with("A2 to B3") { heard = true } }
+            assert heard == reader
+        }
+    }
+}

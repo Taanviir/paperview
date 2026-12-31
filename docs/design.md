@@ -69,6 +69,10 @@ The idea: a computer sees code, and Paperview shows what's in it. So the page is
 - Read aloud speaks only English. It says so for other languages.
 - Old .doc and .ppt files don't open. Some rare kinds of Mermaid diagram show as their code.
 - On Linux there's no Quick look, no updating by itself and no agents.
+- With the keyboard alone, text can be added to a PDF, but the text that's already there can't be changed, and white out, drawing, shapes, links and form fields need a mouse. So does drawing a new signature.
+- Not tried with a real screen reader: the tests check what one is told. Windows' high-contrast colours aren't used.
+- Comments in Word documents don't show, and nothing says they're there.
+- Reading a long document there's no list of its pages beside it. Its headings are in Details.
 - A crash report from Linux has where it happened, but not Blood's own message.
 - Installing over a running Quick look ends it until Paperview is opened again.
 - The installer isn't signed, so Windows warns about it. Its virus scanner has also taken test installers for malware by its own guess.

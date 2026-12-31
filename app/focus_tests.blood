@@ -162,3 +162,19 @@ test "the mouse's arrow is a hand over what can be clicked, and not over the pag
         assert pointer_on(w, s) == want
     }
 }
+
+test "a PDF's text tool writes from the keyboard, and says it's the one in use" {
+    let s = one_open()
+    s.pdf.on = true
+    let had = taps(mut s, [.Tab, .Tab, .Tab, .Tab])
+    assert had.ends_with("Change or add text, button, selected, ")
+    let _ = taps(mut s, [.Tab, .Tab, .Tab, .Tab, .Enter])
+    assert s.stamps.len() == 1 && s.stamps[0].kind is .Text { .. } && is_typing(s) && s.stamps[0].page == 0
+    send(mut s, .EditType { text: "Hi" })
+    assert s.stamps[0].kind is .Text { text, .. } && text == "Hi"
+    let was = s.stamps[0].y
+    let _ = taps(mut s, [.Escape, .Up, .Up])
+    assert !is_typing(s) && s.stamps[0].y < was
+    let _ = taps(mut s, [.Escape])
+    assert s.picked.is_none() && s.stamps.len() == 1 && s.pdf.on
+}
