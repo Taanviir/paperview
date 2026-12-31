@@ -16,6 +16,8 @@ pub struct Quick {
     pub on: u64 = 0
     /// How many of `files`, at the start, are ones opened lately.
     pub lately: u64 = 0
+    /// The open file, which isn't listed until it's typed.
+    pub now: str = ""
     /// Not offered: the open file, when choosing one to compare it with.
     pub without: str = ""
     /// What's picked shows beside the open file.
@@ -46,6 +48,7 @@ pub fn recent_quick(root: str, recent: Vec<str>, rules: Rules) -> Quick {
     let q = start_quick(root, rules)
     for i in 1..recent.len() { q.files.push(recent[i].clone()); if q.shown.len() < MAX_SHOWN { q.shown.push(i - 1) } }
     q.lately = q.files.len()
+    if recent.len() > 0 { q.now = recent[0].clone() }
     q
 }
 
@@ -114,10 +117,11 @@ priv fn skipped(name: str) -> bool {
 pub fn Quick.pick(mut q: Quick) {
     let want = q.query.lower()
     if want == "" && q.without != "" && !q.pdfs { q.nearest(); return }
-    // Any others would be there by chance.
     if want == "" && (q.lately > 0 || q.without == "" && !q.pdfs && !q.beside) {
         q.shown.clear()
         for i in 0..std.num.min(q.lately, MAX_SHOWN) { q.shown.push(i) }
+        // Then those right in the open folder. Any deeper ones would be there by chance.
+        if q.dirs.len() > 0 { for i in q.lately..q.files.len() { if q.shown.len() >= MAX_SHOWN { break }; if q.files[i] != q.now && dir_name(q.files[i]) == q.dirs[0] { q.shown.push(i) } } }
         return
     }
     for i in q.names.len()..q.files.len() { q.names.push(base_name(q.files[i])) }

@@ -37,7 +37,7 @@ Of a very large file, only the start shows: 100 MB of text or code, 5 MB of Mark
 
 ## Finding files
 
-Ctrl+O, or a click on the panel in the middle of the top bar, opens the search. Before you type, it lists the files and folders you opened last.
+Ctrl+O, or a click on the panel in the middle of the top bar, opens the search. Before you type, it lists the files and folders you opened last, and what's in the open folder.
 
 - **By name.** Type a few letters of a file or folder. Files come from the open folder. Folders can be anywhere in your home folder, or near a folder you've opened before, in WSL too.
 - **By path.** Type a Windows path such as `C:\Users\me`, or a Linux one such as `/home/me` or `~`. The list shows what's in there. Tab goes into the folder you're on.
@@ -203,7 +203,7 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 **Save a copy** (Ctrl+S) writes a new file, and the original stays as it was. Only text is saved in its own file, and there the button says **Save**. For slides it's **Save as PDF**. Paperview asks where a copy goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `(signed)`, `(filled)` or `(turned)` when that's all you did.
 
-**Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ⋯ menu.
+**Export PDF** makes a PDF of a document, slides, the sheet you're on, a picture, text or a web page. In a PDF it's **Save a copy** instead. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ⋯ menu.
 
 Ctrl+R turns a picture or PDF, and saving then keeps the turn.
 

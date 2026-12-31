@@ -39,7 +39,8 @@ priv fn at_start(s: State) -> Vec<Part> {
     if can_edit(s) && s.edit.is_none() && !gone_file(s) { out.push(both("edit", "edit", "Edit", .EditToggle)) }
     if s.signable && s.edit.is_none() { out.push(.Both { key: "mark", art: "signature", text: "Sign", msg: .MarkUp, on: marking(s) }) }
     if readable(s) { out.push(.Both { key: "read", art: "aloud", text: "Read aloud", msg: if s.aloud.is_some() { .AloudStop } else { .ReadAloud }, on: s.aloud.is_some() }) }
-    if kind_of(s.path) == .Web && s.edit.is_none() { out.push(both("web", if s.web.is_some() { "code" } else { "web" }, if s.web.is_some() { "Show the code" } else { "Show the page" }, .Web { ask: .Code })) }
+    // The way to the code is in the ... menu, as Edit shows it too.
+    if kind_of(s.path) == .Web && s.web.is_none() && s.edit.is_none() { out.push(both("web", "web", "Show the page", .Web { ask: .Code })) }
     if only_shown(s) { out.push(both("usual", "external", "Open in its usual app", .OpenUsual { path: s.path.clone() })) }
     out
 }
@@ -50,7 +51,8 @@ fn in_middle(s: State) -> Vec<Part> {
     if s.web is .Some(w) { if w.now.failed.is_some() { return out } }
     if s.pdf.on { return out }
     zoom_parts(s, mut out)
-    if (s.what == .Picture) && s.compare.is_none() { out.push(.Tool { key: "turn", art: "turn", msg: .TurnSeen, on: false }) }
+    if s.what == .Picture && s.compare.is_none() { out.push(.Tool { key: "turn", art: "turn", msg: .TurnSeen, on: false }) }
+    else if kind_of(s.path) == .Pdf && s.what == .Pages && s.compare.is_none() { out.push(.Tool { key: "turn", art: "turn", msg: .Turn { right: true }, on: false }) }
     out
 }
 
@@ -92,7 +94,7 @@ pub fn tools_of(s: State) -> Tools {
     let k = t.start.len()
     if s.pdf.on && w < 1120.0 { while k > 0 { k -= 1; t.start[k] = bare_part(t.start[k]) } }
     while k > 0 && !(parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) + later + 8.0 <= w) { k -= 1; t.start[k] = bare_part(t.start[k]) }
-    while t.mid.len() > 3 && parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) + 8.0 > w { let _ = t.mid.try_remove(0) }
+    while t.mid.len() > 3 && parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) + 8.0 > w { if t.mid[t.mid.len() - 1] is .Tool { key: "turn", .. } { let _ = t.mid.try_pop() } else { let _ = t.mid.try_remove(0) } }
     if parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) > w { t.mid.clear() }
     let tools = s.pdf.on && s.arrange.is_none()
     while t.start.len() > 1 && parts_w(t.start) + parts_w(t.end) + (if tools { later + 8.0 } else { 0.0 }) > w { if t.start.try_pop() is .Some(p) { if tools { let _: Option<()> = try t.more.insert(0, p) } } }
