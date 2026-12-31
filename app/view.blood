@@ -102,7 +102,7 @@ fn tip_of(key: str, name: str) -> str {
         "sidebar" => "Show or hide the sidebar (Ctrl+B)"
         "back" => "Back (Alt+←)"
         "forward" => "Forward (Alt+→)"
-        "sign" => "Mark up"
+        "sign" => "Sign"
         "above" => "Previous match (Shift+Enter)"
         "below" => "Next match (Enter)"
         "close" => "Close (Esc)"
@@ -284,7 +284,7 @@ pub fn keep_type(name: str, room: f32) -> str {
     "${name[0..to].clone().trim()}…${name[end..name.len()]}"
 }
 
-fn has_draft(s: State, path: str) -> bool { for d in s.drafts { if d.path == path { return true } }; false }
+fn has_draft(s: State, path: str) -> bool { for d in s.drafts { if d.path == path { return true } }; s.kept_back.contains(path) }
 
 /// A pinned folder, kept over the list.
 /// Ctrl and an arrow key move a pinned folder, as dragging does.
@@ -963,7 +963,7 @@ const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "F, M, C", does: "In a video: full screen, mute, subtitles", when: "media" },
     KeyRow { keys: "", does: "Working on a file" },
     KeyRow { keys: "Ctrl+E", does: "Edit a PDF or a text file", when: "edit pdf", main: true },
-    KeyRow { keys: "Ctrl+S", does: "Save", when: "edit sign", main: true },
+    KeyRow { keys: "Ctrl+S", does: "Save text, or a copy of anything else", when: "edit sign", main: true },
     KeyRow { keys: "Ctrl+D", does: "Compare with another file", when: "compare", main: true },
     KeyRow { keys: "F7", does: "Next change, or an agent's next comment (with Shift, the one before)", when: "changes" },
     KeyRow { keys: "Ctrl+Shift+V", does: "Switch between page and code", when: "web" },
@@ -1369,13 +1369,13 @@ priv fn dashes(s: State, x: f32, y: f32, w: f32, h: f32, ink: ui.Color, mut v: u
 
 /// Asked before anything added or typed is lost.
 priv fn leave_view(s: State, mut v: ui.View<Msg>, l: Look) {
-    let more = s.drafts.len() + (if s.changed { 1 } else { 0 })
-    let one = if s.edit.is_none() && s.drafts.len() == 1 { base_name(s.drafts[0].path) } else { base_name(s.path) }
+    let more = s.drafts.len() + s.kept_back.len() + (if s.changed { 1 } else { 0 })
+    let one = base_name(if s.changed { s.path } else if s.drafts.len() > 0 { s.drafts[0].path } else if s.kept_back.len() > 0 { s.kept_back[0] } else { s.path })
     question(s, "leave", if leaving(s) == .Some(.Quit) && more > 1 { "Save your changes to $more files?" } else { "Save your changes to ${shorten(one, 30)}?" }, "", mut v, l) { mut v =>
         word(mut v, "drop", "Don't save", l, .Leave)
         v.space()
         word(mut v, "stay", "Cancel", l, .Stay)
-        primary(mut v, "save", if s.edit.is_some() || !s.changed { "Save" } else { "Save a copy" }, l, .Save)
+        primary(mut v, "save", if s.changed { save_label(s) } else if s.drafts.len() > 0 { "Save" } else { "Save a copy" }, l, .Save)
     }
 }
 

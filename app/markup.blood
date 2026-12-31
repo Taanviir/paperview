@@ -701,12 +701,8 @@ pub fn pdf_act(mut s: State, act: PdfAct) {
         }
         .Shut => {
             let_go(mut s)
-            if s.changed && s.pdf.on { s.toast = "Not saved yet. Save makes a copy with your changes." }
-            s.pdf.on = false
-            s.pdf.tool = .Text
-            s.pdf.over = .None
-            s.pdf.swap = .None
-            s.tool = .None
+            if s.changed && s.pdf.on { s.over = .Leave(.Done { path: s.path.clone() }); return }
+            put_tools_away(mut s)
         }
         .Pick { tool } => {
             let_go(mut s)
@@ -759,8 +755,23 @@ pub fn escape_pdf(mut s: State) -> bool {
     }
     if is_typing(s) || s.picked.is_some() || s.on_field.is_some() { let_go(mut s); return true }
     if !s.pdf.on { return false }
-    if s.pdf.swap.is_some() { s.pdf.swap = .None } else if s.pdf.tool != .Text { s.pdf.tool = .Text } else { pdf_act(mut s, .Shut) }
+    if s.pdf.swap.is_some() { s.pdf.swap = .None } else if s.pdf.tool != .Text { s.pdf.tool = .Text } else { leave_tools(mut s) }
     true
+}
+
+pub fn put_tools_away(mut s: State) {
+    let_go(mut s)
+    s.pdf.on = false
+    s.pdf.tool = .Text
+    s.pdf.over = .None
+    s.pdf.swap = .None
+    s.tool = .None
+}
+
+/// With Escape, which always leads out: a question would only come back with the next press.
+pub fn leave_tools(mut s: State) {
+    put_tools_away(mut s)
+    if s.changed { s.toast = "Not saved yet. ${save_label(s)} keeps your changes." }
 }
 
 /// Nothing came of the change that was about to be made.

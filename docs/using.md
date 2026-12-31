@@ -149,7 +149,7 @@ Switch on **File history** in Settings (Ctrl+,) and Paperview keeps earlier vers
 
 ## Signing and marking up
 
-In a PDF, press **Sign**. Text and dates are under **Edit** there. In a Word document, PowerPoint slides or a picture, press **Mark up**, and a bar with the tools shows at the bottom.
+Press **Sign** in a PDF, a Word document, PowerPoint slides or a picture, and a bar with the tools shows at the bottom. **Done** at the right puts it away, and asks what to do with changes you haven't saved.
 
 - **Signature.** Draw it, or use a picture of it. **Save for next time** keeps it on your computer. It can keep eight.
 - **Text** and **Date** add words. Type right on the page.
@@ -158,7 +158,7 @@ Drag anything you added to move it, and drag a corner to resize it. While it's s
 
 ## Editing a PDF
 
-Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your computer, and any colour under the coloured wheel. **Done** or Esc goes back to reading.
+Press **Edit** (Ctrl+E). The bar over the page then has the tools, and the one at the bottom sets how things look: any font on your computer, and any colour under the coloured wheel. **Done** goes back to reading, and asks about changes you haven't saved. Esc goes back without asking, and your changes stay on the page.
 
 - **Text.** Point at the page, and a frame shows the line or paragraph a click would change. Click it and type. It keeps its font, size and colour. Click an empty spot to add text. From the keyboard, go to the tool with Tab and press Enter: the text starts in the middle of the page, and the arrows move it once you've pressed Esc.
 - **Picture**, the date and a note go in the middle of the page. Drag them into place.
@@ -201,18 +201,19 @@ Added pages bring their links and form fields, but not their PDF's bookmarks. A 
 
 ## Saving, exporting and printing
 
-**Save** (Ctrl+S) writes a copy, and the original stays as it was. Paperview asks where it goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `(signed)`, `(filled)` or `(turned)` when that's all you did.
+**Save a copy** (Ctrl+S) writes a new file, and the original stays as it was. Only text is saved in its own file, and there the button says **Save**. For slides it's **Save as PDF**. Paperview asks where a copy goes. Press Enter to save it beside the original, or type another name. Pick a folder to save it there, find one with **Browse folders**, or type a new folder's name in the path to have it made. If the name is taken you get one that's free, with **Replace** below it. The copy of a PDF is called `name (edited)`, or `(signed)`, `(filled)` or `(turned)` when that's all you did.
 
 **Export PDF** works on documents, slides, the sheet you're on, pictures, text and web pages. It's Ctrl+Shift+S, and **Print** is Ctrl+P. Both are in the ⋯ menu.
 
 Ctrl+R turns a picture or PDF, and saving then keeps the turn.
+
+You can open other files before you save. What you added or typed is kept, a dot marks those files in the sidebar and the search, and Paperview asks about them when you close it. Only a password you typed in a form isn't kept, so it asks about that file first.
 
 ## Editing text
 
 **Edit** (Ctrl+E) opens text, code, Markdown and web pages up to 2 MB. **Save** writes the file, and **Done** goes back to reading.
 
 - Markdown and web pages show the result beside the text, when the window is wide enough.
-- You can open other files before saving. A dot marks the ones with changes, and Paperview asks before it closes them.
 - Older files in Arabic, Hebrew, Russian, Chinese, Japanese or Korean often don't say how their letters are stored. Paperview works it out from the text, and saves the file the same way. If a very short file shows the wrong letters, that guess was wrong.
 - Unsaved changes are kept on disk while you type, so they come back after a crash.
 - If another app changed the file too, a bar at the top lets you choose **Keep mine** or **Take theirs** for each place, or for all of them.

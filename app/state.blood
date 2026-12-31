@@ -777,6 +777,10 @@ pub struct State {
     pub told: str = ""
     pub told_at: i64 = 0
     pub edit: Option<Edit> = .None
+    /// Other files with something unsaved on their pages, which is kept on the disk until they're open again.
+    pub kept_back: Vec<str> = []
+    /// The next of those is opened to be saved, on the way out.
+    pub save_next: bool = false
     /// Other files with unsaved edits.
     pub drafts: Vec<Draft> = []
     pub replace_with: str = ""
@@ -1293,6 +1297,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // Files with unsaved edits come first, after the open one, which isn't listed.
             let lately: Vec<str> = [s.path.clone()]
             for d in s.drafts { lately.push(d.path.clone()) }
+            for p in s.kept_back { lately.push(p.clone()) }
             for p in s.recent { if !lately.contains(p) { lately.push(p.clone()) } }
             // With no folder open yet, it's the open file's own that's looked through.
             s.quick = .Some(recent_quick(if s.tree.root == "" && s.path != "" { dir_name(s.path) } else { s.tree.root.clone() }, lately, s.tree.rules))
@@ -1526,7 +1531,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.tip = .None
             leave_folder(mut s)
             let_go(mut s)
-            if can_change(s) && !s.pdf.on { pdf_act(mut s, .Open) }
+            if can_change(s) && !s.pdf.on && !marking(s) { pdf_act(mut s, .Open) }
             s.pdf.tool = .Text
             s.tool = after_pad(s)
             s.pad_kept = .None
@@ -1661,7 +1666,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .UpdateGo => {
             s.sheet = .None
             if s.update is .Out { .. } { ask_link(mut s, RELEASES); return }
-            if s.changed || s.drafts.len() > 0 { s.toast = "Save your changes first, then update."; return }
+            if s.changed || s.drafts.len() + s.kept_back.len() > 0 { s.toast = "Save your changes first, then update."; return }
             s.todo.push(.UpdateGo)
         }
         .ShowLog => s.todo.push(.ShowLog)
@@ -1833,7 +1838,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Close => {
             // It isn't known yet whether that worked.
             if s.saving is .Some(c) && !c.print { s.quit_after = true; s.toast = "Closing once ${base_name(c.to)} is saved."; return }
-            if !s.changed && s.drafts.is_empty() { s.quitting = true; return }
+            if !s.changed && s.drafts.is_empty() && s.kept_back.is_empty() { s.quitting = true; return }
             s.quick = .None
             s.pad_kept = take_pad(mut s)
             s.over = .Leave(.Quit)
@@ -2027,6 +2032,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .MarkUp => {
             if !s.signable || s.edit.is_some() || presenting(s) { return }
             s.tip = .None
+            if marking(s) && s.changed { let_go(mut s); s.over = .Leave(.Done { path: s.path.clone() }); return }
             s.tool = if marking(s) { .None } else { .Ready }
             s.keyboard = .Page
             let_go(mut s)
@@ -2197,7 +2203,7 @@ priv fn escape_page(mut s: State, mut cmds: ui.Cmds<Msg>) {
     else if s.paging.is_some() { s.paging = .None }
     else if s.clip.is_some() { s.todo.push(.ClipDo { ask: .Shut }) }
     else if escape_pdf(mut s) {}
-    else if marking(s) { on(mut s, .MarkUp, mut cmds) }
+    else if marking(s) { leave_tools(mut s) }
     else if s.aloud.is_some() { stop_aloud(mut s) }
     else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
     else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
@@ -2260,9 +2266,10 @@ pub fn show_presented(mut s: State) {
 /// A menu or a dialog is open, and everything behind it waits.
 /// Where to go once unsaved work has been seen to.
 @derive(Eq, Show)
-pub enum Next { Quit, Close, Pages, Open { path: str, how: How = How {} } }
+/// `Done` is with editing or signing.
+pub enum Next { Quit, Close, Pages, Done { path: str }, Open { path: str, how: How = How {} } }
 
-pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFile, .Pages => .PagesShut, .Open { path, how } => .OpenPath { path: path.clone(), how: how.clone() } } }
+pub fn Next.todo(n: Next) -> Todo { match n { .Quit => .Quit, .Close => .CloseFile, .Pages => .PagesShut, .Done { path } => .OpenPath { path: path.clone() }, .Open { path, how } => .OpenPath { path: path.clone(), how: how.clone() } } }
 
 /// What fills the screen. A page or slide is presented one at a time, and a video shows its controls
 /// while the mouse has moved lately. `full` is for a window that filled the screen before. The window follows

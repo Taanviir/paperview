@@ -16,6 +16,9 @@ pub struct Tools { pub start: Vec<Part> = [], pub more: Vec<Part> = [], pub mid:
 
 fn both(key: str, art: str, text: str, move msg: Msg) -> Part { .Both { key: key.clone(), art: art.clone(), text: text.clone(), msg: move msg, on: false } }
 
+/// Text is saved in its own file, and anything else in a new one.
+fn save_label(s: State) -> str { if s.edit.is_some() { "Save" } else if (s.what == .Slides) { "Save as PDF" } else { "Save a copy" } }
+
 /// Nothing to read or do with it here, so it's offered to the program that has more.
 priv fn only_shown(s: State) -> bool { kind_of(s.path) == .Mail || (match shows(s) { .Sheet | .Player => true, .File => s.leaves.is_empty() && s.password.is_none(), _ => false }) }
 
@@ -29,13 +32,12 @@ priv fn at_start(s: State) -> Vec<Part> {
     }
     if s.arrange is .Some(p) { return pages_parts(p, pane_w(s) - 130.0) }
     if s.compare.is_some() { return out }
-    if s.edit.is_some() { out.push(both("finish", "tick", "Done", .EditToggle)) }
     if s.pdf.on { return pdf_tools(s) }
     if came_from(s, s.path) is .Some(from) { out.push(both("backto", "back", "Back to ${shorten(base_name(from), 22)}", .BrowseUp)) }
     else if s.alone && s.alone_from != "" && s.edit.is_none() { out.push(both("backto", "back", "Back to ${shorten(base_name(bare(s.alone_from)), 22)}", .BackTo)) }
     if can_change(s) { out.push(both("edit", "edit", "Edit", .EditToggle)) }
     if can_edit(s) && s.edit.is_none() && !gone_file(s) { out.push(both("edit", "edit", "Edit", .EditToggle)) }
-    if s.signable && s.edit.is_none() { out.push(.Both { key: "mark", art: "signature", text: if s.what == .Pages { "Sign" } else { "Mark up" }, msg: if s.what == .Pages { .Sign } else { .MarkUp }, on: marking(s) }) }
+    if s.signable && s.edit.is_none() { out.push(.Both { key: "mark", art: "signature", text: "Sign", msg: .MarkUp, on: marking(s) }) }
     if readable(s) { out.push(.Both { key: "read", art: "aloud", text: "Read aloud", msg: if s.aloud.is_some() { .AloudStop } else { .ReadAloud }, on: s.aloud.is_some() }) }
     if kind_of(s.path) == .Web && s.edit.is_none() { out.push(both("web", if s.web.is_some() { "code" } else { "web" }, if s.web.is_some() { "Show the code" } else { "Show the page" }, .Web { ask: .Code })) }
     if only_shown(s) { out.push(both("usual", "external", "Open in its usual app", .OpenUsual { path: s.path.clone() })) }
@@ -56,8 +58,9 @@ priv fn at_end(s: State) -> Vec<Part> {
     let out: Vec<Part> = []
     let single = s.folder.is_none() && s.compare.is_none()
     if single {
-        if s.changed || s.turn != 0 { out.push(.Word { key: "save", text: "Save", msg: .Save, main: true }) }
-        if s.pdf.on && s.arrange.is_none() { out.push(named("done", "Done", .EditToggle)) }
+        if s.changed || s.turn != 0 { out.push(.Word { key: "save", text: save_label(s), msg: .Save, main: true }) }
+        if (s.pdf.on || s.edit.is_some()) && s.arrange.is_none() { out.push(named("done", "Done", .EditToggle)) }
+        else if marking(s) && s.arrange.is_none() { out.push(named("done", "Done", .MarkUp)) }
         if s.arrange.is_some() { out.push(named("done", "Done", .Pages { act: .Shut })) }
     }
     if has_said(s) && !s.pdf.on { out.push(.Both { key: "agents", art: "note", text: if said_count(s) > 0 { "${said_count(s)}" } else { "" }, msg: .Agents { ask: .Panel }, on: panel_shown(s) }) }
@@ -85,7 +88,7 @@ pub fn tools_of(s: State) -> Tools {
     let t = if s.aside { aside_tools(s) } else { Tools { start: at_start(s), mid: in_middle(s), end: at_end(s) } }
     let w = pane_w(s)
     // Room for Save before it's there, so nothing moves when it comes.
-    let later = if s.pdf.on && !s.changed { part_w(.Word { key: "save", text: "Save", msg: .Save, main: true }) + PART_GAP } else { 0.0 }
+    let later = if s.pdf.on && !s.changed { part_w(.Word { key: "save", text: save_label(s), msg: .Save, main: true }) + PART_GAP } else { 0.0 }
     let k = t.start.len()
     if s.pdf.on && w < 1120.0 { while k > 0 { k -= 1; t.start[k] = bare_part(t.start[k]) } }
     while k > 0 && !(parts_w(t.start) + parts_w(t.mid) + parts_w(t.end) + later + 8.0 <= w) { k -= 1; t.start[k] = bare_part(t.start[k]) }

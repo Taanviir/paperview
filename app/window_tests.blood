@@ -223,7 +223,7 @@ test "text left unsaved for another file is there on coming back, and quitting s
         open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
         s.over = .Leave(.Quit)
         save_all(mut s)
-        assert std.sys.Fs.read_text("/d/a.txt")? == "xone\ntwo\n" && s.todo == [Todo.Quit] && s.drafts.is_empty()
+        assert std.sys.Fs.read_text("/d/a.txt")? == "xone\ntwo\n" && s.quitting && s.drafts.is_empty()
     }
 }
 
@@ -261,5 +261,60 @@ test "tracked changes in a Word document are said, and show and hide where the r
         s.changed = false
         open_path(mut s, mut r, mut desk, "/d/a.docx", "", How {}, .None)
         assert !s.tracked && short_bar(s) == 0.0
+    }
+}
+
+test "a signature left unsaved for another file is there on coming back, and closing asks where each goes" {
+    provide { std.tasks.PoolTasks, std.sys.MemFs, std.sys.Env.Fixed(std.sys.EnvMap.from([("LOCALAPPDATA", "/app"), ("HOME", "/home")])?), std.sys.Clock.Live, ui.WindowHost, media.Player.Memory, webview.Host.Memory, winshell.Host.Memory, winshell.Pictures.Memory, winshell.Programs.None, winshell.Guard.None } {
+        lay_files()?
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = plain_window()
+        let desk = Desk {}
+        for path in ["/d/a.pdf", "/d/a.docx"] {
+            open_path(mut s, mut r, mut desk, path, "", How {}, .None)
+            s.stamps.push(Stamp { kind: .Text { text: "x", look: Wording {} }, page: 0, x: 5.0, y: 6.0, w: 20.0, h: 10.0 })
+            s.changed = true
+            assert keep_back(mut s) && !s.changed
+        }
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        assert s.stamps.is_empty() && has_draft(s, "/d/a.pdf") && has_draft(s, "/d/a.docx") && !has_draft(s, "/d/a.png")
+        open_path(mut s, mut r, mut desk, "/d/a.pdf", "", How {}, .None)
+        s.toast = ""
+        bring_back(mut s, mut r, mut desk)
+        assert s.changed && s.stamps.len() == 1 && s.stamps[0].x == 5.0 && s.toast == "" && s.kept_back == ["/d/a.docx"]
+        assert keep_back(mut s)
+        // A moved file takes it along.
+        std.sys.Fs.rename("/d/a.docx", "/d/b.docx")?
+        move_work(mut s, "/d/a.docx", "/d/b.docx")
+        assert s.kept_back == ["/d/b.docx", "/d/a.pdf"] && read_work("/d/b.docx").is_some() && read_work("/d/a.docx").is_none()
+        open_path(mut s, mut r, mut desk, "/d/a.png", "", How {}, .None)
+        s.todo.clear()
+        send(mut s, .Close)
+        assert s.over is .Leave(.Quit) && !s.quitting
+        save_all(mut s)
+        assert s.save_next && s.todo.len() == 1 && s.todo[0] is .OpenPath { path, .. } && path == "/d/b.docx"
+        // Without saving, nothing is left behind.
+        send(mut s, .Close)
+        send(mut s, .Leave)
+        assert s.quitting && s.drop_drafts
+        for p in s.kept_back { forget_work(p) }
+        assert left_work().is_empty()
+    }
+}
+
+test "Save says what it does, and Done is in one place" {
+    provide { std.sys.MemFs } {
+        for (kind, what) in [("pdf", What.Pages), ("docx", .Word), ("pptx", .Slides), ("png", .Picture)] {
+            let s = State { win_w: 1240.0, win_h: 800.0, path: "/d/a.$kind", what: what, signable: true }
+            s.leaves.push(Leaf { w: 600.0, h: 800.0 })
+            s.doc.pages.push(page.Page { w: 450.0, h: 600.0 })
+            send(mut s, .MarkUp)
+            s.changed = true
+            let t = tools_of(s)
+            let ends = [match p { .Word { text, .. } => text.clone(), _ => "" } for p in t.end]
+            assert ends[0] == (if what == .Slides { "Save as PDF" } else { "Save a copy" }) && ends[1] == "Done"
+            assert t.start.any({ p => p is .Both { text, .. } && text == "Sign" })
+        }
     }
 }
