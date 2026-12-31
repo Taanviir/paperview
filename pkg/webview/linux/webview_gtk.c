@@ -11,6 +11,7 @@
 #define pv_web_do lib_pv_web_do
 #define pv_web_draft lib_pv_web_draft
 #define pv_web_find lib_pv_web_find
+#define pv_web_run lib_pv_web_run
 #define pv_web_answer lib_pv_web_answer
 #define pv_web_pdf lib_pv_web_pdf
 #define pv_web_state lib_pv_web_state
@@ -64,7 +65,7 @@ typedef struct {
     double zoom;
     uint32_t fail, fail_code, pdf, pdf_code;
     double tall;        // the page's own height once it has loaded, 1 when that isn't known
-    GArray *sites, *links, *files, *keys;   // UTF-16, as the calls hand them over
+    GArray *sites, *links, *files, *keys, *answer;   // UTF-16, as the calls hand them over
     Served *served;
     size_t served_n;
 } Page;
@@ -337,6 +338,34 @@ static void measure(Page *p) {
     void *finish = dlsym(RTLD_DEFAULT, "webkit_web_view_evaluate_javascript_finish");
     p->tall = ask_page != NULL && finish != NULL ? 0.0 : 1.0;
     if (p->tall == 0.0) ask_page(p->web, "(b=>!b?1:!b.innerText.trim()&&!b.querySelector('img,svg,canvas,video,iframe,input,button')?2:Math.max(b.offsetHeight,3))(document.body)", -1, NULL, NULL, NULL, on_tall, finish);
+}
+
+static void on_answer(GObject *web, GAsyncResult *r, gpointer finish) {
+    JSCValue *v = ((JSCValue *(*)(WebKitWebView *, GAsyncResult *, GError **))finish)(WEBKIT_WEB_VIEW(web), r, NULL);
+    Page *p = page_of(WEBKIT_WEB_VIEW(web));
+    g_autofree char *s = v != NULL ? jsc_value_to_string(v) : NULL;
+    if (v != NULL) g_object_unref(v);
+    glong n = 0;
+    g_autofree gunichar2 *w = s != NULL ? g_utf8_to_utf16(s, -1, NULL, &n, NULL) : NULL;
+    if (p == NULL) return;
+    g_array_set_size(p->answer, 0u);
+    // A space stands for nothing, so that an answer always comes.
+    static const gunichar2 none = ' ';
+    if (w != NULL && n > 0 && n < LIST_MAX) g_array_append_vals(p->answer, w, (guint)n); else g_array_append_vals(p->answer, &none, 1u);
+    stirred = true;
+}
+
+uint32_t pv_web_run(uint64_t handle, const uint16_t *script, size_t script_n, uint32_t keep) {
+    typedef void (*Ask)(WebKitWebView *, const char *, gssize, const char *, const char *, GCancellable *, GAsyncReadyCallback, gpointer);
+    PAGE(p, handle);
+    if (p->web == NULL || !p->ready || script_n == 0u || script[script_n - 1u] != 0u) return NOT_READY;
+    Ask ask_page = (Ask)dlsym(RTLD_DEFAULT, "webkit_web_view_evaluate_javascript");
+    void *finish = dlsym(RTLD_DEFAULT, "webkit_web_view_evaluate_javascript_finish");
+    if (ask_page == NULL || finish == NULL) return PV_WEB_UNSUPPORTED;
+    g_autofree char *s = g_utf16_to_utf8(script, -1, NULL, NULL, NULL);
+    if (s == NULL) return WRONG;
+    ask_page(p->web, s, -1, NULL, NULL, NULL, keep ? on_answer : NULL, keep ? finish : NULL);
+    return 0u;
 }
 
 static void on_load(WebKitWebView *web, WebKitLoadEvent e, gpointer unused) {
@@ -665,7 +694,7 @@ uint32_t pv_web_open(uint64_t window, const uint16_t *file, size_t file_n, const
     if (real == NULL) return number(errno);
     *p = (Page){ .used = true, .gen = p->gen + 1u, .rule = rule, .zoom = 1.0, .file = g_steal_pointer(&path), .url = text8(url, url_n), .home = strcmp(real, "/") == 0 ? g_strdup("/") : g_strconcat(real, "/", NULL) };
     free(real);
-    p->sites = g_array_new(FALSE, FALSE, 2u); p->links = g_array_new(FALSE, FALSE, 2u); p->files = g_array_new(FALSE, FALSE, 2u); p->keys = g_array_new(FALSE, FALSE, 2u);
+    p->sites = g_array_new(FALSE, FALSE, 2u); p->links = g_array_new(FALSE, FALSE, 2u); p->files = g_array_new(FALSE, FALSE, 2u); p->keys = g_array_new(FALSE, FALSE, 2u); p->answer = g_array_new(FALSE, FALSE, 2u);
     *handle = handle_of(p);
     return 0u;
 }
@@ -686,7 +715,7 @@ uint32_t pv_web_close(uint64_t handle) {
     PAGE(p, handle);
     stop(p);
     g_free(p->file); g_free(p->url); g_free(p->script); g_free(p->home); g_free(p->draft);
-    g_array_unref(p->sites); g_array_unref(p->links); g_array_unref(p->files); g_array_unref(p->keys);
+    g_array_unref(p->sites); g_array_unref(p->links); g_array_unref(p->files); g_array_unref(p->keys); g_array_unref(p->answer);
     forget_served(p);
     *p = (Page){ .gen = p->gen };
     return 0u;
@@ -852,7 +881,7 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
     return 0u;
 }
 
-static GArray *list_of(const Page *p, uint32_t which) { return which == PV_SITES ? p->sites : which == PV_LINKS ? p->links : which == PV_FILES ? p->files : which == PV_KEYS ? p->keys : NULL; }
+static GArray *list_of(const Page *p, uint32_t which) { return which == PV_SITES ? p->sites : which == PV_LINKS ? p->links : which == PV_FILES ? p->files : which == PV_KEYS ? p->keys : which == PV_ANSWER ? p->answer : NULL; }
 
 uint64_t pv_web_text_len(uint64_t handle, uint32_t which) {
     Page *p = find_page(handle);

@@ -56,6 +56,7 @@ uint32_t pv_web_holes(uint64_t handle, const int32_t *at, size_t n) { PASS(pv_we
 uint32_t pv_web_do(uint64_t handle, uint32_t what, double value) { PASS(pv_web_do, handle, what, value); }
 uint32_t pv_web_draft(uint64_t handle, const uint8_t *text, size_t n) { PASS(pv_web_draft, handle, text, n); }
 uint32_t pv_web_find(uint64_t handle, const uint16_t *text, size_t text_n, uint32_t forward) { PASS(pv_web_find, handle, text, text_n, forward); }
+uint32_t pv_web_run(uint64_t handle, const uint16_t *script, size_t script_n, uint32_t keep) { PASS(pv_web_run, handle, script, script_n, keep); }
 uint32_t pv_web_answer(uint64_t handle, uint32_t accept, const uint16_t *text, size_t text_n) { PASS(pv_web_answer, handle, accept, text, text_n); }
 uint32_t pv_web_pdf(uint64_t handle, const uint16_t *path, size_t path_n) { PASS(pv_web_pdf, handle, path, path_n); }
 uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) { PASS(pv_web_state, handle, out, out_n); }

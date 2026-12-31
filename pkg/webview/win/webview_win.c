@@ -59,7 +59,7 @@ typedef struct {
     double zoom;
     uint32_t fail, fail_code, pdf, pdf_code;
     double tall;        // the page's own height once it has loaded, 1 when that isn't known
-    Text sites, links, files, keys;
+    Text sites, links, files, keys, answer;
     Served *served;
     size_t served_n;
 } Page;
@@ -694,6 +694,26 @@ static void measure(Page *p) {
     p->tall = SUCCEEDED(hr) ? 0.0 : 1.0;
 }
 
+static HRESULT on_answer(Page *p, void *a, void *b) {
+    if (p == NULL) return S_OK;
+    const wchar_t *said = SUCCEEDED((HRESULT)(intptr_t)a) && b != NULL ? (const wchar_t *)b : L" ";
+    p->answer.n = 0u;
+    size_t n = wcslen(said);
+    if (n > LIST_MAX) { said = L" "; n = 1u; }
+    text_add(&p->answer, said, n);
+    return S_OK;
+}
+static HRESULT on_done(Page *p, void *a, void *b) { (void)p; (void)a; (void)b; return S_OK; }
+
+uint32_t pv_web_run(uint64_t handle, const uint16_t *script, size_t script_n, uint32_t keep) {
+    NEED(text_ok(script, script_n));
+    PAGE(p, handle);
+    if (p->web == NULL || !p->ready) return ERROR_NOT_READY;
+    HRESULT hr;
+    WITH_HOOK(hr, p, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, keep ? on_answer : on_done, ICoreWebView2_28_CallDevToolsProtocolMethod(p->web, L"Runtime.evaluate", W(script), h));
+    return from_hr(hr);
+}
+
 static HRESULT on_loaded(Page *p, void *s, void *b) {
     ICoreWebView2NavigationCompletedEventArgs *args = b;
     UINT64 id = 0u;
@@ -1096,6 +1116,7 @@ uint32_t pv_web_close(uint64_t handle) {
     text_free(&p->links);
     text_free(&p->files);
     text_free(&p->keys);
+    text_free(&p->answer);
     forget_served(p);
     free(p->draft);
     p->draft = NULL;
@@ -1294,7 +1315,7 @@ uint32_t pv_web_state(uint64_t handle, double *out, size_t out_n) {
 }
 
 static Text *list_of(Page *p, uint32_t which) {
-    return which == PV_SITES ? &p->sites : which == PV_LINKS ? &p->links : which == PV_FILES ? &p->files : which == PV_KEYS ? &p->keys : NULL;
+    return which == PV_SITES ? &p->sites : which == PV_LINKS ? &p->links : which == PV_FILES ? &p->files : which == PV_KEYS ? &p->keys : which == PV_ANSWER ? &p->answer : NULL;
 }
 
 static LPWSTR live_text(Page *p, uint32_t which) {

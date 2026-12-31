@@ -554,6 +554,10 @@ pub struct State {
     pub leaves: Vec<Leaf> = []
     /// What the pages are drawn from. Empty for a picture.
     pub doc: page.Doc = page.Doc {}
+    /// The words of a web page or an email that's read aloud, whether it was asked for them, and what's marked in it.
+    pub web_doc: page.Doc = page.Doc {}
+    pub web_asked: bool = false
+    pub web_lit: str = ""
     /// How far the pages are scrolled, in window units.
     pub scroll: f32 = 0.0
     /// How far a page wider than the view is moved left.
@@ -934,7 +938,7 @@ pub fn shown_zoom(s: State) -> f32 {
     if s.code && !presenting(s) { return 1.0 }
     let w = (viewer_w(s) - lane(s) - 2.0 * MARGIN) / widest(s)
     let h = (clear_h(s) - 2.0 * MARGIN) / l.h
-    // One page by itself is seen whole. More are read by scrolling, as is text.
+    // One page by itself is seen whole. More are read by scrolling, as are text and a Word document of any length.
     if presenting(s) {
         let p = s.leaves[std.num.min(slide_at(s), s.leaves.len() - 1)]
         let pw = (s.win_w - 32.0) / p.w
@@ -942,7 +946,7 @@ pub fn shown_zoom(s: State) -> f32 {
         return if pw < ph { pw } else { ph }
     }
     // One that's far taller than it's wide, such as a screenshot of a whole web page, would be a strip.
-    let z = if s.leaves.len() == 1 && s.what != .Text && s.compare.is_none() && h < w && l.h <= l.w * 1.6 { h } else { w }
+    let z = if s.leaves.len() == 1 && s.what != .Text && s.what != .Word && s.compare.is_none() && h < w && l.h <= l.w * 1.6 { h } else { w }
     let most = if (s.what == .Picture) || (s.what == .Text) { 1.0 } else { 1.5 }
     if z > most { most } else if z < 0.02 { 0.02 } else { z }
 }
@@ -1298,7 +1302,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .AloudPause => { if std.mem.take(mut s.aloud) is .Some(a) { a.phase = if a.phase == .Paused { .Reading } else if a.phase == .Reading { .Paused } else { a.phase }; s.aloud = .Some(move a) } }
         .AloudStep { forward } => {
             if std.mem.take(mut s.aloud) is .Some(a) {
-                if forward { a.at += 1 } else { aloud_back(mut a, s) }
+                if forward { a.at += 1 } else { swap_words(mut s); aloud_back(mut a, s); swap_words(mut s) }
                 a.jump = true
                 s.aloud = .Some(move a)
             }

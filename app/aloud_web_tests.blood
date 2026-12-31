@@ -1,0 +1,51 @@
+namespace paperview
+
+test "a web page's words are read a sentence at a time, and each is marked where it stands" {
+    provide { webview.Host.Memory } {
+        let s = State { path: "/d/a.html" }
+        let h = webview.Host.open(0, "/d/a.html")?
+        s.web = .Some(Web { handle: h, now: webview.State {} })
+        webview.MemoryPages.say(h, "1\u{1}A title\u{1}It was late. The café 😀 was shut.\u{1}The end.")?
+        assert readable(s)
+        send(mut s, .ReadAloud)
+        follow_aloud(mut s)
+        assert webview.MemoryPages.last_script(h)?.ends_with("(document.body)")
+        follow_aloud(mut s)
+        let .Some(a) = std.mem.take(mut s.aloud) else { assert false; return }
+        // From the first paragraph in view.
+        assert s.web_doc.pages.len() == 1 && a.start == .Some(Spot { page: 0, span: 1, at: 0 })
+        swap_words(mut s)
+        load_page(mut a, s)
+        find_start(mut a, s)
+        swap_words(mut s)
+        assert s.doc.pages.is_empty() && a.text[a.pieces[a.at].from..a.pieces[a.at].to].trim() == "It was late."
+        a.fresh = false
+        a.at += 1
+        let from = a.pieces[a.at].from
+        let word: Option<u64> = try a.text.find("was shut")
+        a.word = .Some((word ?? from, (word ?? from) + 3))
+        s.aloud = .Some(move a)
+        follow_aloud(mut s)
+        // Scripts count a face as two.
+        assert webview.MemoryPages.last_script(h)?.ends_with("([[1,13,34]], [[1,25,28]], true)")
+        follow_aloud(mut s)
+        send(mut s, .AloudStop)
+        follow_aloud(mut s)
+        assert webview.MemoryPages.last_script(h)?.ends_with("([], [], false)") && s.web_doc.pages.is_empty() && !s.web_asked
+    }
+}
+
+test "a page with nothing to read says so, and nonsense from one does no harm" {
+    provide { webview.Host.Memory } {
+        for said in ["0", "", " ", "x\u{1}", "99\u{1}Hello there."] {
+            let s = State { path: "/d/a.html" }
+            let h = webview.Host.open(0, "/d/a.html")?
+            s.web = .Some(Web { handle: h, now: webview.State {} })
+            webview.MemoryPages.say(h, said)?
+            send(mut s, .ReadAloud)
+            follow_aloud(mut s)
+            follow_aloud(mut s)
+            assert (s.toast != "") == s.aloud.is_none()
+        }
+    }
+}
