@@ -145,7 +145,7 @@ function stack() {
     card.append(raws[i], win); document.querySelector('main').before(card);
   });
   glass.remove(); $('files').remove(); $('steps').remove(); $('raws').remove();
-  document.querySelector('.start p').insertAdjacentHTML('afterend', '<p>It runs on Windows and Linux computers, not on phones.</p>');
+  document.querySelector('.types').insertAdjacentHTML('afterend', '<p>It runs on Windows and Linux computers, not on phones.</p>');
   requestAnimationFrame(() => size());
 }
 
