@@ -62,6 +62,12 @@ priv fn camera_words(t: [u8], row: u64) -> str {
     std.text.from_utf8_lossy(t[from..end]).trim().clone()
 }
 
+priv fn is_clock(s: str) -> bool {
+    if s.len() < 16 || s.byte(10) != ' ' || s.byte(13) != ':' { return false }
+    for i in [11u64, 12, 14, 15] { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
 /// When a photo was taken and with what, as its camera wrote down. Not where: that can give away a home.
 pub fn photo_facts(t: [u8]) -> Vec<Fact> {
     let out: Vec<Fact> = []
@@ -72,7 +78,7 @@ pub fn photo_facts(t: [u8]) -> Vec<Fact> {
     if more != 0 {
         let when = camera_words(t, entry_at(t, number(t, more + 8, 4, little), 0x9003))
         let day = day_text(when)
-        if day != "" { out.push(Fact { name: "Taken", value: if when.len() >= 16 && when.byte(13) == ':' { "$day, ${when[11..16]}" } else { day } }) }
+        if day != "" { out.push(Fact { name: "Taken", value: if is_clock(when) { "$day, ${when[11..16]}" } else { day } }) }
     }
     let make = camera_words(t, entry_at(t, first, 0x10f))
     let model = camera_words(t, entry_at(t, first, 0x110))

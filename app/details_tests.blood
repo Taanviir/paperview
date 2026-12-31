@@ -44,7 +44,10 @@ test "another file starts its details at the top" {
     s.path = "/d/other.pdf"
     take_facts(mut s, Info { file: [Fact { name: "Type", value: "PDF" }] })
     assert s.info_scroll == 0.0 && s.info_here.is_none()
-    // Without headings the page has all the room, and the outline is there again for the next file with some.
+    // Without headings its pages are there to choose from, and with only one of those the page has all the room.
+    assert info_shown(s) && as_minis(s)
+    s.leaves.truncate(1)
+    s.doc.pages.truncate(1)
     assert !info_shown(s) && info_room(s) == 0.0 && s.right == .Outline
 }
 
@@ -75,7 +78,7 @@ test "a path is parted between folders, and inside one only when it has to be" {
     for x in long { assert said_wide(x, 13.0) <= 100.0 }
 }
 
-test "the page number opens the box and the outline, and only a file with headings has one" {
+test "the page number opens the box and the outline, or the pages of a file without headings" {
     let s = book(5)
     send(mut s, .Escape)
     assert !info_shown(s) && s.right == .None
@@ -92,8 +95,11 @@ test "the page number opens the box and the outline, and only a file with headin
     s.facts.outline.clear()
     send(mut s, .PageClick)
     open_outline(mut s)
-    assert s.right == .None && s.toast == "" && s.paging.is_some()
+    assert s.right == .Outline && as_minis(s) && s.toast == "" && s.paging.is_some()
     send(mut s, .Outline)
+    s.leaves.truncate(1)
+    s.doc.pages.truncate(1)
+    s.outline_asked = .Some(true)
     open_outline(mut s)
     assert s.right == .None && s.toast != ""
 }

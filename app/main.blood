@@ -1353,11 +1353,45 @@ priv fn add_pdfs(mut s: State, paths: Vec<str>, at: Option<u64>) needs { std.sys
 }
 
 /// Asks for the small pictures that show, a few at a time, and puts up those that came.
+priv fn put_mini(mut s: State, mut r: ui.app.Runner<Win, Msg>, i: u64, b: paint.Bitmap) needs { ui.WindowHost } {
+    if i >= s.minis.len() || !s.minis[i].image.is_none() { return }
+    let id = ui.ImageId.none()
+    let _ = r.with_window(.Main, { mut w => id = w.upload_image(b.rgba.view_of(), b.w.to_u64(), b.h.to_u64()) })
+    s.minis[i] = Mini { image: id, asked: true }
+    r.invalidate(.Main)
+}
+
+/// Asks the crew for the next small pictures of a PDF or slides, once the pages in view are there.
+priv fn fill_minis(mut s: State, mut crew: Crew, files: std.sync.Channel<Job>) {
+    tidy_minis(mut s)
+    while crew.sheeting < 2 && s.drawing == 0 && (s.what == .Pages || s.what == .Slides) {
+        let .Some(i) = next_mini(s) else { break }
+        s.minis[i].asked = true
+        crew.sheeting += 1
+        let _ = files.try_send(.Sheet { path: s.path.clone(), i: i, which: i, sharp: mini_sharp(s, i), turn: s.turn })
+    }
+}
+
+/// The same for a Word document, which is in the window's hands. One a turn, so that it stays quick.
+priv fn draw_mini(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut desk: Desk) needs { std.tasks.Tasks, std.sys.Fs, ui.WindowHost } {
+    if s.what != .Word { return }
+    let .Some(i) = next_mini(s) else { return }
+    s.minis[i].asked = true
+    desk.ready(mut s, i)
+    let drawn: Option<paint.Bitmap> = try paint.render(s.doc.pages[i], s.doc, mut desk.faces, (mini_sharp(s, i) * 4.0 / 3.0).to_f64(), 0, .None)
+    if drawn is .Some(b) { put_mini(mut s, mut r, i, b) }
+    r.wake_now()
+}
+
 priv fn fill_sheets(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut crew: Crew, files: std.sync.Channel<Job>) needs { ui.WindowHost } {
     let came = std.mem.take(mut crew.sheets)
     crew.sheeting -= std.num.min(crew.sheeting, came.len())
     let shown = pages_shown(s)
-    let .Some(p) = std.mem.take(mut s.arrange) else { return }
+    let .Some(p) = std.mem.take(mut s.arrange) else {
+        for c in came { if c.0 == s.path && c.2 == s.turn { if c.3 is .Some(b) { put_mini(mut s, mut r, c.1, b) } } }
+        fill_minis(mut s, mut crew, files)
+        return
+    }
     for c in came {
         if c.1 >= p.all.len() || p.files[p.all[c.1].file].path != c.0 { continue }
         let .Some(b) = c.3 else { continue }
@@ -2436,7 +2470,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         }
         if s.find is .Some(f) { if (f.hits.len(), f.read < s.doc.pages.len()) != looked { r.invalidate(.Main) } }
         edited_pages(mut s, mut r, mut desk)
-        if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files, done) } else { draw_pages(mut s, mut r, mut desk) }
+        if desk.is_away { show_pages(mut s, mut r, mut desk, mut crew, files, done) } else { draw_pages(mut s, mut r, mut desk); draw_mini(mut s, mut r, mut desk) }
         if s.pair && (now_at - beside_at > 1500000000 || s.beside[0].seen == AGAIN) { beside_at = now_at; renew_aside(mut s, mut r, mut desk, mut second) }
         fit_aside(mut s)
         do_aside(mut s, mut second)

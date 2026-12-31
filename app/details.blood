@@ -13,13 +13,13 @@ priv const FACE: f32 = 13.0
 
 pub const COPIED: str = "Copied"
 
-/// Whether to offer the outline. Only reading a PDF's bookmarks says if there are any.
-pub fn has_outline(s: State) -> bool { s.path != "" && s.folder.is_none() && s.edit.is_none() && s.arrange.is_none() && (s.heads.len() > 0 || s.leaves.len() > 1 && (s.what == .Pages || s.what == .Word || s.what == .Slides)) }
+/// Whether to offer the outline: the file's headings, its pages as pictures, or both.
+pub fn has_outline(s: State) -> bool { s.path != "" && s.folder.is_none() && s.edit.is_none() && s.arrange.is_none() && (s.heads.len() > 0 || has_minis(s)) }
 
 /// Opens it once the file has been read for its headings.
 pub fn open_outline(mut s: State) {
     let .Some(says) = std.mem.take(mut s.outline_asked) else { return }
-    if s.facts.outline.is_empty() { if says { s.toast = "This file has no headings." }; return }
+    if s.facts.outline.is_empty() && !has_minis(s) { if says { s.toast = "This file has no headings." }; return }
     if s.right != .Outline { open_right(mut s, .Outline) }
     settle(mut s)
 }
@@ -96,7 +96,7 @@ priv fn fact_top(s: State, i: u64) -> f32 {
     y
 }
 
-pub fn info_long(s: State) -> f32 { (if is_outline(s) { s.facts.outline.len().to_f32() * LEAD_H } else if shown_now(s) == .Comments { said_top(s, s.comments.len()) } else { fact_top(s, facts_of(s).len()) }) + INFO_END }
+pub fn info_long(s: State) -> f32 { (if is_outline(s) { if as_minis(s) { mini_top(s, mini_rows(s)) } else { s.facts.outline.len().to_f32() * LEAD_H } } else if shown_now(s) == .Comments { said_top(s, s.comments.len()) } else { fact_top(s, facts_of(s).len()) }) + INFO_END }
 
 /// Its tooltip says so, in the place of the one that offered it.
 pub fn fact_was_copied(mut s: State, row: u64) {
@@ -126,6 +126,7 @@ pub fn show_lead(mut s: State, i: u64, more: f32) {
 /// where the user has scrolled it.
 pub fn follow_leads(mut s: State) {
     if !info_shown(s) || !is_outline(s) { return }
+    if as_minis(s) { follow_minis(mut s); return }
     let here = lead_here(s)
     if here == s.info_here { settle_info(mut s); return }
     s.info_here = here
@@ -145,14 +146,19 @@ pub fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
     v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, info_w(s)) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
         v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
         v.col("all", ui.Box { w: .Fixed { pt: info_w(s) - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
-            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", match shown_now(s) { .Outline => "Outline", .Comments => "Comments", _ => "Details" }, strong_of(mut v, 14.0, l.text)); v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), match shown_now(s) { .Outline => "Close (Ctrl+Shift+O)", .Comments => "Close (Esc)", _ => "Close (Ctrl+I)" }, false, l, match shown_now(s) { .Outline => .Outline, .Comments => .Comments, _ => .Info }) } }
+            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => if is_outline(s) && has_minis(s) && s.facts.outline.len() > 0 { which_tab(mut v, "heads", "Outline", !s.by_look, l); which_tab(mut v, "looks", "Pages", s.by_look, l) } else { v.text("t", match shown_now(s) { .Outline => if as_minis(s) { "Pages" } else { "Outline" }, .Comments => "Comments", _ => "Details" }, strong_of(mut v, 14.0, l.text)) }; v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), match shown_now(s) { .Outline => "Close (Ctrl+Shift+O)", .Comments => "Close (Esc)", _ => "Close (Ctrl+I)" }, false, l, match shown_now(s) { .Outline => .Outline, .Comments => .Comments, _ => .Info }) } }
             v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                if is_outline(s) { lead_rows(s, mut v, l) } else if shown_now(s) == .Comments { comment_rows(s, mut v, l) } else { fact_rows(s, mut v, l) }
+                if is_outline(s) { if as_minis(s) { mini_list(s, mut v, l) } else { lead_rows(s, mut v, l) } } else if shown_now(s) == .Comments { comment_rows(s, mut v, l) } else { fact_rows(s, mut v, l) }
                 thumb(mut v, .Details, info_w(s) - 2.0, 0.0, info_h(s), info_long(s), s.info_scroll, l)
             }
         }
         v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.InfoScroll { dy: dy * WHEEL }), .Down { .. } => .Take, _ => .Pass } }
     }
+}
+
+/// The headings or the pages: the one that shows is dark, as nothing gets bolder when it's picked.
+priv fn which_tab(mut v: ui.View<Msg>, key: str, name: str, on: bool, l: Look) {
+    act(mut v, key, .None, name, .One { on: on }, false, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }, ui.Style { radius: 6.0, hover_bg: if on { .None } else { .Some(l.soft) }, pad: ui.Insets { left: if key == "heads" { 0.0 } else { 9.0 }, right: 9.0 } }, .ByLook { on: key == "looks" }) { mut v => v.text("t", name, strong_of(mut v, 14.0, if on { l.text } else { l.muted })) }
 }
 
 /// Only the headings in view are made, and one more at each end for the Tab key.

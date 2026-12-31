@@ -21,7 +21,9 @@ F1 shows the shortcuts that work with what's open, and **Show all** lists the re
 
 Old .doc and .ppt files don't open. A web page saved under a .csv or .xls name, as some banks export them, opens as its table.
 
-A Word document with tracked changes shows as if they were all accepted, and a line above it says so. **Show changes** in that line marks them: removed words are red and struck through, added ones are green and underlined. Comments in a Word document don't show.
+A Word document with tracked changes shows as if they were all accepted, and a line above it says so. **Show changes** in that line marks them: removed words are red and struck through, added ones are green and underlined.
+
+Words with a comment are marked in yellow. Hold the mouse over them to read it, or click **Show comments** in the line above for all of them. Comments aren't printed.
 
 Equations in Word documents and slides show as they do on paper. Ctrl+F finds the letters and numbers in them.
 
@@ -72,7 +74,7 @@ For this, a part of Paperview starts with Windows and stays running. It can't se
 
 The panel in the middle of the top bar says what's open. Click it to search, or right-click it for the file's menu.
 
-The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page or a heading, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
+The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page, or to choose one by its heading or its look, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
 
 ## Going between files
 
@@ -94,7 +96,7 @@ Click a folder to open or close it in the list, and double-click it to see what'
 
 The folder you opened is the first row. Click it to fold the list away. Right-click it to sort by newest, show hidden folders or collapse every folder.
 
-A file's own headings are in its **Outline**, which opens when you click the page number, or with Ctrl+Shift+O. It follows along as you read. **Details** (Ctrl+I) says what's known about the file: click any of it to copy it, or the button beside the folder to open that.
+Click the page number, or press Ctrl+Shift+O, for the file's **Outline**: its headings, or its pages as small pictures. It follows along as you read. **Details** (Ctrl+I) says what's known about the file: click any of it to copy it, or the button beside the folder to open that. A photo also says when it was taken and with what camera.
 
 **Pin** a folder from its right-click menu to keep it at the top of the sidebar.
 
@@ -286,7 +288,7 @@ The page can use only the files in its own folder. The internet is off until you
 
 ## Reading aloud
 
-**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your computer.
+**Read aloud** in the bar over the file, or Ctrl+Shift+U, reads the file in English, from the first sentence in view. It also reads web pages and emails. If you selected text, it starts there. In a PDF it leaves out code, page numbers and repeated headers. The first time, it downloads a voice. After that it works without the internet, and nothing you read leaves your computer.
 
 Ctrl+← and Ctrl+→ go a sentence back or on. The bar at the bottom has the speed, from 0.5× to 3×, and three voices. A scanned PDF can't be read aloud, since its words are part of the picture.
 
