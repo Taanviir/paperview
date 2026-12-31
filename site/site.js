@@ -23,6 +23,11 @@ let seed = 7; const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
 const hex = (n) => Array.from({ length: n }, () => rnd(256).toString(16).padStart(2, '0')).join(' ') + ' ';
 const fill = (t, n = 5200) => { while (t.length < n) t += t; return t.slice(0, n); };
 
+// Phones and tablets get a page to scroll, with the files under each other.
+const touch = matchMedia('(max-width: 900px), (pointer: coarse)'), phone = touch.matches;
+touch.addEventListener('change', () => location.reload());
+document.body.classList.toggle('phone', phone);
+
 // ---------- what the computer sees ----------
 const FILES = [
   ['Start', 'exe', '4d 5a 90 00 03 00 00 00 04 00 00 00 ff ff 00 00 b8 00 00 00 ⟦This program cannot be run in DOS mode.⟧ ' + hex(260) + '⟦P a p e r v i e w⟧ ' + hex(1500)],
@@ -43,38 +48,55 @@ const live = [...document.querySelectorAll('.raw p')].filter((_, i) => [0, 5, 6]
 if (!still) setInterval(() => { if (document.hidden) return; for (const n of live) { if (n.parentElement.parentElement.style.visibility !== 'visible') continue; for (let k = 0; k < 14; k++) { const i = Math.floor(Math.random() * (n.length / 3)) * 3 + 1; n.replaceData(i, 2, Math.floor(Math.random() * 256).toString(16).padStart(2, '0')); } } }, 90);
 
 // ---------- the window ----------
-const small = matchMedia('(max-width: 700px)'), HINTS = [small.matches ? 'Swipe, or pick a file' : 'Scroll, or pick a file', 'A PDF. Drag this window aside to see its code', 'A Word document. Sign on the line', 'A spreadsheet. Drag over the numbers', 'Slides. Click for the next one', 'A picture', 'A video. Press Play', 'A text file. Tick what you have packed', 'Paperview for Windows and Linux'];
+// The app's own drawings, from app/art.blood.
+const ART = { search: "<circle cx='11' cy='11' r='7'/><path d='m20 20-4-4'/>", edit: "<path d='M4 20h4L19 9l-4-4L4 16z'/><path d='m13 7 4 4'/>", mark: "<path d='M3 17c3-1 5-9 7-9s-2 9 0 9 3-4 4.5-4-.5 3 1 3 3-1.5 5.5-1.5'/><path d='M3 21h18'/>", aloud: "<path d='M11 5 6.5 9H3v6h3.5l4.5 4z'/><path d='M15 9.5a4 4 0 0 1 0 5'/><path d='M18 7a8 8 0 0 1 0 10'/>", less: "<path d='M6 12h12'/>", more: "<path d='M6 12h12M12 6v12'/>", least: "<path d='M5 12h14'/>", most: "<rect x='5' y='5' width='14' height='14'/>", shut: "<path d='m5 5 14 14M19 5 5 19'/>" };
+const art = (n) => `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">${ART[n]}</svg>`;
+// The app's file icons, in the order of KINDS.
+const MARKS = [, ["#d93a32", "<path d='M7.5 18.5c3-1.5 4.5-5 4.5-8.5 0 4 2 6 4.8 6.2-3-.4-6.3.3-9.3 2.3z'/>"], ["#2f6fd6", "<path d='m7.5 11.5 2 7 2.5-6 2.5 6 2-7'/>"], ["#23935a", "<path d='M7.5 11.5h9v7h-9zM7.5 15h9M12 11.5v7'/>"], ["#d9622b", "<path d='M9 19v-7.5h3.5a2.4 2.4 0 0 1 0 4.8H9'/>"], ["#8f58d1", "<path d='m7 18.5 3.3-4.5 2.4 3 1.5-1.8 2.8 3.3z' fill='#fff'/><circle cx='9' cy='10' r='.7' fill='#fff'/>"], ["#c93f8c", "<path d='M9.8 11.2v6.6l5.2-3.3z' fill='#fff'/>"], ["#6f7b8c", "<path d='M7.5 11.5h9M7.5 15h9M7.5 18.5h5'/>"]];
+const fileArt = (i) => `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g stroke="none"><path fill="${MARKS[i][0]}" d="M6 1.5h8.5L20.5 7.5V20a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 20V4A2.5 2.5 0 0 1 6 1.5z"/><path fill="#fff" fill-opacity=".45" d="M14.5 1.5v4a2 2 0 0 0 2 2h4z"/></g><g stroke="#fff" stroke-width="1.9">${MARKS[i][1]}</g></svg>`;
+const KINDS = [, ['PDF'], ['Word', 'document'], ['Excel', 'spreadsheet'], ['PowerPoint', 'slides'], ['Photo'], ['Video'], ['Notes']];
+const title = (i) => `<b>${KINDS[i].join(' ')}</b><i>›</i><span>${FILES[i][0]}</span>`;
+const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is what's inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
 const glass = $('glass'), seen = $('seen');
 let now = { w: 80, h: 80, x: 0, y: 0 }, held = null, at0 = -1;
 let jump = null;
-// To the file beside it by scrolling. Further away it goes there at once, without the ones between flashing by.
+const near = (i) => Math.min(FILES.length - 1, Math.max(0, i));
+const aim = () => (jump ? jump.to : near(Math.round(scrollY / innerHeight)));
+// Moves by itself instead of the browser's smooth scrolling, which starts over with every repeat of a held key.
 function go(i) {
-  if (still || Math.abs(i - at0) < 2) return scrollTo({ top: i * innerHeight, behavior: still ? 'auto' : 'smooth' });
-  jump = { from: at0, to: i, since: performance.now() };
+  if (i === aim()) return;
+  if (!still) jump = { from: at0, to: i, since: performance.now() };
   scrollTo({ top: i * innerHeight, behavior: 'instant' });
 }
-const tabs = FILES.map(([name, end], i) => {
-  if (i === 0 || i === FILES.length - 1) return null;
+const tabs = FILES.map(([name], i) => {
+  if (!KINDS[i]) return null;
   const b = document.createElement('button');
-  b.type = 'button'; b.title = name;
-  b.innerHTML = `<i>${name.slice(0, -end.length)}</i>${end}`;
+  b.type = 'button'; b.title = name; b.innerHTML = `${fileArt(i)}<span>${KINDS[i][0]}</span>`;
   b.onclick = () => go(i);
   $('files').append(b);
   return b;
 });
-$('begin').onclick = () => go(1);
-// A swipe to the side, on a phone.
-let swipe = null;
-seen.addEventListener('touchstart', (e) => { swipe = e.target.closest('#ink, #grid table') ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY }; }, { passive: true });
-seen.addEventListener('touchend', (e) => { if (!swipe) return; const x = e.changedTouches[0].clientX - swipe.x, y = e.changedTouches[0].clientY - swipe.y; if (Math.abs(x) > 50 && Math.abs(x) > 2 * Math.abs(y)) go(Math.min(FILES.length - 1, Math.max(0, at0 - Math.sign(x)))); }, { passive: true });
+$('begin').onclick = () => (phone ? document.querySelectorAll('.card')[1].scrollIntoView({ behavior: still ? 'auto' : 'smooth' }) : go(1));
 $('bar').onpointerdown = (e) => { held = { x: e.clientX - now.x, y: e.clientY - now.y }; $('bar').setPointerCapture(e.pointerId); };
 $('bar').onpointermove = (e) => { if (held) { now.x = e.clientX - held.x; now.y = e.clientY - held.y; } };
 $('bar').onpointerup = $('bar').onpointercancel = () => (held = null);
-addEventListener('keydown', (e) => { if (document.querySelector('dialog[open]')) return; const d = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1 }[e.key]; if (d) { e.preventDefault(); go(Math.min(FILES.length - 1, Math.max(0, at0 + d))); } });
-glass.addEventListener('focusin', (e) => { glass.scrollTop = 0; const s = e.target.closest('section'); if (s && e.target.matches(':focus-visible')) go([...seen.children].indexOf(s)); });
+const KEYS = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1, Home: -99, End: 99 };
+addEventListener('keydown', (e) => {
+  if (phone || e.target.isContentEditable || document.querySelector('dialog[open]')) return;
+  let by = KEYS[e.key];
+  if (e.key === ' ' && !e.target.closest('button, a, input, [role=button]')) by = e.shiftKey ? -1 : 1;
+  if (e.metaKey && /^Arrow(Up|Down)$/.test(e.key)) by *= 99;
+  // The rest, such as Alt and an arrow to go back, is the browser's.
+  else if (e.altKey || e.metaKey || (e.ctrlKey && !/^(Home|End)$/.test(e.key))) return;
+  if (!by) return;
+  e.preventDefault();
+  // A held key goes on once the file it went to is there.
+  if (!(e.repeat && jump)) go(near(aim() + by));
+});
+glass.addEventListener('focusin', (e) => { if (phone) return; glass.scrollTop = 0; const s = e.target.closest('section'); if (s && e.target.matches(':focus-visible')) go([...seen.children].indexOf(s)); });
 const pages = [...seen.children];
 const FOOT = 62, HEAD = 58;
-const goal = () => { const w = small.matches ? innerWidth - 20 : Math.min(1200, innerWidth * .82); return { w, h: Math.min(small.matches ? 600 : w * .6, innerHeight - HEAD - FOOT - 44) }; };
+const goal = () => { const w = Math.min(1200, innerWidth * .82); return { w, h: Math.min(w * .6, innerHeight - HEAD - FOOT - 44) }; };
 let told = '', drawn = '', then = 0;
 function frame(t) {
   requestAnimationFrame(frame);
@@ -104,19 +126,36 @@ function frame(t) {
   const i = part < .5 ? from : to;
   if (i === at0) return;
   at0 = i;
-  $('bar').textContent = tabs[i] ? FILES[i][0] : 'Paperview';
+  $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
+  hush();
   $('hint').textContent = HINTS[i];
   tabs.forEach((b, n) => b && (n === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
 }
-requestAnimationFrame(frame);
+if (phone) stack(); else requestAnimationFrame(frame);
+
+// On a phone: a stretch of each file's code, and its window over it.
+function stack() {
+  HINTS.splice(0, HINTS.length, '', "Behind this page is what's inside the file. Paperview turns it into this.", 'Try it: sign with your finger', 'Try it: tap numbers to add them up', 'Try it: tap for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', '');
+  pages.forEach((page, i) => {
+    const card = document.createElement('section'), win = document.createElement('div');
+    card.className = 'card'; win.className = 'win';
+    if (tabs[i]) win.append(Object.assign(document.createElement('h2'), { className: 'name', innerHTML: title(i) }));
+    page.className += ' page'; win.append(page);
+    if (HINTS[i]) win.append(Object.assign(document.createElement('p'), { className: 'tell', textContent: HINTS[i] }));
+    card.append(raws[i], win); document.querySelector('main').before(card);
+  });
+  glass.remove(); $('files').remove(); $('steps').remove(); $('raws').remove();
+  document.querySelector('.start p').insertAdjacentHTML('afterend', '<p>It runs on Windows and Linux computers, not on phones.</p>');
+  requestAnimationFrame(() => size());
+}
 
 // ---------- the files themselves ----------
 $('bars').innerHTML = Array.from({ length: 40 }, (_, i) => `<i style="width:${2 + ((i * 7 + 3) % 4)}px;margin-right:${2 + ((i * 5) % 3)}px"></i>`).join('');
 
 const ink = $('ink'), g = ink.getContext('2d');
 let pen = null;
-const fit = () => { const r = ink.getBoundingClientRect(), k = devicePixelRatio || 1; ink.width = r.width * k; ink.height = r.height * k; g.scale(k, k); Object.assign(g, { lineWidth: 3.5, lineCap: 'round', lineJoin: 'round', strokeStyle: '#24418f' }); };
-const spot = (e) => { const r = ink.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+const fit = () => { const k = devicePixelRatio || 1; ink.width = ink.offsetWidth * k; ink.height = ink.offsetHeight * k; g.scale(k, k); Object.assign(g, { lineWidth: 3.5, lineCap: 'round', lineJoin: 'round', strokeStyle: '#24418f' }); };
+const spot = (e) => { const r = ink.getBoundingClientRect(), k = ink.offsetWidth / r.width; return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k }; };
 ink.onpointerdown = (e) => { pen = spot(e); pen.m = pen; ink.setPointerCapture(e.pointerId); };
 ink.onpointermove = (e) => { if (!pen) return; const n = spot(e), m = { x: (pen.x + n.x) / 2, y: (pen.y + n.y) / 2 }; g.beginPath(); g.moveTo(pen.m.x, pen.m.y); g.quadraticCurveTo(pen.x, pen.y, m.x, m.y); g.stroke(); pen = { ...n, m }; };
 ink.onpointerup = ink.onpointercancel = () => (pen = null);
@@ -124,8 +163,14 @@ ink.onpointerup = ink.onpointercancel = () => (pen = null);
 const ROWS = [['What', 'Who paid', 'Amount', 'Each'], ['Train, there and back', 'Mia', 108, 36], ['Cabin, two nights', 'Sam', 240, 80], ['Boat for the day', 'Leo', 90, 30], ['Food', 'Mia', 75, 25], ['Ice cream', 'Everyone', 27, 9]];
 $('grid').innerHTML = `<table><tr><th></th>${[...'ABCD'].map((c) => `<th>${c}</th>`).join('')}</tr>${ROWS.map((r, y) => `<tr><th>${y + 1}</th>${r.map((v) => `<td${typeof v === 'number' ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</table>`;
 const cells = [...document.querySelectorAll('.n')]; let from = -1;
-const pick = (a, b) => { const [ax, ay, bx, by] = [a % 2, a >> 1, b % 2, b >> 1]; let s = 0; cells.forEach((c, i) => { const on = i % 2 >= Math.min(ax, bx) && i % 2 <= Math.max(ax, bx) && i >> 1 >= Math.min(ay, by) && i >> 1 <= Math.max(ay, by); c.classList.toggle('on', on); if (on) s += +c.textContent; }); $('hint').textContent = 'Sum ' + s; };
-$('grid').onpointerdown = (e) => { from = cells.indexOf(e.target); if (from >= 0) { e.preventDefault(); pick(from, from); } };
+const pick = (a, b) => { const [ax, ay, bx, by] = [a % 2, a >> 1, b % 2, b >> 1]; let s = 0; cells.forEach((c, i) => { const on = i % 2 >= Math.min(ax, bx) && i % 2 <= Math.max(ax, bx) && i >> 1 >= Math.min(ay, by) && i >> 1 <= Math.max(ay, by); c.classList.toggle('on', on); if (on) s += +c.textContent; }); $('hint').textContent = 'Total: ' + s; };
+if (phone) $('grid').onclick = (e) => {
+  if (!cells.includes(e.target)) return;
+  e.target.classList.toggle('on');
+  const on = cells.filter((c) => c.classList.contains('on'));
+  $('grid').closest('.win').querySelector('.tell').textContent = on.length ? 'Total: ' + on.reduce((n, c) => n + +c.textContent, 0) : HINTS[3];
+};
+else $('grid').onpointerdown = (e) => { from = cells.indexOf(e.target); if (from >= 0) { e.preventDefault(); pick(from, from); } };
 $('grid').onpointerover = (e) => { const i = cells.indexOf(e.target); if (from >= 0 && i >= 0) pick(from, i); };
 addEventListener('pointerup', () => (from = -1));
 
@@ -141,12 +186,85 @@ $('film').onclick = $('play').onclick = () => { if (run) { cancelAnimationFrame(
 $('list').insertAdjacentHTML('beforeend', [['Rain jacket', 1], ['Warm jumper', 1], ['Swimming things', 0], ['Sun cream', 1], ['Snacks, a lot of chocolate', 0], ['Speaker', 0]].map(([t, on]) => `<label><input type="checkbox"${on ? ' checked' : ''}><span>${t}</span></label>`).join(''));
 var size = () => { fit(); paint($('photo'), 6); paint($('film'), time * 2); };
 
+// ---------- what can be done with them ----------
+let reading = null;
+function hush() { if (!reading) return; speechSynthesis.cancel(); reading.setAttribute('aria-pressed', 'false'); reading = null; }
+addEventListener('pagehide', hush);
+const DO = {
+  edit: ['Edit', (page, b) => {
+    const on = page.classList.toggle('editing');
+    for (const e of page.querySelectorAll('.ticket :is(b, header span), .list :is(h2, span)')) {
+      if (!on) { e.removeAttribute('contenteditable'); continue; }
+      e.spellcheck = false;
+      try { e.contentEditable = 'plaintext-only'; } catch { e.contentEditable = 'true'; }
+    }
+    b.lastChild.textContent = on ? 'Done' : 'Edit';
+    if (on) page.querySelector('[contenteditable]').focus({ preventScroll: true });
+  }],
+  mark: ['Mark up', () => {
+    fit();
+    const w = Math.min(ink.offsetWidth * .5, 340), x = ink.offsetWidth * .08, y = ink.offsetHeight * .9, h = Math.min(ink.offsetHeight * .6, 100);
+    const at = (t) => [x + w * t + h * .22 * Math.sin(t * 27), y - h * (.34 + (.62 - .5 * t) * Math.sin(t * 27 + 1.1) * (.55 + .45 * Math.sin(t * 9 + 1.6)))];
+    const from = performance.now(); let drawn = 0;
+    const step = (now) => {
+      const end = still ? 1 : Math.min(1, (now - from) / 900);
+      g.beginPath(); g.moveTo(...at(drawn));
+      while (drawn < end) g.lineTo(...at(drawn = Math.min(end, drawn + .004)));
+      g.stroke();
+      if (end < 1 && !pen) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }],
+  aloud: ['Read aloud', (page, b) => {
+    const again = reading === b;
+    hush();
+    if (again) return;
+    const says = new SpeechSynthesisUtterance(page.querySelector('.sheet').innerText);
+    says.lang = 'en-GB'; says.onend = says.onerror = () => { if (reading === b) hush(); };
+    reading = b; b.setAttribute('aria-pressed', 'true'); speechSynthesis.speak(says);
+  }],
+};
+[, ['edit', 'aloud'], ['mark', 'aloud'], [], ['aloud'], [], null, ['edit', 'aloud']].forEach((does, i) => {
+  if (!does) return;
+  const page = pages[i], row = document.createElement('div');
+  row.className = 'tools';
+  const button = (into, html, label, act) => { const b = document.createElement('button'); b.type = 'button'; b.innerHTML = html; if (label) b.setAttribute('aria-label', label); b.onclick = () => act(b); into.append(b); return b; };
+  for (const n of does) if (n !== 'aloud' || window.speechSynthesis) button(row, `${art(n)}<span>${DO[n][0]}</span>`, '', (b) => DO[n][1](page, b));
+  if (!phone) {
+    const zoom = document.createElement('div'), area = page.querySelector('.fit'); let z = 100;
+    const to = (n) => { z = Math.min(200, Math.max(50, n)); area.style.setProperty('--z', z / 100); area.classList.toggle('large', z > 100); shown.textContent = z + '%'; };
+    zoom.className = 'zoom';
+    button(zoom, art('less'), 'Smaller', () => to(z - 10));
+    const shown = button(zoom, '100%', 'Back to 100%', () => to(100));
+    button(zoom, art('more'), 'Larger', () => to(z + 10));
+    row.append(zoom);
+  }
+  if (row.childElementCount) page.prepend(row);
+});
+$('list').addEventListener('click', (e) => { if (e.target.isContentEditable) e.preventDefault(); });
+
 // ---------- getting it ----------
 const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
-const show = (e, id) => { if (id === 'linux') e.preventDefault(); $(id).showModal(); };
+const show = (e, id) => { e?.preventDefault(); $(id).showModal(); };
 for (const a of document.querySelectorAll('[data-linux]')) a.onclick = (e) => show(e, 'linux');
-for (const a of document.querySelectorAll('[data-get]')) { if (linux) { a.textContent = 'Get it for Linux'; a.href = '#linux'; } a.onclick = (e) => show(e, linux ? 'linux' : 'windows'); }
-if (linux) for (const a of document.querySelectorAll('[data-linux]')) { a.textContent = 'For Windows'; a.href = 'https://github.com/Taanviir/paperview/releases/latest/download/Paperview-Setup.exe'; a.onclick = (e) => show(e, 'windows'); }
+for (const a of document.querySelectorAll('[data-get]')) { if (linux) { a.textContent = 'Download for Linux'; a.href = '#linux'; } a.onclick = (e) => show(e, linux ? 'linux' : 'windows'); }
+if (linux) for (const a of document.querySelectorAll('[data-linux]')) { a.textContent = 'Download for Windows'; a.href = '#windows'; a.onclick = (e) => show(e, 'windows'); }
+// It doesn't run on a phone, so the page goes to a computer instead.
+if (phone && !/Windows|X11|CrOS/.test(navigator.userAgent)) for (const a of document.querySelectorAll('[data-get]')) {
+  a.textContent = 'Send to my computer'; a.href = location.pathname; a.setAttribute('role', 'button');
+  a.onclick = async (e) => {
+    e.preventDefault();
+    const url = location.origin + location.pathname;
+    try { if (navigator.share) return await navigator.share({ title: 'Paperview', url }); await navigator.clipboard.writeText(url); a.textContent = 'Link copied'; } catch (x) { if (x.name === 'AbortError') return; a.textContent = 'Copy the address'; }
+    setTimeout(() => (a.textContent = 'Send to my computer'), 2500);
+  };
+}
+// Nothing is downloaded before this. The box stays, as it says what to do next.
+const what = $('windows-what').innerHTML, quiet = $('windows').querySelector('.quiet');
+$('start').onclick = () => { $('windows-title').textContent = 'Paperview is downloading'; $('windows-what').innerHTML = 'Open <b>Paperview-Setup.exe</b> when it has arrived.'; $('start').hidden = true; quiet.textContent = 'Close'; };
+$('windows').onclose = () => { $('windows-title').textContent = 'Paperview for Windows'; $('windows-what').innerHTML = what; $('start').hidden = false; quiet.textContent = 'Cancel'; };
+// The README leads straight to a box.
+if (['#windows', '#linux'].includes(location.hash)) show(null, location.hash.slice(1));
 // Browsers that don't know closedby yet.
 if (!('closedBy' in HTMLDialogElement.prototype)) for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', (e) => {
   if (e.target !== d) return;

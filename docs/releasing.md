@@ -36,7 +36,7 @@ After the maintainer's yes:
 
 1. Merge into `main` through a pull request. If the site changed, this also publishes it, a few minutes before the release is there.
 2. Check that `main` has what you built: `git diff COMMIT-YOU-BUILT origin/main -- app pkg build` shows nothing.
-3. Make the release as a draft, with these seven files. `notes.md` is what the release page says: how to get it, what's new, and what someone has to do when they update. The last release is a good example. Their names stay the same, as the site and the updater ask for them:
+3. Make the release as a draft, with these seven files. `notes.md` is what the release page says: that it's an alpha, how to get it, what's new, and what someone has to do when they update. The last release is a good example. Their names stay the same, as the site and the updater ask for them:
 
    ```bash
    gh release create vX.Y.Z --draft --target main --title "Paperview X.Y.Z" --notes-file notes.md \

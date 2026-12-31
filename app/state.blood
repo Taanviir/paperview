@@ -627,6 +627,8 @@ pub struct State {
     pub look_large: bool = false
     /// Space in File Explorer shows the file picked there.
     pub quick_look: bool = false
+    /// Another program that opens on Space in File Explorer.
+    pub rival: str = ""
     /// Earlier versions are kept, and those of the file they were last asked for, with when each was saved.
     pub history: bool = false
     pub versions: Vec<(KeptAt, str)> = []
@@ -1548,7 +1550,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Turn { right } => {
             if s.path == "" { return }
-            if s.what != .Picture && kind_of(s.path) != .Pdf { s.toast = "Pictures and PDFs can be turned."; return }
+            if s.what != .Picture && kind_of(s.path) != .Pdf { s.toast = "Only pictures and PDFs can be turned."; return }
             if s.leaves.is_empty() { return }
             if s.stamps.len() > 0 { s.toast = "Save or remove what you added first."; return }
             s.todo.push(.Turn { by: if right { 1 } else { 3 } })
@@ -1586,7 +1588,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 d.show_caret(d.tall)
                 s.changed = d.e.is_changed()
                 s.edit = .Some(move d)
-                s.toast = if n == 0 { "Not found." } else if n == 1 { "Replaced 1 place." } else { "Replaced $n places." }
+                s.toast = if n == 0 { "No matches." } else if n == 1 { "Replaced 1 place." } else { "Replaced $n places." }
             }
         }
         .ClashStep { forward } => {
@@ -1645,7 +1647,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.todo.push(.UpdateGo)
         }
         .ShowLog => s.todo.push(.ShowLog)
-        .DropOld => s.over = .Sure(Question { ask: "Delete what the older Paperview left?", why: "Its settings, signatures and earlier versions of your files. Paperview has its own copies, so you'd only miss them when going back to 0.10.", yes: "Delete", then: .OldThings })
+        .DropOld => s.over = .Sure(Question { ask: "Delete what the older Paperview left?", why: "Its settings, signatures and earlier versions of your files. Paperview has its own copies, so you only need these to go back to 0.10.", yes: "Delete", then: .OldThings })
         .Report => { s.toast = ""; s.todo.push(.Report) }
         .ReportCopy => { if s.over is .Report(r) { s.todo.push(.CopyText { text: r.clone() }) } }
         .ReportGo => { if s.over is .Report(r) { let url = report_link(r); s.over = .None; s.todo.push(.OpenLink { url: url }) } }
@@ -1673,7 +1675,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .TabsBy { dx } => { move_tabs(mut s, dx); if std.mem.take(mut s.table) is .Some(t) { t.tab_near = .None; s.table = .Some(move t) } }
         .TabNear { at } => { if std.mem.take(mut s.table) is .Some(t) { t.tab_near = at; s.table = .Some(move t) } }
         .TableHover { what, x, y, w, h } => {
-            let say = match what { .Edge { .. } => "Drag to resize. Double-click to reset.", .Rows { .. } => "Read this row", _ => "" }
+            let say = match what { .Edge { .. } => "Drag to resize. Double-click to reset.", .Rows { .. } => "Open this row", _ => "" }
             if say != "" { on(mut s, .Tip { text: say, x: x, y: y, w: w, h: h }, mut cmds) } else { s.tip = .None }
             if std.mem.take(mut s.table) is .Some(t) { t.hover = what; s.table = .Some(move t) }
         }
@@ -1953,7 +1955,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             } else {
                 next_after(mut s, path)
                 s.tree.rules.paths.push(path.clone())
-                s.toast = "${shorten(name, 40)} is hidden. Show hidden folders, under ⋯ in its folder, brings it back."
+                s.toast = "${shorten(name, 40)} is hidden. To undo, pick Show hidden folders, then Stop hiding."
             }
             s.todo.push(.Reread)
         }
@@ -2891,7 +2893,7 @@ priv fn find_in_edit(mut s: State, forward: bool) {
     let what = match s.find { .Some(f) => f.query.clone(), .None => "" }
     if std.mem.take(mut s.edit) is .Some(d) {
         look_for(mut d, what, s.find_how)
-        if what != "" && !d.e.seek(d.sought, forward) { s.toast = if d.sought.is_wrong() { "That isn't a valid regular expression." } else { "Not found." } }
+        if what != "" && !d.e.seek(d.sought, forward) { s.toast = if d.sought.is_wrong() { "That isn't a valid regular expression." } else { "No matches." } }
         d.show_caret(d.tall)
         s.edit = .Some(move d)
     }

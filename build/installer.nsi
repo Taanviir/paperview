@@ -59,7 +59,7 @@ Var Took
       ${If} ${Silent}
         ${QUIT}
       ${EndIf}
-      MessageBox MB_RETRYCANCEL "${APP} is still open, perhaps with a question about unsaved changes. Close it, then press Retry." IDRETRY +2
+      MessageBox MB_RETRYCANCEL "${APP} is still open. It may be asking about unsaved changes. Close it, then press Retry." IDRETRY +2
       ${QUIT}
       StrCpy $R1 60
     ${EndIf}
@@ -133,7 +133,7 @@ FunctionEnd
         ${If} ${Silent}
           Quit
         ${EndIf}
-        MessageBox MB_RETRYCANCEL "${APP} is still open, perhaps with a question about unsaved changes. Close it, then press Retry." IDRETRY +2
+        MessageBox MB_RETRYCANCEL "${APP} is still open. It may be asking about unsaved changes. Close it, then press Retry." IDRETRY +2
         Quit
         StrCpy $R1 20
       ${EndIf}
@@ -149,7 +149,7 @@ FunctionEnd
     ExecWait '"$PLUGINSDIR\old.exe" /currentuser /S --updated --keep-shortcuts _?=$INSTDIR' $0
     ${If} ${FileExists} "$INSTDIR\resources\app.asar"
       ${IfNot} ${Silent}
-        MessageBox MB_OK "The version of ${APP} that's here couldn't be taken away, so nothing was changed. Restart Windows and try again."
+        MessageBox MB_OK "The old version of ${APP} couldn't be removed, so nothing was changed. Restart Windows and try again."
       ${EndIf}
       Quit
     ${EndIf}

@@ -12,6 +12,7 @@ test "quick look sizes its window for what it shows" {
 
 test "quick look hears what to do, and never mistakes a file for it" {
     assert asked_of("?hide") is .Hide && asked_of("?quit") is .Quit && asked_of("C:\\hide") is .Show { .. }
+    assert asked_of("?next") is .Turn { right: true } && asked_of("?back") is .Turn { right: false }
 }
 
 test "quick look has no list, no toolbar and no internet" {
@@ -43,4 +44,26 @@ test "a video in quick look has its controls, and fills the screen as quick look
     assert dock_parts(s).len() > 3 && dock_box(s).2 == 900.0
     send(mut s, .Cinema)
     assert s.look_large && !in_cinema(s)
+}
+
+test "Peek only counts when it's set to open on Space" {
+    assert peeks_on_space("{\"EnableSpaceToActivate\": {\n \"value\": true}}")
+    assert !peeks_on_space("{\"EnableSpaceToActivate\":{\"value\":false},\"ConfirmFileDelete\":{\"value\":true}}") && !peeks_on_space("")
+}
+
+test "the arrows turn the pages of what quick look shows" {
+    let s = State { looking: true, looked: true, path: "/d/a.docx", win_w: 900.0, win_h: 700.0 }
+    s.leaves.push(Leaf { w: 600.0, h: 800.0 })
+    assert !has_pages(s)
+    s.leaves.push(Leaf { w: 600.0, h: 800.0 })
+    s.leaves.push(Leaf { w: 600.0, h: 800.0 })
+    assert has_pages(s)
+    send(mut s, .Arrow { right: true })
+    let second = s.scroll
+    assert second > 0.0
+    send(mut s, .Arrow { right: true })
+    assert s.scroll > second
+    send(mut s, .Arrow { right: false })
+    send(mut s, .Arrow { right: false })
+    assert s.scroll < second
 }

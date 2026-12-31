@@ -431,6 +431,42 @@ test "a CMYK JPEG whose last frame header is cut short is refused" {
     assert jpeg(d, (8, 8)).is_none()
 }
 
+priv fn speckled(w: u32, h: u32) -> image.Image {
+    let pixels: Vec<u8> = []
+    let v: u32 = 7
+    for y in 0..h { for x in 0..w {
+        v = (v * 75 + 74) % 65537
+        pixels.push(((x * 3 + v % 40) % 256).to_u8())
+        pixels.push(((y * 2 + v % 60) % 256).to_u8())
+        pixels.push(((x + y) % 256).to_u8())
+        pixels.push(255)
+    } }
+    image.Image { w, h, pixels }
+}
+
+test "a JPEG cut into strips shows the same picture" {
+    let whole = image.jpeg_encode(speckled(101, 90), 90)?
+    let all = image.decode(whole, image.Caps.default())?
+    let .Some(strips) = jpeg_strips(whole, 104 * 24) else { assert false; return }
+    assert strips.len() == 4
+    let joined: Vec<u8> = []
+    for s in strips { joined.push_bytes(image.decode(s, image.Caps.default())?.pixels) }
+    assert joined == all.pixels
+}
+
+test "strips of a JPEG with less colour than light keep their size" {
+    let whole = image.jpeg_encode_420(speckled(101, 90), 90)?
+    let .Some(strips) = jpeg_strips(whole, 112 * 32) else { assert false; return }
+    let high: u32 = 0
+    for s in strips {
+        let i = image.decode(s, image.Caps.default())?
+        assert i.w == 101
+        high += i.h
+    }
+    assert strips.len() == 3 && high == 90
+    assert jpeg_strips(whole[..whole.len() / 2], 112 * 32).is_none()
+}
+
 priv fn page_of(body: str) -> (page.Page, page.Doc) needs { std.tasks.Tasks } fails { Error } {
     let f = File.open(std.bytes.of_str(body), "")?
     let doc = page.Doc {}

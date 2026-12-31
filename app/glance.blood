@@ -59,11 +59,29 @@ pub fn glance_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
     v.key(.Home, ui.Mods {}, .Edge { end: false })
     v.key(.End, ui.Mods {}, .Edge { end: true })
+    if s.what != .Picture { for (key, right) in [(ui.KeyIn.Left, false), (ui.KeyIn.Right, true)] { v.key(key, ui.Mods {}, .Arrow { right: right }) } }
     v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
     v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
 }
 
-/// What the program that watches File Explorer asks of this window. A question mark is in no path.
-pub enum Asked { Show { path: str }, Hide, Quit }
+/// Whether the left and right arrows have pages to turn.
+pub fn has_pages(s: State) -> bool { s.leaves.len() > 1 && s.what != .Picture }
 
-pub fn asked_of(message: str) -> Asked { if message == "?hide" { .Hide } else if message == "?quit" { .Quit } else { .Show { path: message.clone() } } }
+/// What the program that watches File Explorer asks of this window. A question mark is in no path.
+pub enum Asked { Show { path: str }, Turn { right: bool }, Hide, Quit }
+
+pub fn asked_of(message: str) -> Asked { if message == "?hide" { .Hide } else if message == "?quit" { .Quit } else if message == "?next" || message == "?back" { .Turn { right: message == "?next" } } else { .Show { path: message.clone() } } }
+
+/// Whether another program answers Space in File Explorer as well: its name, or "". PowerToys' Peek does so only if
+/// it's set to.
+pub fn space_rival() -> str needs { winshell.Look, std.sys.Env, std.sys.Fs } {
+    let name = winshell.Look.rival()
+    if name != "Peek" { return name }
+    let dir = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    let text: Option<str> = try std.sys.Fs.read_text(join(join(join(join(dir, "Microsoft"), "PowerToys"), "Peek"), "settings.json"))
+    if peeks_on_space(text ?? "") { name } else { "" }
+}
+
+fn peeks_on_space(settings: str) -> bool { settings.replace(" ", "").replace("\n", "").replace("\r", "").contains("\"EnableSpaceToActivate\":{\"value\":true") }
+
+pub fn rival_text(name: str) -> str { "$name opens on Space too. Switch one of them off." }

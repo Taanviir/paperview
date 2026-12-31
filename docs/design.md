@@ -9,6 +9,7 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 - **It's a viewer.** It opens a file at once and gets out of the way. Editing is there where it saves a trip to another app: signing, a PDF's text and pages, forms, text and code.
 - **Agents show and point things out.** They open a file, mark a place and leave a comment. There are no replies, threads or chat, and no list of what an agent did. Talking happens in the agent. A tool never waits for the user.
 - **New features come from real use.** Small and fast stay more important than complete.
+- **It's an alpha.** The website, the README, Settings and the notes of every release say so, until the maintainer decides it isn't one.
 
 ## Privacy
 
@@ -26,13 +27,14 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 - Nothing moves when something else appears. Nothing gets bolder when it's picked.
 - One filled button in a view. Cancel comes before the button that does it, and Enter never deletes.
 - A new part looks like what's beside it. Change one thing at a time, and look at it in light and dark, with long names, with nothing in it, and in a narrow window.
+- On the website: Paperview is an app, a file is named by its kind (Word document, Excel spreadsheet), and someone who has never heard of it has to understand each line. Try it with held keys, a short window and a phone before showing it.
 - It has to feel right, not only work: try small turns of the wheel, pinching, dragging and hovering.
 
 ## The website, and how Paperview shows itself
 
 The idea: a computer sees code, and Paperview shows what's in it. So the page is the code of a file, wall to wall, and the window over it has the file as people see it.
 
-- **Paperview opens files.** That's the line. Under it, why you'd want this one program: the others want one each, and often a subscription. Don't name them.
+- **Paperview opens files.** That's the line. Under it, the kinds of file in words everyone knows, and that you don't need Microsoft Office or an account.
 - **Two looks, and no loud colours.** Paper `#ece9e2` in the light and black `#17171b` in the dark, for the website and the README. Shared links show the black one. Blue is only in the logo and the one button. The rest of each set is at the top of `site/style.css`. A colour for each kind of file was tried and was a rainbow, and a page all in blue was too loud.
 - **The letters** are Figtree, bold and close together when large. Code is in the system's monospace.
 - **The window stays still** while files go by inside it, and what's in it works: sign, add up, tick.

@@ -1,0 +1,248 @@
+/// JPEGs larger than the decoder takes, cut into ones it does.
+namespace pdfpage
+
+/// A Huffman table: for each 16 bits to come, the code's length and its symbol.
+priv struct Codes { look: Vec<u16> }
+
+priv fn Codes.read(d: [u8], at: u64) -> Option<(Codes, u64)> {
+    if at + 17 > d.len() { return .None }
+    let look: Vec<u16> = Vec.filled(65536, 0u16)
+    let next: u64 = 0
+    let from = at + 17
+    for len in 1..17u64 {
+        for _ in 0..d[at + len].to_u64() {
+            let span = 1u64 << (16 - len)
+            if from >= d.len() || next + span > 65536 { return .None }
+            for k in next..next + span { look[k] = (len << 8).to_u16() | d[from].to_u16() }
+            next += span
+            from += 1
+        }
+    }
+    .Some((Codes { look }, from))
+}
+
+/// The bits of a scan. Past its end they are zeros.
+@derive(Copy)
+priv struct Scan { at: u64, held: u64, n: u64, over: u64 }
+
+priv fn Scan.fill(mut s: Scan, d: [u8]) {
+    while s.n <= 48 {
+        let b: u64 = 0
+        if s.at < d.len() && d[s.at] != 0xff {
+            b = d[s.at].to_u64()
+            s.at += 1
+        } else if s.at + 1 < d.len() && d[s.at + 1] == 0 {
+            b = 0xff
+            s.at += 2
+        } else { s.over += 1 }
+        s.held = s.held << 8 & 0xff_ffff_ffff_ffff | b
+        s.n += 8
+    }
+}
+
+@inline
+priv fn Scan.peek(s: Scan, n: u64) -> u64 { s.held >> (s.n - n) & ((1u64 << n) - 1) }
+
+/// Goes past the next restart marker.
+priv fn Scan.restart(mut s: Scan, d: [u8]) -> bool {
+    while s.at + 1 < d.len() && !(d[s.at] == 0xff && d[s.at + 1] != 0 && d[s.at + 1] != 0xff) { s.at += 1 }
+    if s.at + 1 >= d.len() || d[s.at + 1] < 0xd0 || d[s.at + 1] > 0xd7 { return false }
+    s = Scan { at: s.at + 2, held: 0, n: 0, over: 0 }
+    true
+}
+
+priv struct Bits { out: Vec<u8>, held: u64, n: u64 }
+
+@inline
+priv fn Bits.put(mut b: Bits, v: u64, n: u64) {
+    b.held = b.held << n & 0xff_ffff_ffff | v
+    b.n += n
+    while b.n >= 8 {
+        let x = (b.held >> (b.n - 8) & 0xff).to_u8()
+        b.out.push(x)
+        if x == 0xff { b.out.push(0) }
+        b.n -= 8
+    }
+}
+
+/// Part of a JPEG's colours: its blocks across and down in a unit, its tables, and its last level.
+priv struct Part { id: u8, blocks: u64, dc: u64, ac: u64, level: i64 }
+
+/// A baseline JPEG as several of at most `most` pixels, from the top down, each a JPEG of its own.
+/// Only the first level of a block counts on the block before, so those are written again.
+fn jpeg_strips(d: [u8], most: u64) -> Option<Vec<Vec<u8>>> {
+    let head: Vec<u8> = [0xff, 0xd8]
+    let tall: u64 = 0
+    let parts: Vec<Part> = []
+    let dc: Vec<Codes> = [Codes { look: [] }, Codes { look: [] }, Codes { look: [] }, Codes { look: [] }]
+    let ac = dc.clone()
+    let (w, h, every) = (0u64, 0u64, 0u64)
+    let (unit_w, unit_h) = (8u64, 8u64)
+    let at: u64 = 2
+    while true {
+        if at + 4 > d.len() || d[at] != 0xff { return .None }
+        let kind = d[at + 1]
+        if kind == 0xff {
+            at += 1
+            continue
+        }
+        let end = at + 2 + be_at(d, at + 2, 2)
+        if end > d.len() || end < at + 4 { return .None }
+        if kind == 0xc4 {
+            let from = at + 4
+            while from < end {
+                let slot = d[from]
+                if slot & 0xec != 0 { return .None }
+                let (codes, next) = Codes.read(d[..end], from)?
+                if slot < 16 { dc[slot.to_u64()] = codes } else {
+                    ac[(slot & 3).to_u64()] = codes
+                    head.push_bytes(b"\xff\xc4")
+                    let size = next - from + 2
+                    head.push((size >> 8).to_u8())
+                    head.push((size & 0xff).to_u8())
+                    head.push_bytes(d[from..next])
+                }
+                from = next
+            }
+        } else if kind == 0xdd {
+            if end < at + 6 { return .None }
+            every = be_at(d, at + 4, 2)
+        } else if kind == 0xc0 || kind == 0xc1 {
+            if tall > 0 || end < at + 10 || d[at + 4] != 8 { return .None }
+            h = be_at(d, at + 5, 2)
+            w = be_at(d, at + 7, 2)
+            let n = d[at + 9].to_u64()
+            if w == 0 || h == 0 || n == 0 || n > 4 || end < at + 10 + n * 3 { return .None }
+            for i in 0..n {
+                let across = (d[at + 11 + i * 3] >> 4).to_u64()
+                let down = (d[at + 11 + i * 3] & 15).to_u64()
+                if across == 0 || across > 4 || down == 0 || down > 4 { return .None }
+                unit_w = std.num.max(unit_w, across * 8)
+                unit_h = std.num.max(unit_h, down * 8)
+                parts.push(Part { id: d[at + 10 + i * 3], blocks: across * down, dc: 0, ac: 0, level: 0 })
+            }
+            // One colour is stored a block at a time, whatever it says.
+            if n == 1 {
+                unit_w = 8
+                unit_h = 8
+                parts[0].blocks = 1
+            }
+            tall = head.len() + 5
+            head.push_bytes(d[at..end])
+        } else if kind == 0xda {
+            let n = d[at + 4].to_u64()
+            if tall == 0 || n != parts.len() || end < at + 5 + n * 2 { return .None }
+            for i in 0..n {
+                if d[at + 5 + i * 2] != parts[i].id { return .None }
+                parts[i].dc = (d[at + 6 + i * 2] >> 4 & 3).to_u64()
+                parts[i].ac = (d[at + 6 + i * 2] & 3).to_u64()
+                if dc[parts[i].dc].look.is_empty() || ac[parts[i].ac].look.is_empty() { return .None }
+            }
+            // Twelve codes of four bits do for every size of step.
+            for slot in 0..4u8 {
+                head.push_bytes(b"\xff\xc4\x00\x1f")
+                head.push(slot)
+                head.push_bytes(b"\0\0\0\x0c\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b")
+            }
+            head.push_bytes(d[at..end])
+            at = end
+            break
+        } else if kind == 0xc2 || kind == 0xd9 || kind > 0xc4 && kind < 0xd0 && kind != 0xc8 && kind != 0xcc {
+            return .None
+        } else { head.push_bytes(d[at..end]) }
+        at = end
+    }
+    let across = (w + unit_w - 1) / unit_w
+    let down = (h + unit_h - 1) / unit_h
+    let deep = std.num.max(most / (across * unit_w * unit_h), 1)
+    let s = Scan { at, held: 0, n: 0, over: 0 }
+    let strips: Vec<Vec<u8>> = []
+    let done: u64 = 0
+    let row: u64 = 0
+    while row < down {
+        let rows = std.num.min(deep, down - row)
+        let high = std.num.min(rows * unit_h, h - row * unit_h)
+        let b = Bits { out: head.clone(), held: 0, n: 0 }
+        b.out[tall] = (high >> 8).to_u8()
+        b.out[tall + 1] = (high & 0xff).to_u8()
+        let last: [i64; 4] = [0, 0, 0, 0]
+        for _ in 0..rows * across {
+            if every > 0 && done > 0 && done % every == 0 {
+                if !s.restart(d) { return .None }
+                for p in mut parts { p.level = 0 }
+            }
+            for i in 0..parts.len() {
+                let first: [u16] = dc[parts[i].dc].look
+                let rest: [u16] = ac[parts[i].ac].look
+                for _ in 0..parts[i].blocks {
+                    s.fill(d)
+                    let code = first[s.peek(16)].to_u64()
+                    let size = code & 0xff
+                    if code == 0 || size > 11 { return .None }
+                    s.n -= code >> 8
+                    let v = s.peek(size).to_i64()
+                    s.n -= size
+                    if size > 0 && v < (1u64 << (size - 1)).to_i64() { v -= (1u64 << size).to_i64() - 1 }
+                    parts[i].level += v
+                    let step = parts[i].level - last[i]
+                    last[i] = parts[i].level
+                    let far = if step < 0 { (0 - step).to_u64() } else { step.to_u64() }
+                    let wide: u64 = 0
+                    while far >> wide > 0 { wide += 1 }
+                    if wide > 11 { return .None }
+                    b.put(wide, 4)
+                    if wide > 0 { b.put(if step < 0 { (1u64 << wide) - 1 - far } else { far }, wide) }
+                    let k: u64 = 1
+                    while k < 64 {
+                        s.fill(d)
+                        let code = rest[s.peek(16)].to_u64()
+                        if code == 0 { return .None }
+                        let size = code & 15
+                        let all = (code >> 8) + size
+                        b.put(s.peek(all), all)
+                        s.n -= all
+                        if size == 0 && code & 0xf0 != 0xf0 { break }
+                        k += (code >> 4 & 15) + 1
+                    }
+                }
+            }
+            if s.over > 16 { return .None }
+            done += 1
+        }
+        if b.n > 0 { b.put((1u64 << (8 - b.n)) - 1, 8 - b.n) }
+        b.out.push_bytes(b"\xff\xd9")
+        strips.push(move b.out)
+        row += rows
+    }
+    .Some(strips)
+}
+
+/// The pixels of a JPEG, and how many across and down. One too large to hold is averaged down.
+fn jpeg_pixels(d: [u8], caps: image.Caps, options: image.JpegOptions, px: u64) -> Option<(Vec<u8>, u32, u32)> {
+    let out: Vec<u8> = []
+    if px <= image.MAX_RASTER_PIXELS {
+        let .Ok((w, h)) = try image.decode_jpeg_into(d, caps, options, mut out) else { return .None }
+        return .Some((out, w, h))
+    }
+    let strips = jpeg_strips(d, MAX_PIXELS)?
+    let sink: Option<Sink> = .None
+    let high: u64 = 0
+    for strip in strips {
+        let .Some(head) = image.probe(strip, caps) else { return .None }
+        high += (head.h.to_u64() * options.scale.to_u64() + 7) / 8
+    }
+    for strip in strips {
+        out.clear()
+        let .Ok((w, _)) = try image.decode_jpeg_into(strip, caps, options, mut out) else { return .None }
+        let wide = w.to_u64()
+        let k = std.mem.take(mut sink) ?? Sink.new(wide, high)
+        let from: u64 = 0
+        while from + wide * 4 <= out.len() {
+            k.row(out[from..from + wide * 4])
+            from += wide * 4
+        }
+        sink = .Some(move k)
+    }
+    let p = sink?.finish()
+    .Some((move p.rgba, p.w, p.h))
+}

@@ -8,6 +8,7 @@ Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", boo
 size = int(e.get("WIDTH", 1280)), int(e.get("HEIGHT", 900))
 w = Gtk.OffscreenWindow(); v = WebKit2.WebView(); v.set_size_request(*size); w.add(v); w.show_all()
 v.get_settings().set_allow_file_access_from_file_urls(True)
+if e.get("AGENT"): v.get_settings().set_user_agent(e["AGENT"])
 v.get_settings().set_enable_write_console_messages_to_stdout(True)
 steps = sys.argv[1:]
 
