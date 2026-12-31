@@ -435,6 +435,8 @@ pub enum Msg {
     ClashStep { forward: bool }
     ClashTake { mine: bool, all: bool }
     Tip { text: str, x: f32, y: f32, w: f32, h: f32 }
+    /// One that shows over what it's about, where under it would cover the next row.
+    TipOver { text: str, x: f32, y: f32, w: f32, h: f32 }
     /// A name in a list, which waits each time: going down the list, nothing should jump about.
     NameTip { text: str, x: f32, y: f32, w: f32, h: f32 }
     TipOn
@@ -538,7 +540,7 @@ pub struct Web {
 pub enum WebAsk { Allow, Code, Reload, Answer { yes: bool }, Find { forward: bool }, StopFind }
 
 /// What the button under the mouse does. It shows once the mouse has rested there a moment.
-pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub shown: bool = false, pub spent: bool = false }
+pub struct Tip { pub text: str, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub shown: bool = false, pub spent: bool = false, pub over: bool = false }
 
 pub struct State {
     pub tree: Tree = Tree {}
@@ -1649,6 +1651,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ClashTake { mine, all } => s.todo.push(.Settle { mine: mine, all: all })
+        .TipOver { .. } if s.fact_copied.is_some() => {}
+        .TipOver { text, x, y, w, h } => { on(mut s, .Tip { text: text.clone(), x: x, y: y, w: w, h: h }, mut cmds); if std.mem.take(mut s.tip) is .Some(t) { t.over = true; s.tip = .Some(move t) } }
         .Tip { .. } if s.fact_copied.is_some() => {}
         .Tip { text, x, y, w, h } => {
             // Going from one to the next, the next shows at once.
@@ -2373,7 +2377,7 @@ pub enum Coming { None, File { path: str, how: How = How {} }, Unpack { from: st
 pub enum Put { Window, Beside, Slide { page: u64, at: page.Link } }
 
 /// Whether this comes from time passing or the mouse moving, and not from something the user did.
-pub fn by_itself(m: Msg) -> bool { m is .Tick | .FactDone | .Tip { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
+pub fn by_itself(m: Msg) -> bool { m is .Tick | .FactDone | .Tip { .. } | .TipOver { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
 
 /// A tooltip goes with the first click or key, and stays away until the mouse has left its button.
 /// The button may be gone by then, and would never say so.
