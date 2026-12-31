@@ -58,7 +58,7 @@ This is only on Windows.
 Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explorer or on the desktop and press Space. It shows in a small window, even while Paperview is closed.
 
 - The up and down arrows still move in File Explorer, and the window follows. The left and right arrows turn the pages when File Explorer shows its files as a list with details. In its other views they go to the next file. After a click in the window they always turn pages.
-- Space or Esc closes it, and so does going to another app. After a click in the window, Enter or **Open** opens the file in Paperview.
+- Space or Esc closes it. When you go to another app, it stays open behind that one, and it's in front again when you're back in the folder. After a click in the window, Enter or **Open** opens the file in Paperview.
 - Double-click it, press F11 or click the arrows at its top to fill the screen, and again to go back. It opens the next file the same way.
 - With a folder or several files selected, or while you type a name, Space does what it always does.
 - A web page shows as its code.

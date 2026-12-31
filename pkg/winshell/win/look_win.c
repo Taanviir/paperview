@@ -45,6 +45,7 @@ static HWND g_me, g_from;       // this part's own window, and the one the file 
 static bool g_has;              // the Space key
 static bool g_pages, g_rows;    // whether it has pages, and whether the files are in one column, where left and right do nothing
 static bool g_turns;            // the left and right arrows
+static bool g_aside;            // another program is in front, and the window is behind it
 static wchar_t *g_shown;        // the file that shows, or NULL
 static const wchar_t *g_exe;
 
@@ -169,6 +170,7 @@ static void turns(bool on) {
 
 static void show(wchar_t *path) {
     g_pages = false;
+    g_aside = false;
     turns(false);
     free(g_shown);
     g_shown = path != NULL ? _wcsdup(path) : NULL;
@@ -179,9 +181,17 @@ static void hide(bool tell) {
     if (g_shown == NULL) return;
     free(g_shown);
     g_shown = NULL;
+    g_aside = false;
     (void)UnregisterHotKey(g_me, ESCAPE_KEY);
     turns(false);
     if (tell) say(L"?hide");
+}
+
+// Lets another program over the window that shows the file, or brings it back over everything.
+static void aside(bool on) {
+    if (on == g_aside) return;
+    g_aside = on;
+    say(on ? L"?behind" : L"?front");
 }
 
 // Takes or gives back the keys, and shows the file selected now.
@@ -189,14 +199,15 @@ static void follow(void) {
     HWND front = GetForegroundWindow();
     bool files = in_files(front);
     if (files != g_has) g_has = files ? RegisterHotKey(g_me, SPACE, MOD_NOREPEAT, VK_SPACE) : !UnregisterHotKey(g_me, SPACE);
-    if (g_shown == NULL) return;
+    if (g_shown == NULL || front == NULL) return;
     DWORD mine = 0u, theirs = 0u;
     HWND v = viewer();
     if (v != NULL) (void)GetWindowThreadProcessId(v, &mine);
     (void)GetWindowThreadProcessId(front, &theirs);
     // Clicked, that window has keys of its own.
-    if (v != NULL && mine == theirs) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); return; }
-    if (front != g_from) { hide(true); return; }
+    if (v != NULL && mine == theirs) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); aside(false); return; }
+    if (front != g_from) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); aside(true); return; }
+    aside(false);
     if (files) (void)RegisterHotKey(g_me, ESCAPE_KEY, MOD_NOREPEAT, VK_ESCAPE);
     else (void)UnregisterHotKey(g_me, ESCAPE_KEY);
     wchar_t *path = files ? picked(front) : NULL;
@@ -216,16 +227,19 @@ static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD what, HWND w, LONG objec
 static LRESULT CALLBACK watch_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_TIMER && wp == SETTLE) { (void)KillTimer(w, SETTLE); follow(); return 0; }
     if (msg == CLOSED) { hide(false); return 0; }
-    if (msg == PAGED) { g_pages = wp != 0u; follow(); return 0; }
+    // The file shows now. That may have taken so long that another program is in front.
+    if (msg == PAGED) { g_pages = wp != 0u; follow(); if (g_aside) say(L"?behind"); return 0; }
     if (msg == WM_CLOSE) { say(L"?quit"); DestroyWindow(w); return 0; }
     if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
     if (msg != WM_HOTKEY) return DefWindowProcW(w, msg, wp, lp);
     if (wp == NEXT || wp == BACK) { if (g_shown != NULL) say(wp == NEXT ? L"?next" : L"?back"); return 0; }
-    if (g_shown != NULL) { hide(true); return 0; }
+    // Behind another folder's window, Space is for the file picked there.
+    if (g_shown != NULL && !g_aside) { hide(true); return 0; }
     if (wp != SPACE) return 0;
-    g_from = GetForegroundWindow();
-    wchar_t *path = picked(g_from);
+    HWND from = GetForegroundWindow();
+    wchar_t *path = picked(from);
     if (path != NULL) {
+        g_from = from;
         (void)RegisterHotKey(w, ESCAPE_KEY, MOD_NOREPEAT, VK_ESCAPE);
         show(path);
         CoTaskMemFree(path);
@@ -321,6 +335,15 @@ void pv_shell_look_paged(uint32_t on) {
     name_all();
     HWND w = FindWindowExW(HWND_MESSAGE, NULL, WATCHER, NULL);
     if (w != NULL) (void)PostMessageW(w, PAGED, on, 0);
+}
+
+uint32_t pv_shell_look_behind(uint64_t window, uint32_t on) {
+    HWND me = (HWND)(uintptr_t)window, front = GetForegroundWindow();
+    NEED(IsWindow(me));
+    // Right after a window that isn't always on top, this one isn't either.
+    HWND after = HWND_TOPMOST;
+    if (on != 0u) after = front == NULL || front == me || is_desktop(front) || (GetWindowLongPtrW(front, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 ? HWND_NOTOPMOST : front;
+    return SetWindowPos(me, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) ? 0u : GetLastError();
 }
 
 // Programs that show files on Space too. Windows lets the ones that listen to every key have it first.

@@ -109,6 +109,7 @@ uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on);
 void pv_shell_look_end(void);
 void pv_shell_look_closed(void);
 void pv_shell_look_paged(uint32_t on);
+uint32_t pv_shell_look_behind(uint64_t window, uint32_t on);
 uint32_t pv_shell_look_rival(void);
 uint32_t pv_shell_look_minimize(uint64_t window);
 uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h);
