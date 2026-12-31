@@ -24,8 +24,9 @@ pub fn open_outline(mut s: State) {
     settle(mut s)
 }
 
-/// Which of the two is there, or was until just now while it slides away.
-priv fn is_outline(s: State) -> bool { (if s.right == .None { s.went } else { s.right }) == .Outline }
+/// Which of these is there, or was until just now while it slides away.
+priv fn shown_now(s: State) -> Right { if s.right == .None { s.went } else { s.right } }
+priv fn is_outline(s: State) -> bool { shown_now(s) == .Outline }
 
 /// Both kinds of fact are counted as one list.
 pub fn facts_of(s: State) -> Vec<Fact> {
@@ -95,7 +96,7 @@ priv fn fact_top(s: State, i: u64) -> f32 {
     y
 }
 
-pub fn info_long(s: State) -> f32 { (if is_outline(s) { s.facts.outline.len().to_f32() * LEAD_H } else { fact_top(s, facts_of(s).len()) }) + INFO_END }
+pub fn info_long(s: State) -> f32 { (if is_outline(s) { s.facts.outline.len().to_f32() * LEAD_H } else if shown_now(s) == .Comments { said_top(s, s.comments.len()) } else { fact_top(s, facts_of(s).len()) }) + INFO_END }
 
 /// Its tooltip says so, in the place of the one that offered it.
 pub fn fact_was_copied(mut s: State, row: u64) {
@@ -144,9 +145,9 @@ pub fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
     v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, info_w(s)) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
         v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
         v.col("all", ui.Box { w: .Fixed { pt: info_w(s) - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
-            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", if is_outline(s) { "Outline" } else { "Details" }, strong_of(mut v, 14.0, l.text)); v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), if is_outline(s) { "Close (Ctrl+Shift+O)" } else { "Close (Ctrl+I)" }, false, l, if is_outline(s) { .Outline } else { .Info }) } }
+            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", match shown_now(s) { .Outline => "Outline", .Comments => "Comments", _ => "Details" }, strong_of(mut v, 14.0, l.text)); v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), match shown_now(s) { .Outline => "Close (Ctrl+Shift+O)", .Comments => "Close (Esc)", _ => "Close (Ctrl+I)" }, false, l, match shown_now(s) { .Outline => .Outline, .Comments => .Comments, _ => .Info }) } }
             v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-                if is_outline(s) { lead_rows(s, mut v, l) } else { fact_rows(s, mut v, l) }
+                if is_outline(s) { lead_rows(s, mut v, l) } else if shown_now(s) == .Comments { comment_rows(s, mut v, l) } else { fact_rows(s, mut v, l) }
                 thumb(mut v, .Details, info_w(s) - 2.0, 0.0, info_h(s), info_long(s), s.info_scroll, l)
             }
         }

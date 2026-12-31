@@ -509,7 +509,7 @@ priv fn viewer(s: State, mut v: ui.View<Msg>, l: Look) {
                     .Down { button: .Left, clicks } if e.mods.shift && clicks == 1 && !s.pdf.on => .Send(.PointOn { x: e.x, y: e.y })
                     .Down { button: .Left, clicks } => .Send(.Point { x: e.x, y: e.y, clicks: clicks })
                     .Leave => if s.pointer == .Arrow { .Pass } else { .Send(.Pointer { over: .Arrow }) }
-                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { let over = pointer_at(s, e.x, e.y); if over == s.pointer { .Pass } else { .Send(.Pointer { over: over }) } }
+                    .Move => if s.grip.is_some() || s.held.is_some() || pulling(s) { .Send(.Point { x: e.x, y: e.y, clicks: 0 }) } else if s.notes.len() > 0 || s.comments.len() > 0 || s.pdf.on || s.agents.items.len() > 0 { .Send(.Hover { x: e.x, y: e.y }) } else { let over = pointer_at(s, e.x, e.y); if over == s.pointer { .Pass } else { .Send(.Pointer { over: over }) } }
                     .Up { .. } => if s.grip.is_some() || s.held.is_some() || s.pressed.is_some() || s.pick.is_some() || pulling(s) { .Send(.PointUp) } else { .Pass }
                     // A question over the page has the keys.
                     .Key { key: .Enter, .. } if is_modal(s) => .Send(.Enter)
@@ -1209,6 +1209,7 @@ priv fn over_page(s: State, i: u64, unit: f32, placed: f32, mut v: ui.View<Msg>,
         }
     }
     said_marks(s, i, unit, mut v)
+    if s.comments.len() > 0 { comment_marks(s, i, unit, mut v) }
     if s.differs.len() > 0 {
         let n: u64 = 0
         for r in s.differs {
@@ -1441,7 +1442,9 @@ priv fn red_word(mut v: ui.View<Msg>, key: str, text: str, move msg: Msg) {
 /// A button with a word on it.
 /// What the line over the page says.
 fn short_text(s: State) -> str {
-    if !s.tracked { return s.short.clone() }
+    let said = comments_line(s)
+    if !s.tracked { return if said == "" { s.short.clone() } else if s.short == "" { "This document has $said." } else { "${s.short} It has $said." } }
+    if s.marked != s.path && said != "" { return "This document has tracked changes and $said." }
     if s.marked == s.path { "Removed words are red and struck through. Added ones are green and underlined." } else { "This document has tracked changes." }
 }
 
@@ -2121,7 +2124,9 @@ priv fn window(s: State, mut v: ui.View<Msg>, l: Look) {
                         if s.edit is .Some(d) { if d.conflict { conflict_bar(s, d, mut v, l) } }
                         if short_bar(s) > 0.0 { v.row("short", ui.Box { h: .Fixed { pt: short_bar(s) }, align: .Center, style: v.style(ui.Style { bg: .Some(l.sel_bg), pad: ui.Insets.xy(12.0, 0.0), clip_children: true }) }) { mut v =>
                             v.text("say", short_text(s), text_of_size(mut v, 13.0, l.sel_fg))
-                            if s.tracked { v.space(); blue_word(mut v, "tracked", if s.marked == s.path { "Hide changes" } else { "Show changes" }, l, .ShowTracked) }
+                            if s.tracked || s.comments.len() > 0 { v.space() }
+                            if s.comments.len() > 0 { blue_word(mut v, "comments", if s.right == .Comments { "Hide comments" } else { "Show comments" }, l, .Comments) }
+                            if s.tracked { blue_word(mut v, "tracked", if s.marked == s.path { "Hide changes" } else { "Show changes" }, l, .ShowTracked) }
                         } }
                         content(s, mut v, l)
                     }

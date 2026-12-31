@@ -1,0 +1,105 @@
+/// The comments in a Word document: its words they're about, what they say by the mouse, and a list at the right.
+namespace paperview
+
+priv const SAID_LINE: f32 = 17.0
+priv const SAID_PAD: f32 = 7.0
+priv const SAID_GAP: f32 = 2.0
+
+/// The first of the comments, and how many there are, answers too.
+pub fn comments_line(s: State) -> str {
+    let n = s.comments.len()
+    if n == 0 { "" } else if n == 1 { "1 comment" } else { "$n comments" }
+}
+
+priv fn said_w(s: State, i: u64) -> f32 { info_w(s) - 15.0 - (if s.comments[i].reply { 16.0 } else { 0.0 }) }
+
+/// What a comment says, line for line.
+priv fn said_lines(s: State, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.comments[i].text.split("\n") {
+        if out.len() >= 60 { break }
+        for x in in_lines(l, said_w(s, i) - 16.0) { out.push(x.clone()) }
+    }
+    out
+}
+
+pub fn said_h(s: State, i: u64) -> f32 { (said_lines(s, i).len() + 1).to_f32() * SAID_LINE + 2.0 * SAID_PAD + 2.0 + SAID_GAP }
+
+pub fn said_top(s: State, i: u64) -> f32 {
+    let y: f32 = 0.0
+    for k in 0..std.num.min(i, s.comments.len()) { y += said_h(s, k) }
+    y
+}
+
+priv fn who_said(c: word.Comment) -> str { if c.author == "" { "Someone" } else { c.author.clone() } }
+
+/// The comment about the words at a point of the page, with its answers.
+pub fn comment_at(s: State, page: u64, x: f64, y: f64) -> Option<u64> {
+    for i in 0..s.comments.len() { for m in s.comments[i].spots { if m.0.to_u64() == page && x >= m.1 && x <= m.1 + m.3 && y >= m.2 && y <= m.2 + m.4 { return .Some(i) } } }
+    .None
+}
+
+pub fn comment_words(s: State, i: u64) -> str {
+    let out = "${who_said(s.comments[i])}: ${s.comments[i].text}"
+    let k = i + 1
+    while k < s.comments.len() && s.comments[k].reply { out.push("\n${who_said(s.comments[k])}: ${s.comments[k].text}"); k += 1 }
+    out
+}
+
+/// Goes to the words a comment is about, unless they're in view.
+pub fn go_to_comment(mut s: State, i: u64) {
+    if i >= s.comments.len() || s.comments[i].page.to_u64() >= s.leaves.len() { return }
+    s.comment_on = .Some(i)
+    let y = top_of(s, s.comments[i].page.to_u64()) + s.comments[i].y.to_f32() * shown_zoom(s) * 4.0 / 3.0
+    if y < s.scroll + 40.0 || y > s.scroll + viewer_h(s) - 80.0 { s.scroll = y - viewer_h(s) / 3.0 }
+    let y0 = said_top(s, i)
+    if y0 < s.info_scroll { s.info_scroll = y0 }
+    if y0 + said_h(s, i) > s.info_scroll + info_h(s) { s.info_scroll = y0 + said_h(s, i) - info_h(s) }
+    settle(mut s)
+}
+
+/// The words with a comment, over the page. They aren't part of it, so they're not printed.
+fn comment_marks(s: State, page: u64, unit: f32, mut v: ui.View<Msg>) {
+    let head: Option<u64> = .None
+    if s.comment_on is .Some(k) { let h = k; while h > 0 && h < s.comments.len() && s.comments[h].reply { h -= 1 }; head = .Some(h) }
+    let n: u64 = 0
+    for i in 0..s.comments.len() {
+        for m in s.comments[i].spots {
+            if m.0.to_u64() != page { continue }
+            mark(mut v, "cm", n, Mark { x: m.1, y: m.2, w: m.3, h: m.4 }, unit, ui.Color.from_rgb(0xf2b200, if head == .Some(i) && s.right == .Comments { 0.5 } else if s.comments[i].done { 0.12 } else { 0.24 }))
+            n += 1
+            if n > 500 { return }
+        }
+    }
+}
+
+fn comment_rows(s: State, mut v: ui.View<Msg>, l: Look) {
+    let n = s.comments.len()
+    let first: u64 = 0
+    let top: f32 = 0.0
+    while first < n && top + said_h(s, first) < s.info_scroll { top += said_h(s, first); first += 1 }
+    let end = first
+    let y = top
+    while end < n && y < s.info_scroll + info_h(s) { y += said_h(s, end); end += 1 }
+    if end < n { end += 1 }
+    v.list("said", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, ui.ListAt { first: first, end: end, anchor: first, top: snap(s, top - s.info_scroll), sticky: .None, count: n }) { mut v =>
+        for i in first..end {
+            let c = s.comments[i]
+            let on = s.comment_on == .Some(i)
+            let lines = said_lines(s, i)
+            let h = said_h(s, i) - SAID_GAP
+            let day = std.text.join([x.clone() for x in [day_text(c.date), if c.done { "Done" } else { "" }] if x != ""], " · ")
+            let w = said_w(s, i)
+            v.row_ix(i, ui.Box { h: .Fixed { pt: h + SAID_GAP }, pad: ui.Insets { left: 7.0 + (info_w(s) - 15.0 - w) } }) { mut v =>
+                act(mut v, "c", .None, "${who_said(c)}, $day: ${c.text}", .One { on: on }, true, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), pad: ui.Insets.xy(8.0, SAID_PAD) }, .CommentGo { index: i }) { mut v =>
+                    v.row("who", ui.Box { h: .Fixed { pt: SAID_LINE + 2.0 }, align: .Start }) { mut v =>
+                        v.text("n", from_left(cut(who_said(c), 24)), strong_of(mut v, 13.0, if on { l.sel_fg } else { l.text }))
+                        v.space()
+                        v.text("d", day, text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.muted }))
+                    }
+                    for k in 0..lines.len() { v.row_ix(k, ui.Box { h: .Fixed { pt: SAID_LINE }, align: .Center }) { mut v => v.text("t", lines[k], text_of_size(mut v, 13.0, if on { l.sel_fg } else if c.done { l.muted } else { l.text })) } }
+                }
+            }
+        }
+    }
+}

@@ -526,3 +526,31 @@ test "a paragraph whose end was removed stays apart when changes show" {
 
 /// All text of the first page, in the order it's drawn.
 priv fn words(d: Doc) -> str { let out = ""; for s in d.pages.pages[0].spans { out.push(s.text); }; out }
+
+/// The same with two comments, one of them answered, and what `body` has of them.
+priv fn with_comments(body: str) -> Vec<u8> fails { zip.Error } {
+    let z = zip.Archive.from_bytes(file_of(body, "")?)?
+    let kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let ns = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:w15=\"http://schemas.microsoft.com/office/word/2012/wordml\""
+    z.put("word/_rels/document.xml.rels", "<Relationships><Relationship Id=\"c\" Type=\"$kind/comments\" Target=\"comments.xml\"/><Relationship Id=\"e\" Type=\"http://schemas.microsoft.com/office/2011/relationships/commentsExtended\" Target=\"more.xml\"/></Relationships>", .Stored)?
+    z.put("word/comments.xml", "<w:comments $ns><w:comment w:id=\"7\" w:author=\"Ana\" w:date=\"2024-03-05T10:20:30Z\"><w:p w14:paraId=\"A1\"><w:r><w:t>Is this right?</w:t></w:r></w:p></w:comment><w:comment w:id=\"3\" w:author=\"Ben\"><w:p w14:paraId=\"B1\"><w:r><w:t>First</w:t></w:r></w:p><w:p w14:paraId=\"B2\"><w:r><w:t>line</w:t></w:r></w:p></w:comment><w:comment w:id=\"8\" w:author=\"Cy\"><w:p w14:paraId=\"C1\"><w:r><w:t>Yes.</w:t></w:r></w:p></w:comment><w:comment w:id=\"9\" w:author=\"Gone\"><w:p><w:r><w:t>Its text was deleted</w:t></w:r></w:p></w:comment></w:comments>", .Stored)?
+    z.put("word/more.xml", "<w15:commentsEx $ns><w15:commentEx w15:paraId=\"A1\" w15:done=\"1\"/><w15:commentEx w15:paraId=\"B2\" w15:done=\"0\"/><w15:commentEx w15:paraId=\"C1\" w15:paraIdParent=\"A1\" w15:done=\"0\"/></w15:commentsEx>", .Stored)?
+    z.to_bytes()
+}
+
+priv fn run_x(t: str) -> str { "<w:r><w:t xml:space=\"preserve\">$t</w:t></w:r>" }
+
+test "comments are read in the order of the text, with their answers and the words they are about" {
+    provide { layout.FontFiles.None } {
+        let body = "<w:p>${run_x("one ")}<w:commentRangeStart w:id=\"3\"/>${run_x("two")}<w:commentRangeEnd w:id=\"3\"/><w:r><w:commentReference w:id=\"3\"/></w:r></w:p>${many(0, 11)}<w:p><w:commentRangeStart w:id=\"7\"/><w:commentRangeStart w:id=\"8\"/>${run_x("three")}<w:commentRangeEnd w:id=\"7\"/><w:commentRangeEnd w:id=\"8\"/>${run_x(" four")}</w:p>"
+        let b = layout.Book.new(font.Library.new())
+        let d = open(with_comments(body)?, mut b)?
+        assert std.text.join([c.author.clone() for c in d.comments], " ") == "Ben Ana Cy"
+        assert d.comments[0].text == "First\nline" && !d.comments[0].done && d.comments[0].page == 0 && d.comments[0].spots.len() == 1
+        assert d.comments[1].done && d.comments[1].page == 1 && !d.comments[1].reply && d.comments[2].reply && d.comments[2].page == 1
+        // "two" is three letters of half an em, after four.
+        let (_, x, _, w, _) = d.comments[0].spots[0]
+        assert (w / (x - 25.0) - 0.75).abs() < 0.05
+        for p in d.pages.pages { assert p.links.is_empty() }
+    }
+}

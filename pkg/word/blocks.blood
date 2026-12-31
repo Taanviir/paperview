@@ -367,6 +367,8 @@ pub struct Builder {
     last_change: Change = .None
     fields: Vec<Field> = []
     links: Vec<str> = []
+    /// The link that stands for the comment the run is in.
+    comment: str = ""
     /// Where an equation on a line of its own stands, while there's nothing else in the paragraph.
     alone: Option<layout.Align> = .None
 }
@@ -451,7 +453,7 @@ priv fn run_props(src: Source, t: Tree, rpr: u32, base: RunProps) -> RunProps {
 /// Makes `b.last_look` that of a run whose properties are `rpr`.
 priv fn use_look(src: Source, t: Tree, rpr: u32, mut b: Builder) {
     let n = t.at(rpr)
-    let link = if b.links.len() > 0 { b.links[b.links.len() - 1].clone() } else { "" }
+    let link = if b.links.len() > 0 { b.links[b.links.len() - 1].clone() } else { b.comment.clone() }
     if b.ready && b.last_look.link == link && b.last_change == b.change {
         // Runs differ in revision marks more often than in looks, so compare what they say.
         let (from, to) = (b.last_from, b.last_to)
@@ -507,7 +509,10 @@ priv fn read_inline(src: Source, story: Story, id: u32, depth: u32, mut shelf: S
     let t: view Tree = story.tree
     let c = t.at(id).child
     while c != 0 {
-        if t.is(c, "r") && t.at(c).space is .Word { read_run_content(src, story, c, depth, mut shelf, mut book, mut b) }
+        if t.is(c, "r") && t.at(c).space is .Word {
+            if src.said.len() > 0 && story.name == src.main.name { b.comment = comment_link(src.said, c) }
+            read_run_content(src, story, c, depth, mut shelf, mut book, mut b)
+        }
         else if t.is(c, "hyperlink") {
             let to = rel_by_id(story.rels, t.attr(c, "id"))
             let place = t.attr(c, "anchor")

@@ -69,6 +69,7 @@ pub enum Todo {
     NewFolder { dir: str, name: str }
     OpenUsual { path: str }
     RevealPath { path: str }
+    StepAlone { forward: bool }
     CopyText { text: str }
     /// The value in this row of the details, which shows it by itself.
     CopyFact { row: u64, text: str }
@@ -322,6 +323,8 @@ pub enum Msg {
     /// On the page number: the box to type one, and the headings to choose from.
     PageClick
     Outline
+    Comments
+    CommentGo { index: u64 }
     GoLineAsk
     GoPageText { text: str }
     QuickInto
@@ -730,6 +733,9 @@ pub struct State {
     pub folds: Vec<Folds> = []
     /// The Word document has changes someone still has to accept or not, and the path of the one that shows them.
     pub tracked: bool = false
+    /// What people left beside the text of a Word document, and the one that was picked.
+    pub comments: Vec<word.Comment> = []
+    pub comment_on: Option<u64> = .None
     pub marked: str = ""
     /// Says what's missing when a file is too big to show whole.
     pub short: str = ""
@@ -911,7 +917,7 @@ pub fn has_room(s: State) -> bool { pane_w(s) >= 760.0 }
 pub fn web_beside(s: State) -> bool { s.web.is_some() && s.edit.is_some() && has_room(s) }
 
 /// The details or the outline. A file without headings has no outline to show, and the next one that has some does again.
-pub fn info_shown(s: State) -> bool { (s.right == .Details || s.right == .Outline && s.facts.outline.len() > 0) && s.folder.is_none() && !presenting(s) && s.path != "" }
+pub fn info_shown(s: State) -> bool { (s.right == .Details || s.right == .Outline && s.facts.outline.len() > 0 || s.right == .Comments && s.comments.len() > 0) && s.folder.is_none() && !presenting(s) && s.path != "" }
 
 /// An email no longer than a sheet of paper shows whole. A longer one is as wide as there's room for.
 priv fn letter_zoom(s: State, tall: f32) -> f32 {
@@ -945,7 +951,7 @@ pub fn shown_zoom(s: State) -> f32 {
 pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h - bar_h(s) - tools_h(s) - file_bar_h(s) - web_bars(s) - edit_bars(s) - short_bar(s) } }
 
 /// The line over a file that isn't all there.
-pub fn short_bar(s: State) -> f32 { if s.short == "" && !s.tracked || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
+pub fn short_bar(s: State) -> f32 { if s.short == "" && !s.tracked && s.comments.is_empty() || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
 priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
@@ -1150,6 +1156,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.side_on = p.clone()
                 s.todo.push(.OpenPath { path: p, how: How { step: true } })
             }
+            // Opened from outside, it has the window to itself, and its folder was never listed.
+            else if s.alone && s.path != "" && !s.looking && !is_copy(s, s.path) && s.coming is .None { s.todo.push(.StepAlone { forward: forward }) }
         }
         .Pick { folder } => s.todo.push(.Pick { folder: folder })
         .Reveal => { if s.path != "" { s.todo.push(.Reveal) } }
@@ -1789,6 +1797,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if page_under(s, x, y) is .Some(at) {
                 if s.pdf.on { let i = at.0; let px = at.1; let py = at.2; hover_pdf(mut s, i, px, py) }
                 for n in s.notes { if n.0 == at.0 && at.1 >= n.1.x && at.1 <= n.1.x + n.1.w && at.2 >= n.1.y && at.2 <= n.1.y + n.1.h { s.noted = .Some((n.2.clone(), x, y)) } }
+                if s.comments.len() > 0 { if comment_at(s, at.0, at.1, at.2) is .Some(k) { s.noted = .Some((comment_words(s, k), x, y)) } }
             }
         }
         .PadPoint { x, y, down } => {
@@ -2068,6 +2077,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .PageClick => { on(mut s, .GoPageAsk, mut cmds); if s.right != .Outline { s.outline_asked = .Some(false) } }
         .Outline => { if has_outline(s) { if s.right == .Outline && info_shown(s) { shut_right(mut s); settle(mut s) } else { s.outline_asked = .Some(true) } } }
+        .Comments => { if s.comments.len() > 0 { if s.right == .Comments && info_shown(s) { shut_right(mut s) } else { s.comment_on = .None; open_right(mut s, .Comments) }; settle(mut s) } }
+        .CommentGo { index } => go_to_comment(mut s, index)
         .GoPageText { text } => s.paging = .Some(text.clone())
         .FindClose => { s.find = .None; if s.edit.is_some() { on(mut s, .EditFocus, mut cmds) }; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
         .MarkUp => {
@@ -2248,7 +2259,7 @@ priv fn escape_page(mut s: State, mut cmds: ui.Cmds<Msg>) {
     else if s.aloud.is_some() { stop_aloud(mut s) }
     else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
     else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
-    else if s.right == .Details || s.right == .Outline && info_shown(s) { shut_right(mut s) }
+    else if s.right == .Details || (s.right == .Outline || s.right == .Comments) && info_shown(s) { shut_right(mut s) }
     else if panel_shown(s) { close_said(mut s) }
     else if s.table is .Some(t) {
         if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
@@ -2416,7 +2427,7 @@ pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.over is .Sign(_)) { return
 
 /// One at a time, all in the same place. `Row` is the row of a sheet that's being read, whose number the table has.
 @derive(Copy, Eq, Show)
-pub enum Right { None, Details, Outline, Agents, Row }
+pub enum Right { None, Details, Outline, Comments, Agents, Row }
 
 /// Takes the place of what was there. The row that was being read is let go of.
 pub fn shut_right(mut s: State) { s.went = s.right; s.right = .None }

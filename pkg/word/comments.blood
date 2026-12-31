@@ -1,0 +1,138 @@
+/// The comments people left beside the text, and where each one belongs.
+namespace word
+
+/// `page` and `y` are where it starts, `spots` the words it's about: a page, left, top, width and height.
+pub struct Comment {
+    pub author: str = ""
+    /// As the file has it: 2024-03-05T10:20:30Z.
+    pub date: str = ""
+    pub text: str = ""
+    pub done: bool = false
+    /// It answers the one before it that doesn't.
+    pub reply: bool = false
+    pub page: u32 = 0
+    pub y: f64 = 0.0
+    pub spots: Vec<(u32, f64, f64, f64, f64)> = []
+}
+
+/// Which comment the text from a node on is in, up to the next of these.
+@derive(Copy)
+pub struct Said { from: u32, which: Option<u32> }
+
+priv struct Told { c: Comment, id: i64, para: str, up: str, from: u32, to: u32 }
+
+priv const MAX_COMMENTS: u64 = 5000
+priv const COMMENT_LINK: str = "\u{1}comment:"
+
+/// In the order of the text, answers after what they answer.
+priv fn read_comments(f: Files, main: Story, mut said: Vec<Said>) -> Vec<(Comment, u32)> {
+    let name = parts.target(main.rels, "/comments")
+    if name == "" { return [] }
+    let t = f.tree(name)
+    let all: Vec<Told> = []
+    let at: Map<i64, u64> = Map.new()
+    let c = t.at(t.top()).child
+    while c != 0 && all.len() < MAX_COMMENTS {
+        if t.is(c, "comment") {
+            let lines: Vec<str> = []
+            let last = ""
+            list_words(t, c, 0, mut lines, mut last)
+            while lines.len() > 0 && lines[lines.len() - 1] == "" { let _ = lines.try_pop() }
+            let id = t.int(c, "id") ?? -1
+            at.insert(id, all.len())
+            all.push(Told { c: Comment { author: t.attr(c, "author").trim().clone(), date: t.attr(c, "date"), text: std.text.join(lines, "\n") }, id, para: last, up: "", from: 0, to: 0 })
+        }
+        c = t.at(c).next
+    }
+    let more = parts.target(main.rels, "/commentsExtended")
+    if more != "" {
+        let e = f.tree(more)
+        let paras: Map<str, u64> = Map.new<str, u64>()
+        for i in 0..all.len() { if all[i].para != "" { paras.insert(all[i].para.clone(), i) } }
+        let x = e.at(e.top()).child
+        while x != 0 {
+            if paras.lookup(e.attr(x, "paraId")) is .Some(i) { all[i].c.done = e.attr_on(x, "done", false); all[i].up = e.attr(x, "paraIdParent") }
+            x = e.at(x).next
+        }
+    }
+    let m: view Tree = main.tree
+    for i in 1..m.nodes.len() {
+        let n = i.to_u32()
+        let start = m.is(n, "commentRangeStart")
+        let end = !start && m.is(n, "commentRangeEnd")
+        if !start && !end && !m.is(n, "commentReference") { continue }
+        let .Some(k) = at.lookup(m.int(n, "id") ?? -1) else { continue }
+        if start { all[k].from = n } else if end { all[k].to = n } else if all[k].from == 0 { all[k].from = n; all[k].to = n }
+    }
+    // Answers go with what they answer. One whose place is gone isn't in the text any more.
+    let heads: Vec<u64> = []
+    for i in 0..all.len() { if all[i].from != 0 && !is_answer(all, i) { heads.push(i) } }
+    heads.sort_by({ a, b => all[a].from.cmp(all[b].from) })
+    let out: Vec<(Comment, u32)> = []
+    let edges: Vec<(u32, bool, u32)> = []
+    for h in heads {
+        let k = out.len().to_u32()
+        if all[h].to > all[h].from { edges.push((all[h].from, true, k)); edges.push((all[h].to, false, k)) }
+        out.push((all[h].c.clone(), all[h].from))
+        for i in 0..all.len() { if i != h && all[i].up != "" && all[i].up == all[h].para { let r = all[i].c.clone(); r.reply = true; out.push((move r, all[h].from)) } }
+    }
+    edges.sort_by({ a, b => a.0.cmp(b.0) })
+    // Of two over the same words the later one is shown.
+    let open: Vec<u32> = []
+    for e in edges {
+        if e.1 { open.push(e.2) } else { open.retain({ x => x != e.2 }) }
+        said.push(Said { from: e.0, which: if open.is_empty() { .None } else { .Some(open[open.len() - 1]) } })
+    }
+    out
+}
+
+priv fn is_answer(all: Vec<Told>, i: u64) -> bool { if all[i].up == "" { return false }; for x in all { if x.para == all[i].up && x.up == "" { return true } }; false }
+
+/// A line for each paragraph. `last` is what the last one is known by.
+priv fn list_words(t: Tree, id: u32, depth: u32, mut lines: Vec<str>, mut last: str) {
+    if depth > MAX_NESTING { return }
+    let c = t.at(id).child
+    while c != 0 {
+        if t.is(c, "p") { lines.push(""); last = t.attr(c, "paraId") }
+        if lines.len() > 0 && lines.len() < 1000 {
+            let k = lines.len() - 1
+            if t.is(c, "t") { if lines[k].len() < 20_000 { lines[k] = "${lines[k]}${t.text(c)}" } } else if t.is(c, "tab") || t.is(c, "br") { lines[k] = "${lines[k]} " }
+        }
+        list_words(t, c, depth + 1, mut lines, mut last)
+        c = t.at(c).next
+    }
+}
+
+/// The link text in a comment has while pages are made, so that its place is found with that of the links.
+priv fn comment_link(said: Vec<Said>, node: u32) -> str {
+    let k = said.view_of().partition_point { s => s.from < node }
+    if k == 0 { return "" }
+    if said[k - 1].which is .Some(n) { "$COMMENT_LINK$n" } else { "" }
+}
+
+/// Takes those links out of the pages, and gives each comment its place.
+priv fn place_comments(s: Source, mut doc: Doc) {
+    let out: Vec<Comment> = [c.0.clone() for c in s.comments]
+    if out.is_empty() { return }
+    for p in 0..doc.pages.pages.len() {
+        let left: Vec<page.Link> = []
+        for l in doc.pages.pages[p].links {
+            if !l.url.starts_with(COMMENT_LINK) { left.push(l.clone()); continue }
+            let k: Option<u64> = try std.num.parse_u64(l.url[COMMENT_LINK.len()..l.url.len()])
+            if k is .Some(n) { if n < out.len() && out[n].spots.len() < 500 { out[n].spots.push((p.to_u32(), l.x, l.y, l.w, l.h)) } }
+        }
+        doc.pages.pages[p].links = move left
+    }
+    let at: Map<u32, (u32, f64)> = Map.new()
+    for x in doc.starts { if !x.tail && !at.contains(x.para) { at.insert(x.para, (x.page, x.y)) } }
+    for i in 0..out.len() {
+        if out[i].reply { if i > 0 { out[i].page = out[i - 1].page; out[i].y = out[i - 1].y }; continue }
+        if out[i].spots.len() > 0 { out[i].page = out[i].spots[0].0; out[i].y = out[i].spots[0].2; continue }
+        let up = s.comments[i].1
+        while up != 0 && !s.main.tree.is(up, "p") { up = s.main.tree.at(up).parent }
+        let k = s.paras.view_of().partition_point { p => p < (if up != 0 { up } else { s.comments[i].1 }) }
+        while k < s.paras.len() && !at.contains(k.to_u32()) { k += 1 }
+        if at.lookup(k.to_u32()) is .Some(p) { out[i].page = p.0; out[i].y = p.1 }
+    }
+    doc.comments = move out
+}
