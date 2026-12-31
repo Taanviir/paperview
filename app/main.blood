@@ -1306,7 +1306,7 @@ priv fn open_pages(mut s: State, mut desk: Desk) needs { std.sys.Fs } {
     if locked { s.toast = "This PDF is locked against changes, so its pages can't be changed."; return }
     s.sheet = .None
     leave_folder(mut s)
-    if s.right == .Details { s.right = .None }
+    if s.right == .Details || s.right == .Outline { s.right = .None }
     s.find = .None
     s.aloud = .None
     s.tool = .None
@@ -2207,9 +2207,9 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             if s.tip is .Some(t) { if !t.shown && !t.spent { sh.every("tip", std.time.millis(450), .TipOn) } }
             if table_pull(s) != (0.0, 0.0) { sh.every("pull", std.time.millis(16), .TablePull) }
             if s.arrange is .Some(p) { if p.drag is .Some(d) && d.moving { sh.every("pages", std.time.millis(16), .Pages { act: .Creep }) } }
-            if s.fact_copied.is_some() { sh.every("copied ${s.facts_copied}", std.time.millis(1300), .FactDone) }
+            if s.fact_copied.is_some() { sh.every("copied ${s.facts_copied}", std.time.millis(1400), .FactDone) }
             if s.toast != "" { sh.every("toast ${s.toast}", std.time.millis(if offers_report(s) { 15000 } else { toast_ms(s.toast) }), .ToastDone) }
-        }, { _w, s, mut v => if ready || s.linux { draw(s, mut v) } }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (s.right != .Details || m is .Info) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
+        }, { _w, s, mut v => if ready || s.linux { draw(s, mut v) } }, { mut s, move m, mut c => if !(m is .Tick) && !has_dialog(s) && (s.right != .Details && s.right != .Outline || m is .Info | .Outline | .PageClick) { s.still = false }; if !by_itself(m) { drop_tip(mut s) }; on(mut s, move m, mut c); measure_boxes(mut s, window) })
         if s.drop_copy != "" { drop_edits(s.drop_copy); s.drop_copy = "" }
         if s.drop_drafts { s.drop_drafts = false; for d in s.drafts { drop_edits(d.path) }; s.drafts.clear(); for p in s.kept_back { forget_work(p) }; s.kept_back.clear() }
         if s.path != said_open { said_open = s.path.clone(); winshell.Guard.opened(s.path); winshell.Guard.on(s.path) }
@@ -2517,9 +2517,10 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         show_stamps(mut s, mut r)
         if desk.say_cells(mut s) { r.invalidate(.Main) }
         show_table(mut s, mut r, desk.table_picture(mut s))
-        if s.right == .Details {
+        if s.right == .Details || s.right == .Outline || s.outline_asked.is_some() {
             let about = "${s.path} ${s.seen} ${s.leaves.len()} ${s.gone_fonts.len()} ${match s.playing { .Some(p) => p.now.duration.to_u64(), .None => 0 }}"
             if about != s.facts_for { let found = desk.describe_file(mut s); take_facts(mut s, move found); s.facts_for = about; r.invalidate(.Main) }
+            if s.outline_asked.is_some() { open_outline(mut s); r.invalidate(.Main) }
         }
         draw_art(mut s, mut r, mut crew, jobs, done)
         fill_cards(mut s, mut r, jobs)
@@ -2857,7 +2858,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 .OpenUsual { path } => { try { winshell.Host.open_with_default(path)? } catch { e => s.toast = e.text(base_name(path)) } }
                 .RevealPath { path } => { try { winshell.Host.reveal(came_from(s, path) ?? path)? } catch { e => s.toast = e.text(base_name(path)) } }
                 .CopyText { text } => { try { winshell.Host.set_clipboard_text(text)?; s.toast = "Copied." } catch { e => s.toast = e.text("the clipboard") } }
-                .CopyFact { row, text } => { try { winshell.Host.set_clipboard_text(text)?; s.fact_copied = .Some(row); s.facts_copied += 1 } catch { e => s.toast = e.text("the clipboard") } }
+                .CopyFact { row, text } => { try { winshell.Host.set_clipboard_text(text)?; fact_was_copied(mut s, row) } catch { e => s.toast = e.text("the clipboard") } }
                 .Turn { by } => turn(mut s, mut r, mut desk, by)
                 .Export => ask_file(mut s, .Pdf { of: s.path.clone() })
                 .SaveCopy => ask_file(mut s, .Copy { of: s.path.clone() })

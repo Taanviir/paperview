@@ -72,7 +72,7 @@ For this, a part of Paperview starts with Windows and stays running. It can't se
 
 The panel in the middle of the top bar says what's open. Click it to search, or right-click it for the file's menu.
 
-The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
+The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page or a heading, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
 
 ## Going between files
 
@@ -90,9 +90,11 @@ If another app saves the open file, Paperview shows the new version within a cou
 
 Ctrl+B shows or hides it. Drag its edge to make it wider.
 
-Click a folder to open or close it in the list, and double-click it to see what's in it. **Details** (Ctrl+I) has the file's own headings with their pages, and follows along as you read. Under them is what's known about the file. Click any of it to copy it, or the button beside the folder to open that.
+Click a folder to open or close it in the list, and double-click it to see what's in it.
 
 The folder you opened is the first row. Click it to fold the list away. Right-click it to sort by newest, show hidden folders or collapse every folder.
+
+A file's own headings are in its **Outline**, which opens when you click the page number, or with Ctrl+Shift+O. It follows along as you read. **Details** (Ctrl+I) says what's known about the file: click any of it to copy it, or the button beside the folder to open that.
 
 **Pin** a folder from its right-click menu to keep it at the top of the sidebar.
 

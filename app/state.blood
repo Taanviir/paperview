@@ -319,6 +319,9 @@ pub enum Msg {
     DeleteDone
     NewFolderAsk
     GoPageAsk
+    /// On the page number: the box to type one, and the headings to choose from.
+    PageClick
+    Outline
     GoLineAsk
     GoPageText { text: str }
     QuickInto
@@ -595,6 +598,8 @@ pub struct State {
     /// The file `facts` are about, as it was then.
     pub facts_for: str = ""
     pub facts_path: str = ""
+    /// The outline opens once the file is known to have one. True when a file without says so.
+    pub outline_asked: Option<bool> = .None
     pub info_scroll: f32 = 0.0
     /// The heading being read.
     pub info_here: Option<u64> = .None
@@ -903,7 +908,8 @@ pub fn has_room(s: State) -> bool { pane_w(s) >= 760.0 }
 /// The page an HTML file makes shows beside its text while that's edited.
 pub fn web_beside(s: State) -> bool { s.web.is_some() && s.edit.is_some() && has_room(s) }
 
-pub fn info_shown(s: State) -> bool { s.right == .Details && s.folder.is_none() && !presenting(s) && s.path != "" }
+/// The details or the outline. A file without headings has no outline to show, and the next one that has some does again.
+pub fn info_shown(s: State) -> bool { (s.right == .Details || s.right == .Outline && s.facts.outline.len() > 0) && s.folder.is_none() && !presenting(s) && s.path != "" }
 
 /// An email no longer than a sheet of paper shows whole. A longer one is as wide as there's room for.
 priv fn letter_zoom(s: State, tall: f32) -> f32 {
@@ -1643,6 +1649,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ClashTake { mine, all } => s.todo.push(.Settle { mine: mine, all: all })
+        .Tip { .. } if s.fact_copied.is_some() => {}
         .Tip { text, x, y, w, h } => {
             // Going from one to the next, the next shows at once.
             let warm = match s.tip { .Some(t) => t.shown, .None => false }
@@ -1770,7 +1777,7 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .InfoScroll { dy } => { s.tip = .None; s.info_scroll += dy; settle_info(mut s) }
         .InfoStep { index, id } => { show_lead(mut s, index, 0.0); cmds.focus(id) }
         .FactCopy { row } => { let f = facts_of(s); if row < f.len() { s.todo.push(.CopyFact { row: row, text: f[row].value.clone() }) } }
-        .FactDone => s.fact_copied = .None
+        .FactDone => { s.fact_copied = .None; if s.tip is .Some(t) { if t.text == COPIED { s.tip = .None } } }
         .Hover { x, y } => {
             s.pointer = pointer_at(s, x, y)
             point_agents(mut s, x, y)
@@ -2055,6 +2062,8 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             into_box(mut s)
             cmds.focus(page_field())
         }
+        .PageClick => { on(mut s, .GoPageAsk, mut cmds); if s.right != .Outline { s.outline_asked = .Some(false) } }
+        .Outline => { if has_outline(s) { if s.right == .Outline && info_shown(s) { shut_right(mut s); settle(mut s) } else { s.outline_asked = .Some(true) } } }
         .GoPageText { text } => s.paging = .Some(text.clone())
         .FindClose => { s.find = .None; if s.edit.is_some() { on(mut s, .EditFocus, mut cmds) }; if std.mem.take(mut s.edit) is .Some(d) { look_for(mut d, "", s.find_how); s.edit = .Some(move d) }; if s.web.is_some() && s.edit.is_none() { s.todo.push(.Web { ask: .StopFind }) } }
         .MarkUp => {
@@ -2235,7 +2244,7 @@ priv fn escape_page(mut s: State, mut cmds: ui.Cmds<Msg>) {
     else if s.aloud.is_some() { stop_aloud(mut s) }
     else if s.edit is .Some(d) && d.e.others.len() > 0 { if std.mem.take(mut s.edit) is .Some(x) { x.e.one_caret(); s.edit = .Some(move x) } }
     else if s.find.is_some() { on(mut s, .FindClose, mut cmds) }
-    else if s.right == .Details { shut_right(mut s) }
+    else if s.right == .Details || s.right == .Outline && info_shown(s) { shut_right(mut s) }
     else if panel_shown(s) { close_said(mut s) }
     else if s.table is .Some(t) {
         if t.row.is_some() { s.todo.push(.Cells { ask: .RowShut }) }
@@ -2403,13 +2412,15 @@ pub fn take_pad(mut s: State) -> Option<Pad> { if !(s.over is .Sign(_)) { return
 
 /// One at a time, all in the same place. `Row` is the row of a sheet that's being read, whose number the table has.
 @derive(Copy, Eq, Show)
-pub enum Right { None, Details, Agents, Row }
+pub enum Right { None, Details, Outline, Agents, Row }
 
 /// Takes the place of what was there. The row that was being read is let go of.
 pub fn shut_right(mut s: State) { s.went = s.right; s.right = .None }
 
 pub fn open_right(mut s: State, what: Right) {
     s.right = what
+    s.info_scroll = 0.0
+    s.info_here = .None
     if what == .Row { return }
     if std.mem.take(mut s.table) is .Some(t) { if t.row.is_some() { t.row = .None; t.said_for = .None; t.rev += 1 }; s.table = .Some(move t) }
 }

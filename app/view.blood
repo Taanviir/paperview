@@ -149,7 +149,7 @@ fn tip_reply(e: ui.InputEvent, tip: str, l: Look) -> ui.Reply<Msg> {
 /// What a word in a bar does, where it doesn't say enough.
 fn word_tip(key: str) -> str {
     match key {
-        "page" => "Go to page (Ctrl+Shift+G)"
+        "page" => "Go to a page or a heading"
         "fit" => "Fit to the window, or actual size (Ctrl+0, Ctrl+1)"
         "save" => "Save (Ctrl+S)"
         "extract" => "Save the selected pages as a new PDF"
@@ -877,7 +877,7 @@ priv fn two_viewers(s: State, c: Compare, mut v: ui.View<Msg>, l: Look) {
 /// One with no keys starts a group.
 struct KeyRow { keys: str, does: str, when: str = "", main: bool = false }
 
-const KEYS: [KeyRow; 75] = [
+const KEYS: [KeyRow; 76] = [
     KeyRow { keys: "", does: "Files and folders" },
     KeyRow { keys: "Ctrl+O", does: "Find a file, search inside files, or type a path to open anything", main: true },
     KeyRow { keys: "Ctrl+G", does: "Browse the file's folder, or back to the file" },
@@ -914,6 +914,7 @@ const KEYS: [KeyRow; 75] = [
     KeyRow { keys: "Alt+Z", does: "Wrap long lines, or leave them whole", when: "code" },
     KeyRow { keys: "Ctrl+C", does: "Copy the open picture, or the selected text", when: "picture" },
     KeyRow { keys: "Ctrl+A", does: "Select everything", when: "find" },
+    KeyRow { keys: "Ctrl+Shift+O", does: "Outline", when: "outline" },
     KeyRow { keys: "Ctrl+I", does: "Details", when: "file" },
     KeyRow { keys: "Shift+F5", does: "Present, one page at a time", when: "pages picture" },
     KeyRow { keys: "F11", does: "Full screen", main: true },
@@ -962,7 +963,7 @@ priv fn works_now(s: State) -> Vec<str> {
     let now: Vec<str> = ["file"]
     let paged = s.what == .Pages || s.what == .Word || s.what == .Slides
     let pdf = kind_of(s.path) == .Pdf
-    for (name, on) in [("find", findable(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some() || s.diff.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
+    for (name, on) in [("find", findable(s)), ("outline", has_outline(s)), ("pages", paged && s.leaves.len() > 1), ("picture", s.what == .Picture), ("pdf", pdf), ("sheet", s.table.is_some()), ("zoom", s.playing.is_none() && s.pack.is_none()), ("code", s.code), ("aloud", readable(s)), ("media", s.playing.is_some()), ("edit", can_edit(s)), ("typing", s.edit.is_some()), ("sign", s.signable), ("compare", s.playing.is_none() && s.pack.is_none()), ("changes", s.compare.is_some() || s.diff.is_some()), ("web", kind_of(s.path) == .Web), ("print", s.playing.is_none() && s.pack.is_none()), ("paging", s.arrange.is_some())] { if on { now.push(name.clone()) } }
     now
 }
 
@@ -1998,7 +1999,7 @@ priv fn app_keys(s: State, mut v: ui.View<Msg>) {
     let writes = file && is_typing(s)
     if file && (s.pdf.on || writes) { pdf_keys(s, mut v) } else { v.key(.Char { ch: 'b' }, ctrl, .Sidebar); if file { v.key(.Char { ch: 'i' }, ctrl, .AtOnce { what: .Info }) } }
     v.key(.Char { ch: 'o' }, ctrl, .PanelOpen)
-    if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) }
+    if s.folder is .Some(f) { v.key(.Char { ch: 'o' }, both, .OpenHere { dir: f.dir.clone() }) } else if file { v.key(.Char { ch: 'o' }, both, .Outline) }
     v.key(.Char { ch: 'n' }, both, .AtOnce { what: .NewFolder })
     if editing { v.key(.Char { ch: 'g' }, ui.Mods { cmd: true, opt: true }, .GoLineAsk) }
     v.key(.Char { ch: ',' }, ctrl, .AtOnce { what: .Settings })
