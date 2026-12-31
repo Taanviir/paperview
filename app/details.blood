@@ -198,7 +198,7 @@ priv fn lead_row(s: State, mut v: ui.View<Msg>, i: u64, list: ui.Id, l: Look) {
     }
 }
 
-/// A click copies the value. Black runs through it from its first letter to its last, each rising a little as it's reached.
+/// A click copies the value. A wave runs through it from its first letter to its last: each is bold and a little higher as it's reached, and black after.
 priv fn fact_row(s: State, mut v: ui.View<Msg>, i: u64, f: Fact, l: Look) {
     let lines = in_lines(f.value, value_w(s, f))
     let h = fact_h(s, f)
@@ -215,11 +215,11 @@ priv fn fact_row(s: State, mut v: ui.View<Msg>, i: u64, f: Fact, l: Look) {
     }
 }
 
-/// A value's ink, a share `k` of the way to full black, or white in the dark.
+/// A value's ink: that of all text, and a share `k` of the way to full black, or white in the dark.
 priv fn ink_at(dark: bool, k: f32) -> ui.Color {
-    let (from, to): (f32, f32) = if dark { (178.0, 255.0) } else { (84.0, 0.0) }
-    let g = (from + (to - from) * std.f32.clamp(k, 0.0, 1.0)).round().to_u32()
-    ui.Color.from_rgb(g * 0x10101 + (if dark { 0 } else { (8.0 * (1.0 - std.f32.clamp(k, 0.0, 1.0))).round().to_u32() }), 1.0)
+    let left = 1.0 - std.f32.clamp(k, 0.0, 1.0)
+    let (grey, blue): (f32, f32) = if dark { (255.0 - 27.0 * left, 255.0 - 22.0 * left) } else { (31.0 * left, 35.0 * left) }
+    ui.Color.from_rgb(grey.round().to_u32() * 0x10100 + blue.round().to_u32(), 1.0)
 }
 
 /// Letters that can be set one by one. Those of Arabic join, and others are made of several parts.
@@ -242,6 +242,10 @@ priv fn value_line(s: State, mut v: ui.View<Msg>, n: u64, text: str, on: bool, k
             let near = std.f32.clamp((k * (1.0 + WAVE) - x / all) / WAVE, 0.0, 1.0)
             let up = 4.0 * near * (1.0 - near)
             v.row_ix(i + 1, ui.Box { w: .Hug, h: .Fixed { pt: LINE_H }, align: .Center, pad: ui.Insets { left: x, bottom: 2.0 * up } }) { mut v => v.text("c", text[i..next], text_of_size(mut v, FACE, ink_at(s.dark, near))) }
+            if up < 0.02 { continue }
+            // Over the plain letter and in its middle, so that nothing after it moves.
+            let more = v.measure_text(text[i..next], ui.Font.sized(FACE, STRONG)) - v.measure_text(text[i..next], font(FACE))
+            v.row_at("bold", i, ui.Box { w: .Hug, h: .Fixed { pt: LINE_H }, align: .Center, pad: ui.Insets { left: std.f32.max(x - more / 2.0, 0.0), bottom: 2.0 * up } }) { mut v => v.text("c", text[i..next], strong_of(mut v, FACE, ui.Color.with_alpha(ink_at(s.dark, near), std.f32.min(1.15 * up, 1.0)))) }
         }
     }
 }
