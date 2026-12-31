@@ -659,7 +659,8 @@ pub fn Desk.fetch(mut d: Desk, mut s: State) needs { std.sys.Fs } {
 
 /// Sees that page `i` has its words. For a PDF that skips the pictures, so it's quick.
 pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, std.sys.Fs } {
-    if !d.is_away { d.ready(mut s, i); return }
+    // A Word document has them all from the start. The rest of a page is its pictures, which take longer.
+    if !d.is_away { if s.what != .Word { d.ready(mut s, i) }; return }
     if (s.what == .Slides) { if i < d.worded.len() && !d.worded[i] { d.worded[i] = true; d.ready(mut s, i) }; return }
     if i >= d.worded.len() || d.worded[i] { return }
     d.fetch(mut s)
@@ -678,8 +679,9 @@ pub fn Desk.words(mut d: Desk, mut s: State, i: u64) needs { std.tasks.Tasks, st
 /// Whether the crew has to be asked for the words of the pages still to search.
 pub fn Desk.wants_words(d: Desk, s: State) -> bool {
     if s.agents.reading && d.is_away && !d.wording && s.what != .Slides && d.worded.contains(false) { return true }
+    // As soon as there's a box to type in, so that they're there by the first letter.
     let .Some(f) = s.find else { return false }
-    d.is_away && !d.wording && s.what != .Slides && f.query != "" && f.read < d.worded.len() && !d.worded[f.read]
+    d.is_away && !d.wording && f.read < d.worded.len() && !d.worded[f.read]
 }
 
 pub fn Desk.give_words(mut d: Desk, mut s: State, from: u64, pages: Vec<(Vec<page.Span>, Vec<page.Link>)>) {
@@ -780,7 +782,7 @@ pub fn Desk.search(mut d: Desk, mut s: State) -> bool needs { std.tasks.Tasks, s
     }
     let some: u64 = 0
     while f.query != "" && f.read < s.doc.pages.len() && some < 64 {
-        if d.is_away && s.what != .Slides && f.read < d.worded.len() && !d.worded[f.read] { s.find = .Some(move f); return false }
+        if d.is_away && f.read < d.worded.len() && !d.worded[f.read] { s.find = .Some(move f); return false }
         d.words(mut s, f.read)
         search_page(mut f, s.doc.pages[f.read], f.read)
         f.read += 1

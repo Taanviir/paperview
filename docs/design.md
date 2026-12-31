@@ -52,6 +52,10 @@ The idea: a computer sees code, and Paperview shows what's in it. So the page is
 - Unsaved work comes back after a crash.
 - Files come from anywhere, so a broken or hostile one may be refused but must never crash the app, run something or reach another computer.
 
+## Quick look
+
+It's Paperview without the list of files, for reading. It closes with Space and goes on to the next file with an arrow, so nothing in it changes a file: **Edit** and **Sign** open Paperview's own window. Keep it that way, or unsaved work is lost with a press of a key.
+
 ## Tried, and left out
 
 - **Other layouts:** a bar at the bottom, icons at the side as in VS Code, no top bar. None felt like Paperview.

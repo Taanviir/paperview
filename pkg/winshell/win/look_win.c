@@ -3,7 +3,7 @@
 //
 // It never sees what's typed. It asks Windows for the Space key only while a list of files has the
 // keyboard, and gives it back when anything else does: a name being changed, the search box, another program.
-// The left and right arrows are the same, and only while a file with pages shows.
+// The left and right arrows are the same, and only while a file with pages shows. So is Ctrl+F, while any file does.
 #include <windows.h>
 #include <shlobj.h>
 #include <exdisp.h>
@@ -26,7 +26,7 @@
 #define PAGED (WM_APP + 2u)
 #define PATH_MOST 32768u
 
-enum { SPACE = 1, ESCAPE_KEY = 2, NEXT = 3, BACK = 4, SETTLE = 1 };
+enum { SPACE = 1, ESCAPE_KEY = 2, NEXT = 3, BACK = 4, FIND = 5, SETTLE = 1 };
 
 // What this copy goes by, as `app_name` in app/settings.blood has it. VIEWER is as `single_instance` names it.
 static wchar_t WATCHER[64], LOCK[64], VIEWER[64], RUN_NAME[64];
@@ -45,6 +45,7 @@ static HWND g_me, g_from;       // this part's own window, and the one the file 
 static bool g_has;              // the Space key
 static bool g_pages, g_rows;    // whether it has pages, and whether the files are in one column, where left and right do nothing
 static bool g_turns;            // the left and right arrows
+static bool g_finds;            // Ctrl+F
 static bool g_aside;            // another program is in front, and the window is behind it
 static wchar_t *g_shown;        // the file that shows, or NULL
 static const wchar_t *g_exe;
@@ -168,6 +169,13 @@ static void turns(bool on) {
     g_turns = on;
 }
 
+// Takes or gives back Ctrl+F, which looks in the file that shows and not in the folder.
+static void finds(bool on) {
+    if (on == g_finds) return;
+    if (on) (void)RegisterHotKey(g_me, FIND, MOD_CONTROL | MOD_NOREPEAT, 'F'); else (void)UnregisterHotKey(g_me, FIND);
+    g_finds = on;
+}
+
 static void show(wchar_t *path) {
     g_pages = false;
     g_aside = false;
@@ -184,6 +192,7 @@ static void hide(bool tell) {
     g_aside = false;
     (void)UnregisterHotKey(g_me, ESCAPE_KEY);
     turns(false);
+    finds(false);
     if (tell) say(L"?hide");
 }
 
@@ -205,8 +214,8 @@ static void follow(void) {
     if (v != NULL) (void)GetWindowThreadProcessId(v, &mine);
     (void)GetWindowThreadProcessId(front, &theirs);
     // Clicked, that window has keys of its own.
-    if (v != NULL && mine == theirs) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); aside(false); return; }
-    if (front != g_from) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); aside(true); return; }
+    if (v != NULL && mine == theirs) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); finds(false); aside(false); return; }
+    if (front != g_from) { (void)UnregisterHotKey(g_me, ESCAPE_KEY); turns(false); finds(false); aside(true); return; }
     aside(false);
     if (files) (void)RegisterHotKey(g_me, ESCAPE_KEY, MOD_NOREPEAT, VK_ESCAPE);
     else (void)UnregisterHotKey(g_me, ESCAPE_KEY);
@@ -215,6 +224,7 @@ static void follow(void) {
     if (path != NULL && g_shown != NULL && wcscmp(path, g_shown) != 0) show(path);
     CoTaskMemFree(path);
     turns(files && g_shown != NULL && g_pages && g_rows);
+    finds(files && g_shown != NULL);
 }
 
 static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD what, HWND w, LONG object, LONG child, DWORD thread, DWORD time) {
@@ -233,6 +243,7 @@ static LRESULT CALLBACK watch_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
     if (msg != WM_HOTKEY) return DefWindowProcW(w, msg, wp, lp);
     if (wp == NEXT || wp == BACK) { if (g_shown != NULL) say(wp == NEXT ? L"?next" : L"?back"); return 0; }
+    if (wp == FIND) { if (g_shown != NULL) say(L"?find"); return 0; }
     // Behind another folder's window, Space is for the file picked there.
     if (g_shown != NULL && !g_aside) { hide(true); return 0; }
     if (wp != SPACE) return 0;
@@ -379,6 +390,13 @@ uint32_t pv_shell_look_minimize(uint64_t window) {
     in_taskbar(me, true);
     bring(me, SW_SHOWMINNOACTIVE);
     return 0u;
+}
+
+// The watcher had the key that asks for this, and has let this program come to the front.
+uint32_t pv_shell_look_take_keys(uint64_t window) {
+    HWND me = (HWND)(uintptr_t)window;
+    NEED(IsWindow(me));
+    return SetForegroundWindow(me) ? 0u : ERROR_ACCESS_DENIED;
 }
 
 // As large as the file asks for and the screen has room for, around the middle of where it was.

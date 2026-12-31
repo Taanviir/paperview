@@ -1,13 +1,14 @@
-/// Quick look: a small window with only the file picked in File Explorer. Explorer keeps the keyboard, so
-/// the keys here are for after a click in it.
+/// Quick look: a window with only the file picked in File Explorer, and Paperview's own tools for reading it.
+/// What changes a file opens it in Paperview, as this window goes with the next press of Space and nobody would
+/// be asked about unsaved work. Explorer keeps the keyboard, so the keys here are for after a click in it.
 namespace paperview
 
 /// How long the window stays ready, hidden, for the next file. In seconds.
 pub const STAYS: i64 = 600
 
-/// Around the file: the margins, and the bar.
+/// Around the file: the margins, and the two bars.
 pub const AROUND_W: f32 = 40.0
-pub const AROUND_H: f32 = 84.0
+pub const AROUND_H: f32 = 124.0
 
 /// Quick look goes on filling the screen until it's made small again, also after a restart.
 priv fn large_mark() -> str needs { std.sys.Env } { join(home(), "look-large") }
@@ -46,31 +47,50 @@ pub fn glance_bar(s: State, mut v: ui.View<Msg>, l: Look) {
 
 pub fn glance_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl = ui.Mods { cmd: true }
-    v.key(.Space, ui.Mods {}, .Glance { open: false })
-    v.key(.Escape, ui.Mods {}, .Glance { open: false })
-    v.key(.Enter, ui.Mods {}, .Glance { open: true })
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(.Escape, ui.Mods {}, .GlanceEscape)
     v.key(.F { n: 11 }, ui.Mods {}, .GlanceLarge)
     v.key(.Char { ch: 'c' }, ctrl, .Copy)
-    v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
     v.key(.Char { ch: '0' }, ctrl, .Fit)
     v.key(.Char { ch: '1' }, ctrl, .Actual)
     zoom_keys(mut v)
+    v.key(.Char { ch: 'f' }, ctrl, .FindOpen)
+    for forward in [true, false] { v.key(.F { n: 3 }, ui.Mods { shift: !forward }, .FindStep { forward: forward }) }
+    v.key(.Char { ch: 'g' }, both, .GoPageAsk)
+    v.key(.Char { ch: 'o' }, both, .Outline)
+    v.key(.Char { ch: 'i' }, ctrl, .Info)
+    v.key(.Char { ch: 'u' }, both, .ReadAloud)
     v.key(.PageDown, ui.Mods {}, .PageTurn { down: true })
     v.key(.PageUp, ui.Mods {}, .PageTurn { down: false })
+    // The rest is for the box that's typed in, while there is one.
+    if s.find.is_some() || s.paging.is_some() { v.key(.Enter, ui.Mods {}, .Enter); v.key(.Enter, ui.Mods { shift: true }, .FindStep { forward: false }); if in_box(s) { tab_keys(mut v); return } }
+    else { v.key(.Enter, ui.Mods {}, .Glance { open: true }) }
+    v.key(.Space, ui.Mods {}, .Glance { open: false })
+    v.key(.Char { ch: 'a' }, ctrl, .SelectAll)
     v.key(.Home, ui.Mods {}, .Edge { end: false })
     v.key(.End, ui.Mods {}, .Edge { end: true })
     if s.what != .Picture { for (key, right) in [(ui.KeyIn.Left, false), (ui.KeyIn.Right, true)] { v.key(key, ui.Mods {}, .Arrow { right: right }) } }
     v.key(.Down, ui.Mods {}, .Scroll { dy: 60.0 })
     v.key(.Up, ui.Mods {}, .Scroll { dy: -60.0 })
+    tab_keys(mut v)
+}
+
+/// The next look starts afresh.
+pub fn put_away(mut s: State) {
+    s.find = .None
+    s.paging = .None
+    s.right = .None
+    s.over = .None
+    if s.aloud.is_some() { stop_aloud(mut s) }
 }
 
 /// Whether the left and right arrows have pages to turn.
 pub fn has_pages(s: State) -> bool { s.leaves.len() > 1 && s.what != .Picture }
 
 /// What the program that watches File Explorer asks of this window. A question mark is in no path.
-pub enum Asked { Show { path: str }, Turn { right: bool }, Behind { on: bool }, Hide, Quit }
+pub enum Asked { Show { path: str }, Turn { right: bool }, Find, Behind { on: bool }, Hide, Quit }
 
-pub fn asked_of(message: str) -> Asked { if message == "?hide" { .Hide } else if message == "?quit" { .Quit } else if message == "?next" || message == "?back" { .Turn { right: message == "?next" } } else if message == "?behind" || message == "?front" { .Behind { on: message == "?behind" } } else { .Show { path: message.clone() } } }
+pub fn asked_of(message: str) -> Asked { if message == "?hide" { .Hide } else if message == "?find" { .Find } else if message == "?quit" { .Quit } else if message == "?next" || message == "?back" { .Turn { right: message == "?next" } } else if message == "?behind" || message == "?front" { .Behind { on: message == "?behind" } } else { .Show { path: message.clone() } } }
 
 /// Whether another program answers Space in File Explorer as well: its name, or "". PowerToys' Peek does so only if
 /// it's set to.

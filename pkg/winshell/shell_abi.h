@@ -112,6 +112,7 @@ void pv_shell_look_paged(uint32_t on);
 uint32_t pv_shell_look_behind(uint64_t window, uint32_t on);
 uint32_t pv_shell_look_rival(void);
 uint32_t pv_shell_look_minimize(uint64_t window);
+uint32_t pv_shell_look_take_keys(uint64_t window);
 uint32_t pv_shell_look_place(uint64_t window, int32_t w, int32_t h, int32_t more_w, int32_t more_h);
 
 uint32_t pv_shell_set_icon(uint64_t window, uint32_t big, uint32_t px, const uint8_t *image, size_t n);

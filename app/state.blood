@@ -98,7 +98,8 @@ pub enum Todo {
     /// Plays a video or sound of the open slides.
     Clip { url: str, beside: bool }
     History { ask: Past }
-    Glance { open: bool }
+    /// `with` is what to start on the file: "--sign", "--edit" or nothing.
+    Glance { open: bool, with: str }
     GlanceLarge
     /// Quick look goes to the taskbar.
     GlanceAway
@@ -427,6 +428,9 @@ pub enum Msg {
     History { ask: Past }
     /// Opens what quick look shows in Paperview's own window, or puts it away.
     Glance { open: bool }
+    GlanceWith { with: str }
+    /// Esc in quick look: first for what's open in it, then for the window.
+    GlanceEscape
     GlanceLarge
     GlanceAway
     /// The button of quick look's window under the mouse, from 1, and the one held down.
@@ -659,6 +663,10 @@ pub struct State {
     pub came: Vec<(str, str)> = []
     /// This is the small window of quick look, and whether it shows now.
     pub looking: bool = false
+    /// In quick look: the file is one that can be signed, in Paperview's own window.
+    pub look_sign: bool = false
+    /// What to do with the file that's opening, once it's there: "--sign" or "--edit", asked for in quick look.
+    pub start_with: str = ""
     pub looked: bool = false
     /// It shows once the player knows how large the video is.
     pub sizing: bool = false
@@ -966,7 +974,7 @@ pub fn viewer_h(s: State) -> f32 { if presenting(s) { s.win_h } else { s.win_h -
 pub fn short_bar(s: State) -> f32 { if s.short == "" && !s.tracked && s.comments.is_empty() || shows(s) is .Folder | .Editor | .Presentation { 0.0 } else { snap(s, 32.0) } }
 
 /// What's left of it over the toolbar, for a page that's seen whole.
-priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || s.looking || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
+priv fn clear_h(s: State) -> f32 { if presenting(s) || s.passive || dock_parts(s).is_empty() { viewer_h(s) } else { viewer_h(s) - DOCK_ROOM } }
 
 pub fn gap(s: State) -> f32 { if (s.what == .Text) { 0.0 } else { GAP } }
 
@@ -1428,7 +1436,9 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .PackStep { by } => pack_step(mut s, by)
         .History { ask } => past(mut s, ask.clone())
         .Sure => { if s.over is .Sure(q) { let what = q.then.clone(); s.over = .None; s.todo.push(if what == .OldThings { Todo.DropOld } else { .History { ask: what } }) } }
-        .Glance { open } => s.todo.push(.Glance { open: open })
+        .Glance { open } => s.todo.push(.Glance { open: open, with: "" })
+        .GlanceWith { with } => s.todo.push(.Glance { open: true, with: with.clone() })
+        .GlanceEscape => { if is_modal(s) || s.find.is_some() || s.paging.is_some() || s.aloud.is_some() || info_shown(s) || s.selected.is_some() { on(mut s, .Escape, mut cmds) } else { on(mut s, .Glance { open: false }, mut cmds) } }
         .GlanceHot { hot, held } => { s.frame.hot = hot; s.frame.held = held }
         .GlanceAway => { s.frame.hot = 0; s.frame.held = 0; if s.looking { s.todo.push(.GlanceAway) } }
         .GlanceLarge => { s.frame.held = 0; if s.looking { s.look_large = !s.look_large; s.todo.push(.GlanceLarge) } }

@@ -23,8 +23,10 @@ pub service Look {
     fn behind(on: bool) fails { Error }
     /// Puts it away with a button in the taskbar to bring it back, which it has none of otherwise.
     fn minimize() fails { Error }
-    /// Opens a file in Paperview's own window.
-    fn open(exe: str, path: str) fails { Error }
+    /// Opens a file in Paperview's own window. `with` is "--sign", "--edit" or nothing.
+    fn open(exe: str, path: str, with: str) fails { Error }
+    /// Has the keyboard come to the window, which File Explorer keeps until it's clicked.
+    fn take_keys() fails { Error }
 }
 
 pub extern service LookShell {
@@ -37,6 +39,7 @@ pub extern service LookShell {
     fn place(window: u64, w: i32, h: i32, more_w: i32, more_h: i32) -> u32 = "pv_shell_look_place"
     fn behind(window: u64, on: u32) -> u32 = "pv_shell_look_behind"
     fn minimize(window: u64) -> u32 = "pv_shell_look_minimize"
+    fn take_keys(window: u64) -> u32 = "pv_shell_look_take_keys"
     fn window(mut window: u64) -> u32 = "pv_shell_window"
     fn start(program: [u16], args: [u16]) -> u32 = "pv_shell_start"
 }
@@ -68,5 +71,10 @@ pub layer Look.Live: Look needs { LookShell } {
         done(LookShell.window(mut window))?
         done(LookShell.minimize(window))?
     }
-    fn open(exe: str, path: str) fails { Error } { done(LookShell.start(wide(exe), wide(quoted(win_path(path)?))))? }
+    fn open(exe: str, path: str, with: str) fails { Error } { done(LookShell.start(wide(exe), wide(if with == "" { quoted(win_path(path)?) } else { "${quoted(win_path(path)?)} $with" })))? }
+    fn take_keys() fails { Error } {
+        let window: u64 = 0
+        done(LookShell.window(mut window))?
+        done(LookShell.take_keys(window))?
+    }
 }

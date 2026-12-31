@@ -183,6 +183,7 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             }
             .Unpack { zip, file, to } => .Unpacked { zip: zip.clone(), to: to.clone(), wrong: unpack(zip, file, to) }
             .Copy { what } => .Copied { to: what.to.clone(), why: write_copy(what, places) }
+            .Words { path, turn, .. } if kind_of(path) == .Slides => { slide_words(path, turn, places, done, made); continue }
             .Words { path, password, turn } => { read_words(path, password, turn, done, made); continue }
             .Compare { run, mine, theirs, mine_old } => { let .Some(x) = compare_sides(run, mine, theirs, mine_old, made) else { continue }; .Compared { what: move x } }
             .Page { path, i, sharp, turn } => .Page { page: paint_page(mut paper, places, path, i, sharp, turn) }
@@ -191,6 +192,20 @@ pub fn work(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, places: P
             .Whole { path, turn, share } => .Whole { path: path.clone(), turn: turn, picture: closer(path, places, turn, share) }
         }
         let _ = done.try_send(move out)
+    }
+}
+
+/// The words of slides, a few at a time. Laying them out takes as long as drawing them.
+priv fn slide_words(path: str, turn: u64, places: Places, done: std.sync.Channel<Done>, made: std.sync.Mutex<Made>) needs { std.sys.Fs, std.tasks.Tasks, winshell.Pictures, winshell.Programs } {
+    let o = open_file(State { path: path.clone() }, Desk { places: places.clone() }, path, "")
+    let n = o.s.doc.pages.len()
+    if n == 0 { let _ = done.try_send(.Words { path: path.clone(), turn: turn, from: 0, pages: [] }); return }
+    let from: u64 = 0
+    while from < n && made.with({ mut m => m.reading == path }) {
+        let pages: Vec<(Vec<page.Span>, Vec<page.Link>)> = []
+        for i in from..std.num.min(from + 4, n) { o.desk.ready(mut o.s, i); pages.push((o.s.doc.pages[i].spans.clone(), o.s.doc.pages[i].links.clone())) }
+        let _ = done.try_send(.Words { path: path.clone(), turn: turn, from: from, pages: move pages })
+        from += 4
     }
 }
 
