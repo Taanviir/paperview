@@ -36,6 +36,7 @@ That gets the newest version from GitHub, checks that the download is complete, 
 - Reads documents aloud in English, on your computer.
 - Moves, turns, deletes and adds the pages of a PDF, and puts PDFs together. The original stays as it is.
 - Exports documents, slides, sheets, pictures and web pages as PDF.
+- Shows the comments and tracked changes in Word documents.
 - Moves, renames, hides and deletes files, and pins the folders you use most.
 - Lets Claude Code, Codex and Pi show you files and comment on them, on Windows, if you switch that on.
 
