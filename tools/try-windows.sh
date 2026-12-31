@@ -8,7 +8,7 @@
 #   key:N ctrl:N shift:N alt:N both:N (Ctrl+Shift) shot:NAME close
 #   lag:TEXT (Ctrl+F, then TEXT: when the window froze and when it changed, in ms)
 #   names (what a screen reader is told) windows (what's open)
-# LOOK=1 shows the file in quick look, and WITH=--sign or --edit starts on it as quick look asks for. EXE is another program to try. THEME is light or dark. KEEP=1 goes on with the settings of the last try.
+# IN is a Windows folder to start it in, as File Explorer does with that of the file. LOOK=1 shows the file in quick look, and WITH=--sign or --edit starts on it as quick look asks for. EXE is another program to try. THEME is light or dark. KEEP=1 goes on with the settings of the last try.
 # Don't use Ctrl+C, X or V: the clipboard is the real one.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd); exe=${EXE:-$root/dist/Paperview.exe}
@@ -28,6 +28,6 @@ fi
 [ -z "${WITH:-}" ] || file="$file\" \"$WITH"
 [ -z "${LOOK:-}" ] || file="--look\" \"$file"
 steps=(); for s in "$@"; do case $s in shot:*) steps+=("shot:$(wslpath -w "$temp")\\$out-${s#shot:}.bmp");; *) steps+=("$s");; esac; done
-export LOCALAPPDATA="$(wslpath -w "$temp/home")" APPDATA="$(wslpath -w "$temp/home")" WSLENV="${WSLENV:+$WSLENV:}LOCALAPPDATA:APPDATA"
+export LOCALAPPDATA="$(wslpath -w "$temp/home")" APPDATA="$(wslpath -w "$temp/home")" PV_IN="${IN:-}" WSLENV="${WSLENV:+$WSLENV:}LOCALAPPDATA:APPDATA:PV_IN"
 (cd "$temp" && timeout 55 ./drive.exe "$(wslpath -w "$temp/Paperview Trial.exe")" "$file" "${steps[@]}" 2>&1 | tr -d '\r') || true
 for b in "$temp/$out"-*.bmp; do [ -e "$b" ] && python3 -I "$root/tools/png.py" "$b" "$root/.work/shots/$(basename "$b" .bmp).png" && rm "$b"; done

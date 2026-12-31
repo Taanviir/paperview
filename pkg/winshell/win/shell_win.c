@@ -1298,6 +1298,16 @@ void pv_shell_warm_up(void) {
     if (t != NULL) CloseHandle(t);
 }
 
+// Windows starts a program in the folder of the file it opens, and can't delete or rename that folder until the
+// program ends. What this one starts would be in there too. The user's own folder is one nobody deletes.
+void pv_shell_leave_folder(void) {
+    wchar_t to[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"USERPROFILE", to, MAX_PATH);
+    if (n > 0u && n < MAX_PATH && SetCurrentDirectoryW(to)) return;
+    n = GetSystemDirectoryW(to, MAX_PATH);
+    if (n > 0u && n < MAX_PATH) (void)SetCurrentDirectoryW(to);
+}
+
 // Whether a screen reader is on, looked up once a second. Most say so to Windows, and Narrator only in
 // the registry. UiaClientsAreListening says yes for other programs too.
 uint32_t pv_shell_reader(void) {

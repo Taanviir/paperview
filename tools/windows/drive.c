@@ -41,7 +41,7 @@ int wmain(int n, wchar_t **a) {
   HDESK d = CreateDesktopW(L"pv-hidden", NULL, NULL, 0, GENERIC_ALL, NULL); if (!d || !SetThreadDesktop(d)) return 3;
   static wchar_t cmd[4096]; swprintf_s(cmd, 4096, L"\"%s\" \"%s\"", a[1], a[2]); wchar_t name[] = L"winsta0\\pv-hidden"; STARTUPINFOW si = { .cb = sizeof si, .lpDesktop = name }; PROCESS_INFORMATION pi;
   HANDLE job = CreateJobObjectW(NULL, NULL); JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = { .BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE }; SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
-  if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) return 4; AssignProcessToJobObject(job, pi.hProcess); pid = pi.dwProcessId; ResumeThread(pi.hThread);
+  static wchar_t in[1024]; DWORD has = GetEnvironmentVariableW(L"PV_IN", in, 1024); if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, has ? in : NULL, &si, &pi)) return 4; AssignProcessToJobObject(job, pi.hProcess); pid = pi.dwProcessId; ResumeThread(pi.hThread);
   for (int i = 0; i < 80 && !found; i++) { Sleep(50); EnumDesktopWindows(d, each, 0); } if (!found) { puts("no window"); return 5; } Sleep(1200);
   for (int i = 3; i < n; i++) { int x = 0, y = 0, x2 = 0, y2 = 0; wchar_t *s = a[i], *v = wcschr(s, L':'); if (v) v++;
     if (!wcsncmp(s, L"wait", 4)) Sleep((DWORD)_wtoi(v));

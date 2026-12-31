@@ -103,6 +103,8 @@ uint32_t pv_shell_attention(uint32_t rgb, const uint16_t *what, size_t what_n, u
 void pv_shell_calm(void);
 
 uint32_t pv_shell_icon_px(uint64_t window, uint32_t big);
+void pv_shell_leave_folder(void);
+
 // Quick look, in win/look_win.c.
 uint32_t pv_shell_look_watch(const uint16_t *exe, size_t exe_n);
 uint32_t pv_shell_look_switch(const uint16_t *exe, size_t exe_n, uint32_t on);
