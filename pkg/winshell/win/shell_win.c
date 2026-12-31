@@ -761,7 +761,7 @@ static void add_drops(HDROP drop) {
 
 // Presses ui doesn't pass on: kind, x, y. Only the window's own thread touches them.
 #define PRESSES 32u
-enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5, PRESS_FULL_KEY = 6, PRESS_WRAP_KEY = 7 };
+enum { PRESS_RIGHT = 1, PRESS_BACK = 2, PRESS_FORWARD = 3, PRESS_MENU_KEY = 4, PRESS_DROP = 5, PRESS_FULL_KEY = 6, PRESS_WRAP_KEY = 7, PRESS_MIDDLE = 8, PRESS_MIDDLE_UP = 9 };
 static int32_t g_press[PRESSES * 3u];
 static uint32_t g_press_n;
 
@@ -1079,6 +1079,16 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     if (msg == WM_RBUTTONDOWN) return 0;
     if (msg == WM_RBUTTONUP) {
         add_press(w, PRESS_RIGHT, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+    }
+    if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK) {
+        SetCapture(w);
+        add_press(w, PRESS_MIDDLE, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        return 0;
+    }
+    if (msg == WM_MBUTTONUP) {
+        if (GetCapture() == w && !(wp & MK_LBUTTON)) (void)ReleaseCapture();
+        add_press(w, PRESS_MIDDLE_UP, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
     }
     if (msg == WM_XBUTTONUP) {

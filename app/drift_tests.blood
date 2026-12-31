@@ -1,0 +1,108 @@
+namespace paperview
+
+priv fn mid_send(mut s: State, move m: Msg) { let c = ui.Cmds<Msg>.new(); on(mut s, move m, mut c) }
+
+priv fn tall_file() -> State {
+    let s = State { win_w: 1000.0, win_h: 800.0, sidebar: false, path: "/a.pdf" }
+    for _ in 0..200u64 { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    note_zoom(mut s)
+    s
+}
+
+priv fn drifted(mut s: State, frames: u64) { for _ in 0..frames { let _ = drift_on(mut s, 16.0) } }
+
+test "a middle click scrolls the way the mouse goes, faster further away, until something is pressed" {
+    let s = tall_file()
+    mid_send(mut s, .MiddleAt { x: 500.0, y: 300.0 })
+    mid_send(mut s, .MiddleUp)
+    assert s.drift.is_some() && !is_gliding(s) && s.scroll == 0.0
+    mid_send(mut s, .DriftTo { x: 500.0, y: 308.0 })
+    drifted(mut s, 10)
+    assert s.scroll == 0.0 && !is_gliding(s)
+    mid_send(mut s, .DriftTo { x: 500.0, y: 360.0 })
+    assert is_gliding(s)
+    drifted(mut s, 30)
+    let near = s.scroll
+    mid_send(mut s, .DriftTo { x: 500.0, y: 600.0 })
+    drifted(mut s, 30)
+    assert near > 20.0 && s.scroll - near > near * 5.0
+    let was = s.scroll
+    mid_send(mut s, .DriftTo { x: 500.0, y: 200.0 })
+    drifted(mut s, 10)
+    assert s.scroll < was
+    // The way ends at the top, and the window rests.
+    drifted(mut s, 1000)
+    assert s.scroll == 0.0 && !is_gliding(s) && s.drift.is_some()
+    mid_send(mut s, .DriftEnd)
+    assert s.drift.is_none()
+}
+
+test "held down, the middle button scrolls until it's let go" {
+    let s = tall_file()
+    mid_send(mut s, .MiddleAt { x: 500.0, y: 300.0 })
+    mid_send(mut s, .DriftTo { x: 500.0, y: 420.0 })
+    drifted(mut s, 5)
+    assert s.scroll > 0.0
+    mid_send(mut s, .MiddleUp)
+    assert s.drift.is_none() && !is_gliding(s)
+}
+
+test "Esc only ends the scrolling, and so does a second middle click" {
+    let s = tall_file()
+    mid_send(mut s, .FindOpen)
+    mid_send(mut s, .MiddleAt { x: 500.0, y: 300.0 })
+    assert s.drift.is_some()
+    mid_send(mut s, .Tick)
+    mid_send(mut s, .CheckDisk)
+    mid_send(mut s, .Pointer { over: .Arrow })
+    mid_send(mut s, .Aside { act: std.Box.new(Msg.Pointer { over: .Arrow }) })
+    assert s.drift.is_some()
+    mid_send(mut s, .Escape)
+    assert s.drift.is_none() && s.find.is_some()
+    mid_send(mut s, .MiddleAt { x: 500.0, y: 300.0 })
+    mid_send(mut s, .MiddleUp)
+    mid_send(mut s, .MiddleAt { x: 500.0, y: 300.0 })
+    assert s.drift.is_none()
+}
+
+test "the middle button does nothing where all is in view, on the top bar or under a dialog" {
+    let s = tall_file()
+    mid_send(mut s, .MiddleAt { x: 500.0, y: 10.0 })
+    assert s.drift.is_none()
+    s.over = .Link("https://a.b")
+    mid_send(mut s, .MiddleAt { x: 500.0, y: 300.0 })
+    assert s.drift.is_none()
+    let one = State { win_w: 1000.0, win_h: 2000.0, sidebar: false, path: "/a.pdf" }
+    one.leaves.push(Leaf { w: 816.0, h: 1056.0 })
+    one.doc.pages.push(page.Page { w: 612.0, h: 792.0 })
+    note_zoom(mut one)
+    mid_send(mut one, .MiddleAt { x: 500.0, y: 300.0 })
+    assert one.drift.is_none()
+}
+
+test "each of two files side by side scrolls by itself" {
+    let s = tall_file()
+    s.pair = true
+    s.beside.push(tall_file())
+    fit_aside(mut s)
+    mid_send(mut s, .MiddleAt { x: 900.0, y: 300.0 })
+    mid_send(mut s, .DriftTo { x: 900.0, y: 500.0 })
+    drifted(mut s, 10)
+    assert s.beside[0].scroll > 0.0 && s.scroll == 0.0
+    mid_send(mut s, .DriftEnd)
+    mid_send(mut s, .MiddleAt { x: 100.0, y: 300.0 })
+    mid_send(mut s, .DriftTo { x: 100.0, y: 500.0 })
+    drifted(mut s, 10)
+    assert s.scroll > 0.0
+}
+
+test "the sidebar's list scrolls with the middle button too" {
+    let s = State { win_w: 1100.0, win_h: 760.0, sidebar: true }
+    s.tree.root = "/d"
+    for i in 0..300u64 { s.tree.rows.push(Row { path: "/d/$i.txt", name: "$i.txt", depth: 0, is_dir: false }) }
+    mid_send(mut s, .MiddleAt { x: 100.0, y: 400.0 })
+    assert (match s.drift { .Some(d) => d.list == .Some(.Side) && d.down && !d.across, .None => false })
+    mid_send(mut s, .DriftTo { x: 100.0, y: 600.0 })
+    drifted(mut s, 10)
+    assert s.side_scroll > 0.0
+}

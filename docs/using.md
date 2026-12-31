@@ -76,6 +76,8 @@ The panel in the middle of the top bar says what's open. Click it to search, or 
 
 The bar under it has what you can do with the file. On the left are tools such as **Edit**, **Sign** and **Read aloud**. In the middle are the page and the zoom: click the page number to go to a page, or to choose one by its heading or its look, and the percentage to fit the window. On the right are **Save**, once there's something to save, two files side by side, Find, and ... for the rest. In a narrow window the words go first, then the page and zoom.
 
+Click the mouse's middle button to scroll long files and lists quickly. A mark appears there, and the view moves the way you take the mouse from it, faster further away. Another click, the wheel or Esc ends it. You can also hold the button and let go when you're there.
+
 ## Going between files
 
 Each of the last 300 files opens again at the page and zoom you left it at.
