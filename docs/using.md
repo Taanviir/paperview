@@ -90,7 +90,7 @@ If another app saves the open file, Paperview shows the new version within a cou
 
 Ctrl+B shows or hides it. Drag its edge to make it wider.
 
-Click a folder to open or close it in the list, and double-click it to see what's in it. A file's own headings are in its details (Ctrl+I).
+Click a folder to open or close it in the list, and double-click it to see what's in it. **Details** (Ctrl+I) has the file's own headings with their pages, and follows along as you read. Under them is what's known about the file. Click any of it to copy it, or the button beside the folder to open that.
 
 The folder you opened is the first row. Click it to fold the list away. Right-click it to sort by newest, show hidden folders or collapse every folder.
 

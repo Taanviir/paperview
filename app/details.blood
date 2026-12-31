@@ -1,0 +1,212 @@
+/// The details panel as it's shown: the headings, with the one being read always in view, then the file.
+namespace paperview
+
+priv const LEAD_H: f32 = 28.0
+priv const NAMED_H: f32 = 36.0
+/// The first title is close under the panel's own.
+priv const TOP_H: f32 = 26.0
+priv const LINE_H: f32 = 17.0
+priv const FACT_PAD: f32 = 4.0
+priv const ROW_PAD: f32 = 8.0
+priv const NAME_W: f32 = 100.0
+/// Under the last row.
+priv const INFO_END: f32 = 20.0
+priv const FACE: f32 = 13.0
+
+/// What's under the headings. Both kinds of fact are counted as one list.
+pub fn facts_of(s: State) -> Vec<Fact> {
+    let all = s.facts.file.clone()
+    for i in 0..std.num.min(s.facts.about.len(), 10) { all.push(s.facts.about[i].clone()) }
+    all
+}
+
+/// From the panel's edge to a row's, and how wide a row is.
+priv fn info_row_w(s: State) -> f32 { info_w(s) - 1.0 - 14.0 }
+
+priv fn value_w(s: State, f: Fact) -> f32 { info_row_w(s) - NAME_W - 2.0 * ROW_PAD - (if f.name == "Folder" { 26.0 } else { 0.0 }) }
+
+/// A text in lines no wider than `wide`: parted between words and folders, and inside one only
+/// when it's too long for a line by itself.
+pub fn in_lines(text: str, wide: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    let part = ""
+    let all = cut(text, 600).replace("\n", " ").clone()
+    for i in 0..all.len() {
+        if !all.is_char_boundary(i) { continue }
+        let next = i + 1
+        while next < all.len() && !all.is_char_boundary(next) { next += 1 }
+        let c = all[i..next].clone()
+        if said_wide("$part$c", FACE) > wide {
+            if line != "" { out.push(line.clone()); line = "" }
+            if said_wide("$part$c", FACE) > wide { out.push(part.clone()); part = "" }
+        }
+        part.push(c)
+        if c != " " && c != "/" && c != "\\" && next < all.len() { continue }
+        if line != "" && said_wide("$line${part.trim()}", FACE) > wide { out.push(line.clone()); line = "" }
+        line.push(part)
+        part = ""
+    }
+    if line != "" { out.push(line) }
+    if out.is_empty() { out.push("") }
+    out
+}
+
+/// A name that ends in … where there's no more room.
+priv fn cut_end(text: str, wide: f32) -> str {
+    if said_wide(text, FACE) <= wide { return text.clone() }
+    let out = ""
+    for i in 0..text.len() {
+        if !text.is_char_boundary(i) { continue }
+        if said_wide("${text[0..i]}…", FACE) > wide { break }
+        out = text[0..i].clone()
+    }
+    "${out.trim()}…"
+}
+
+priv fn fact_h(s: State, f: Fact) -> f32 { in_lines(f.value, value_w(s, f)).len().to_f32() * LINE_H + 2.0 * FACT_PAD }
+
+/// How high the headings are with the line over them.
+priv fn leads_h(s: State) -> f32 { if s.facts.outline.is_empty() { 0.0 } else { TOP_H + s.facts.outline.len().to_f32() * LEAD_H } }
+
+/// Whether a title stands over fact `i`, and which.
+priv fn title_at(s: State, i: u64) -> str {
+    if i == s.facts.file.len() { "Document" } else if i == 0 && !s.facts.outline.is_empty() { "File" } else { "" }
+}
+
+pub fn info_h(s: State) -> f32 { std.f32.max(s.win_h - bar_h(s) - tools_h(s) - 42.0, 0.0) }
+
+pub fn info_long(s: State) -> f32 {
+    let h = leads_h(s) + INFO_END
+    let all = facts_of(s)
+    for i in 0..all.len() { h += fact_h(s, all[i]) + (if title_at(s, i) == "" { 0.0 } else { NAMED_H }) }
+    h
+}
+
+pub fn settle_info(mut s: State) {
+    let most = info_long(s) - info_h(s)
+    if s.info_scroll > most { s.info_scroll = most }
+    if !(s.info_scroll > 0.0) { s.info_scroll = 0.0 }
+}
+
+/// Scrolls the panel so that a heading is in view, with `more` of what's around it.
+pub fn show_lead(mut s: State, i: u64, more: f32) {
+    let y = TOP_H + i.to_f32() * LEAD_H
+    let over = if i == 0 { 0.0 } else { y - more }
+    if over < s.info_scroll { s.info_scroll = over }
+    if y + LEAD_H + more > s.info_scroll + info_h(s) { s.info_scroll = y + LEAD_H + more - info_h(s) }
+    settle_info(mut s)
+}
+
+/// Keeps the heading being read in view, but only when it's another one: until then the panel stays
+/// where the user has scrolled it.
+pub fn follow_leads(mut s: State) {
+    if !info_shown(s) { return }
+    let here = lead_here(s)
+    if here == s.info_here { settle_info(mut s); return }
+    s.info_here = here
+    if here is .Some(i) { show_lead(mut s, i, 2.0 * LEAD_H) }
+}
+
+pub fn take_facts(mut s: State, move found: Info) {
+    s.facts = move found
+    if s.facts_path != s.path { s.facts_path = s.path.clone(); s.info_scroll = 0.0; s.fact_copied = .None }
+    s.info_here = .None
+    follow_leads(mut s)
+    settle_info(mut s)
+}
+
+pub fn info_panel(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.row("info", ui.Box { w: .Fixed { pt: info_w(s) }, h: .Fill, pad: ui.Insets { left: slid_by(s, l.moves.info, info_w(s)) }, style: v.style(ui.Style { bg: if l.moves.info < 1.0 { .None } else { .Some(l.pop) }, clip_children: true }) }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.line) }) })
+        v.col("all", ui.Box { w: .Fixed { pt: info_w(s) - 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.pop) }) }) { mut v =>
+            v.row("head", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, pad: ui.Insets { left: 15.0, right: 9.0 } }) { mut v => v.text("t", "Details", strong_of(mut v, 14.0, l.text)); v.space(); v.row("q", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { opacity: l.quiet }) }) { mut v => icon_button(mut v, "shut", "close", FINE, ui.Insets.xy(6.0, 6.0), "Close (Ctrl+I)", false, l, .Info) } }
+            v.stack("in", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                info_rows(s, mut v, l)
+                thumb(mut v, .Details, info_w(s) - 2.0, 0.0, info_h(s), info_long(s), s.info_scroll, l)
+            }
+        }
+        v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.InfoScroll { dy: dy * WHEEL }), .Down { .. } => .Take, _ => .Pass } }
+    }
+}
+
+/// Only the headings in view are made, and one more at each end for the Tab key. The facts are few.
+priv fn info_rows(s: State, mut v: ui.View<Msg>, l: Look) {
+    let n = s.facts.outline.len()
+    let all = facts_of(s)
+    let under = std.f32.max(s.info_scroll - TOP_H, 0.0)
+    let first = std.num.min((under / LEAD_H).to_u64(), n)
+    if first > 0 { first -= 1 }
+    let last = std.num.min(((under + info_h(s)) / LEAD_H).to_u64() + 2, n)
+    let titled = n > 0 && first == 0
+    // The title is row 0 and heading `i` is row `i + 1`.
+    let from = if titled || n == 0 { 0 } else { first + 1 }
+    let top = if from == 0 { 0.0 } else { TOP_H + first.to_f32() * LEAD_H }
+    let end = if last == n { n + 1 + all.len() } else { last + 1 }
+    v.list("rows", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }, ui.ListAt { first: from, end: end, anchor: from, top: snap(s, top - s.info_scroll), sticky: .None, count: n + 1 + all.len() }) { mut v =>
+        let list = v.scope_id()
+        if from == 0 { v.row_ix(0, ui.Box { h: .Fixed { pt: if n == 0 { 0.0 } else { TOP_H } } }) { mut v => if n > 0 { info_title(mut v, "Outline", 15.0, l) } } }
+        for i in first..last { lead_row(s, mut v, i, list, l) }
+        if last == n {
+            for i in 0..all.len() {
+                let title = title_at(s, i)
+                v.col_ix(n + 1 + i, ui.Box { h: .Hug, pad: ui.Insets { left: 7.0 } }) { mut v =>
+                    if title != "" { v.row("title", ui.Box { h: .Fixed { pt: NAMED_H } }) { mut v => info_title(mut v, title, ROW_PAD, l) } }
+                    fact_row(s, mut v, i, all[i], l)
+                }
+            }
+        }
+    }
+}
+
+priv fn info_title(mut v: ui.View<Msg>, text: str, left: f32, l: Look) { v.row("t", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: left, bottom: 5.0 } }) { mut v => v.text("t", text, strong_of(mut v, 13.0, l.text)) } }
+
+priv fn lead_row(s: State, mut v: ui.View<Msg>, i: u64, list: ui.Id, l: Look) {
+    let o = s.facts.outline[i]
+    let on = s.info_here == .Some(i)
+    let page = if s.leaves.len() > 1 { "${o.page + 1}" } else { "" }
+    let deep = ROW_PAD + 14.0 * o.depth.to_f32()
+    let far = if page == "" { 0.0 } else { said_wide(page, 12.0).ceil() + 10.0 }
+    let name = cut_end(o.title, info_row_w(s) - deep - ROW_PAD - far)
+    let tip = if name == o.title { "" } else { o.title.clone() }
+    v.row_ix(i + 1, ui.Box { h: .Fixed { pt: LEAD_H }, pad: ui.Insets { left: 7.0 } }) { mut v =>
+        act_on(mut v, "o", .None, if page == "" { o.title.clone() } else { "${o.title}, page $page" }, .One { on: on }, false, ui.Box { w: .Fixed { pt: info_row_w(s) }, h: .Fixed { pt: LEAD_H }, align: .Center }, ui.Style { radius: 6.0, bg: if on { .Some(l.sel_bg) } else { .None }, hover_bg: .Some(if on { l.sel_bg } else { l.soft }), clip_children: true, pad: ui.Insets { left: deep, right: ROW_PAD } }, .InfoGo { index: i }, tip != "", { move e => tip_reply(e, tip, l) }) { mut v =>
+            v.text("t", from_left(name), text_of_size(mut v, FACE, if on { l.sel_fg } else { l.text }))
+            v.space()
+            if page != "" { v.text("p", page, text_of_size(mut v, 12.0, if on { l.sel_fg } else { l.muted })) }
+        }
+        if i > 0 { v.on_key(.Up, ui.Mods {}, .InfoStep { index: i - 1, id: list.index(i).child("o").child("press") }) }
+        if i + 1 < s.facts.outline.len() { v.on_key(.Down, ui.Mods {}, .InfoStep { index: i + 1, id: list.index(i + 2).child("o").child("press") }) }
+    }
+}
+
+/// A click copies the value. A colour runs over it as when text is selected, and its name says so for a moment.
+priv fn fact_row(s: State, mut v: ui.View<Msg>, i: u64, f: Fact, l: Look) {
+    let lines = in_lines(f.value, value_w(s, f))
+    let h = fact_h(s, f)
+    let on = s.fact_copied == .Some(i)
+    v.stack("f", ui.Box { w: .Fixed { pt: info_row_w(s) }, h: .Fixed { pt: h } }) { mut v =>
+        let k = swept(on, mut v)
+        act_on(mut v, "copy", .None, if on { "Copied" } else { "Copy ${f.name}, ${f.value}" }, .Plain, false, ui.Box { h: .Fixed { pt: h } }, ui.Style { radius: 6.0, hover_bg: .Some(l.soft), pad: ui.Insets.xy(ROW_PAD, FACT_PAD) }, .FactCopy { row: i }, true, { move e => tip_reply(e, "Copy", l) }) { mut v =>
+            v.row("n", ui.Box { w: .Fixed { pt: NAME_W }, h: .Fixed { pt: LINE_H }, align: .Center }) { mut v => v.text("t", if on { "Copied" } else { f.name.clone() }, text_of_size(mut v, FACE, if on { l.accent } else { l.muted })) }
+            v.col("v", ui.Box { h: .Hug }) { mut v =>
+                let wide: Vec<f32> = []
+                let all: f32 = 0.0
+                for x in lines { let w = v.measure_text(from_left(x), font(FACE)); wide.push(w); all += w }
+                // It fades away where it is.
+                let left = if on { all * k } else { all }
+                for n in 0..lines.len() {
+                    let w = std.f32.clamp(left, 0.0, wide[n])
+                    left -= wide[n]
+                    v.stack_ix(n, ui.Box { h: .Fixed { pt: LINE_H } }) { mut v =>
+                        if k > 0.0 && w > 0.0 { v.rect("lit", ui.Box { w: .Fixed { pt: w }, h: .Fill, style: v.style(ui.Style { bg: .Some(l.sel_bg), radius: 3.0, opacity: if on { 1.0 } else { std.f32.min(k, 1.0) } }) }) }
+                        v.row("t", ui.Box { h: .Fill, align: .Center }) { mut v => v.text("t", from_left(lines[n]), text_of_size(mut v, FACE, if on { l.sel_fg } else { l.text })) }
+                    }
+                }
+            }
+        }
+        if f.name == "Folder" {
+            v.row("open", ui.Box { h: .Fixed { pt: h }, justify: .End, pad: ui.Insets { top: 0.0, right: 2.0 } }) { mut v => icon_button(mut v, "reveal", "reveal", FINE, ui.Insets.xy(5.0, 5.0), "${in_folder(s)} (Ctrl+Shift+E)", false, l, .Reveal) }
+        }
+    }
+}

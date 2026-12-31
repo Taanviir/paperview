@@ -1,0 +1,66 @@
+namespace paperview
+
+priv fn book(chapters: u64) -> State {
+    let s = State { win_w: 1100.0, win_h: 760.0, path: "/d/book.pdf" }
+    for _ in 0..chapters { s.leaves.push(Leaf { w: 816.0, h: 1056.0 }); s.doc.pages.push(page.Page { w: 612.0, h: 792.0 }) }
+    send(mut s, .Info)
+    let found = Info { file: [Fact { name: "Type", value: "PDF" }, Fact { name: "Folder", value: "/home/someone/Documents/Books" }] }
+    for i in 0..chapters { found.outline.push(Lead { title: "Chapter ${i + 1}", depth: 0, page: i, down: 0.0 }) }
+    take_facts(mut s, move found)
+    s
+}
+
+priv fn seen(s: State, i: u64) -> bool { let y = 26.0 + i.to_f32() * 28.0; y >= s.info_scroll && y + 28.0 <= s.info_scroll + info_h(s) }
+
+test "the headings follow the page, both ways, and stay put when one is clicked" {
+    let s = book(900)
+    assert s.info_here == .Some(0) && s.info_scroll == 0.0
+    send(mut s, .Scroll { dy: 1000000000.0 })
+    let .Some(last) = s.info_here else { assert false; return }
+    assert last >= 898 && seen(s, last)
+    send(mut s, .Scroll { dy: -1000000000.0 })
+    assert s.info_here == .Some(0) && s.info_scroll == 0.0
+    send(mut s, .InfoScroll { dy: 2000.0 })
+    let was = s.info_scroll
+    assert was == 2000.0
+    send(mut s, .Scroll { dy: 3.0 })
+    assert s.info_scroll == was
+    send(mut s, .InfoGo { index: 75 })
+    assert s.info_here == .Some(75) && s.info_scroll == was
+}
+
+test "the headings scroll to the file's facts and no further" {
+    let s = book(400)
+    send(mut s, .InfoScroll { dy: 1000000.0 })
+    assert (s.info_scroll + info_h(s) - info_long(s)).abs() < 1.0
+    send(mut s, .InfoScroll { dy: -1000000.0 })
+    assert s.info_scroll == 0.0
+}
+
+test "another file starts its details at the top" {
+    let s = book(400)
+    send(mut s, .InfoScroll { dy: 900.0 })
+    s.path = "/d/other.pdf"
+    take_facts(mut s, Info { file: [Fact { name: "Type", value: "PDF" }] })
+    assert s.info_scroll == 0.0 && s.info_here.is_none()
+}
+
+test "a click on a value asks for a copy of all of it, and shows it for a moment" {
+    let s = book(3)
+    send(mut s, .FactCopy { row: 1 })
+    assert s.todo == [Todo.CopyFact { row: 1, text: "/home/someone/Documents/Books" }]
+    send(mut s, .FactCopy { row: 99 })
+    assert s.todo.len() == 1
+    s.fact_copied = .Some(1)
+    send(mut s, .FactDone)
+    assert s.fact_copied.is_none() && s.toast == ""
+}
+
+test "a path is parted between folders, and inside one only when it has to be" {
+    assert in_lines("/home/someone/Documents/Books", 110.0) == ["/home/someone/", "Documents/Books"]
+    assert in_lines("5 March 2024", 500.0) == ["5 March 2024"]
+    assert in_lines("", 100.0) == [""]
+    let long = in_lines("/a/${"m".repeat(60)}/b", 100.0)
+    assert long.len() > 3 && std.text.join(long, "") == "/a/${"m".repeat(60)}/b"
+    for x in long { assert said_wide(x, 13.0) <= 100.0 }
+}

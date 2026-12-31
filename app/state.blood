@@ -70,6 +70,8 @@ pub enum Todo {
     OpenUsual { path: str }
     RevealPath { path: str }
     CopyText { text: str }
+    /// The value in this row of the details, which shows it by itself.
+    CopyFact { row: u64, text: str }
     DragOut { paths: Vec<str> }
     Turn { by: u64 }
     Export
@@ -374,6 +376,11 @@ pub enum Msg {
     Present
     PresentStep { forward: bool }
     InfoGo { index: u64 }
+    InfoScroll { dy: f32 }
+    /// From a heading in the details to the next, which `id` is, with the keyboard.
+    InfoStep { index: u64, id: ui.Id }
+    FactCopy { row: u64 }
+    FactDone
     Hover { x: f32, y: f32 }
     /// A click with Shift, which selects from the last one to here.
     PointOn { x: f32, y: f32 }
@@ -587,6 +594,13 @@ pub struct State {
     pub gone_fonts: Vec<str> = []
     /// The file `facts` are about, as it was then.
     pub facts_for: str = ""
+    pub facts_path: str = ""
+    pub info_scroll: f32 = 0.0
+    /// The heading being read.
+    pub info_here: Option<u64> = .None
+    /// The row of the details that was just copied, and how many have been.
+    pub fact_copied: Option<u64> = .None
+    pub facts_copied: u64 = 0
     /// The link being pressed, until the mouse lets go of it.
     pub pressed: Option<str> = .None
     /// A Markdown file's headings, and its lines of code by page and height.
@@ -1006,6 +1020,7 @@ pub fn stay_inside(mut s: State) {
     let wide = content_w(s) - viewer_w(s)
     if s.scroll_x > wide { s.scroll_x = wide }
     if !(s.scroll_x > 0.0) { s.scroll_x = 0.0 }
+    follow_leads(mut s)
 }
 
 priv fn widest(s: State) -> f32 {
@@ -1636,11 +1651,14 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .NameTip { text, x, y, w, h } => s.tip = .Some(Tip { text: text.clone(), x: x, y: y, w: w, h: h })
         .TipOn => { if std.mem.take(mut s.tip) is .Some(t) { t.shown = !t.spent; s.tip = .Some(move t) } }
         .TipOff => s.tip = .None
-        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Pins => s.pins_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
+        .ThumbGrab { what } => s.thumb_from = match what { .Side => s.side_scroll, .Details => s.info_scroll, .Pins => s.pins_scroll, .Cards => match s.folder { .Some(f) => f.scroll, .None => 0.0 }, .Pack => match s.pack { .Some(p) => p.scroll, .None => 0.0 }, .Pages => match s.arrange { .Some(p) => p.scroll, .None => 0.0 }, .Sheet | .Across => { let (x, y) = slid_to(s); if what == .Sheet { y } else { x } } }
         .ThumbMove { what, dy } => {
             if what == .Side {
                 s.side_scroll = s.thumb_from + thumb_scroll(list_h(s), side_long(s), dy)
                 settle_side(mut s)
+            } else if what == .Details {
+                s.info_scroll = s.thumb_from + thumb_scroll(info_h(s), info_long(s), dy)
+                settle_info(mut s)
             } else if what == .Pins {
                 s.pins_scroll = s.thumb_from + thumb_scroll(pins_room(s), pins_long(s), dy)
                 settle_side(mut s)
@@ -1744,8 +1762,15 @@ priv fn act_on_msg(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let down = s.facts.outline[index].down
             if page >= s.leaves.len() { return }
             s.scroll = top_of(s, page) + down.to_f32() * shown_zoom(s) * 4.0 / 3.0 - rim(s)
+            // What was clicked stays under the mouse.
+            let was = s.info_scroll
             settle(mut s)
+            s.info_scroll = was
         }
+        .InfoScroll { dy } => { s.tip = .None; s.info_scroll += dy; settle_info(mut s) }
+        .InfoStep { index, id } => { show_lead(mut s, index, 0.0); cmds.focus(id) }
+        .FactCopy { row } => { let f = facts_of(s); if row < f.len() { s.todo.push(.CopyFact { row: row, text: f[row].value.clone() }) } }
+        .FactDone => s.fact_copied = .None
         .Hover { x, y } => {
             s.pointer = pointer_at(s, x, y)
             point_agents(mut s, x, y)
@@ -2339,7 +2364,7 @@ pub enum Coming { None, File { path: str, how: How = How {} }, Unpack { from: st
 pub enum Put { Window, Beside, Slide { page: u64, at: page.Link } }
 
 /// Whether this comes from time passing or the mouse moving, and not from something the user did.
-pub fn by_itself(m: Msg) -> bool { m is .Tick | .Tip { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
+pub fn by_itself(m: Msg) -> bool { m is .Tick | .FactDone | .Tip { .. } | .TipOn | .TipOff | .ToastDone | .KeepWork | .EditWatch | .Rest | .SideShow | .Hover { .. } | .Stir | .PadOver { .. } | .Resized { .. } || (match m { .Aside { act } => by_itself(act.get()), .Agents { ask } => ask is .Point { .. }, _ => false }) }
 
 /// A tooltip goes with the first click or key, and stays away until the mouse has left its button.
 /// The button may be gone by then, and would never say so.
