@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs Paperview on Linux, or updates it.
 #
-#   curl -fsSL https://taanviir.github.io/paperview/install.sh | sh
+#   curl -fsSL https://paperview.tanvirahmedanas.com/install.sh | sh
 #
 # It gets the newest version from GitHub, checks that it arrived whole, and installs it:
 #   - on Ubuntu, Debian and Mint, the .deb with apt
@@ -22,7 +22,7 @@ stop() {
 
 # Everything is in here, so that half a script does nothing.
 main() {
-  [ "$(uname -s)" = Linux ] || cannot "This is for Linux. For Windows, see https://taanviir.github.io/paperview/"
+  [ "$(uname -s)" = Linux ] || cannot "This is for Linux. For Windows, see https://paperview.tanvirahmedanas.com/"
   [ "$(uname -m)" = x86_64 ] || cannot "Paperview needs a 64-bit Intel or AMD computer. This one is $(uname -m)."
   libc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed 's/glibc 2\.//')
   [ "${libc:-0}" -ge 38 ] || cannot "This Linux is too old for Paperview. It needs Ubuntu 24.04, Debian 13, Fedora 39 or anything newer."

@@ -48,7 +48,7 @@ Package: paperview
 Version: $version
 Architecture: amd64
 Maintainer: Taanviir <Taanviir@users.noreply.github.com>
-Homepage: https://taanviir.github.io/paperview/
+Homepage: https://paperview.tanvirahmedanas.com/
 Section: office
 Priority: optional
 Installed-Size: $(du -sk "$out/tree" | cut -f1)
@@ -71,7 +71,7 @@ Version: $version
 Release: 1
 Summary: Opens documents, slides, spreadsheets, pictures and videos
 License: MIT
-URL: https://taanviir.github.io/paperview/
+URL: https://paperview.tanvirahmedanas.com/
 AutoReqProv: no
 Requires: glib2, gdk-pixbuf2, fontconfig, freetype, harfbuzz, fribidi, libxcb, libxkbcommon, libwayland-client, dbus-libs
 Recommends: vulkan-loader, mesa-vulkan-drivers, webkit2gtk4.1, gstreamer1-plugins-base, gstreamer1-plugins-good, gstreamer1-plugin-libav, xdg-desktop-portal, curl
