@@ -56,16 +56,17 @@ const MARKS = [, ["#d93a32", "<path d='M7.5 18.5c3-1.5 4.5-5 4.5-8.5 0 4 2 6 4.8
 const fileArt = (i) => `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g stroke="none"><path fill="${MARKS[i][0]}" d="M6 1.5h8.5L20.5 7.5V20a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 20V4A2.5 2.5 0 0 1 6 1.5z"/><path fill="#fff" fill-opacity=".45" d="M14.5 1.5v4a2 2 0 0 0 2 2h4z"/></g><g stroke="#fff" stroke-width="1.9">${MARKS[i][1]}</g></svg>`;
 const KINDS = [, ['PDF'], ['Word', 'document'], ['Excel', 'spreadsheet'], ['PowerPoint', 'slides'], ['Photo'], ['Video'], ['Notes']];
 const title = (i) => `<b>${KINDS[i].join(' ')}</b><i>›</i><span>${FILES[i][0]}</span>`;
-const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is what's inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
+// Under each example on a phone.
+const TELLS = ['', "Behind this page is what's inside the file. Paperview turns it into this.", 'Try it: sign with your finger', 'Try it: tap numbers to add them up', 'Try it: tap for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', ''];
 const glass = $('glass'), seen = $('seen');
 let now = { w: 80, h: 80, x: 0, y: 0 }, held = null, at0 = -1;
-let jump = null;
+let jump = null, landed = 0, more = 0;
 const near = (i) => Math.min(FILES.length - 1, Math.max(0, i));
 const aim = () => (jump ? jump.to : near(Math.round(scrollY / innerHeight)));
 // Moves by itself instead of the browser's smooth scrolling, which starts over with every repeat of a held key.
-function go(i) {
-  if (i === aim()) return;
-  if (!still) jump = { from: at0, to: i, since: performance.now() };
+function go(i, lasts = 420) {
+  if (i === aim()) { more = 0; return; }
+  if (still) landed = performance.now() + 200; else jump = { from: at0, to: i, since: performance.now(), lasts };
   scrollTo({ top: i * innerHeight, behavior: 'instant' });
 }
 const tabs = FILES.map(([name], i) => {
@@ -106,6 +107,29 @@ addEventListener('keydown', (e) => {
   // A held key goes on once the file it went to is there.
   if (!(e.repeat && jump)) go(near(aim() + by));
 });
+// The wheel turns one page at a time. Left to the browser, a wheel that's rolled on and on stopped between two pages,
+// was pulled back, and started over. Rolled on, it goes from page to page, a little faster.
+let rolled = 0, rolledAt = 0, turned = 0;
+addEventListener('wheel', (e) => {
+  if (phone || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  const by = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * [1, 33, innerHeight][e.deltaMode], t = performance.now();
+  // A page that's larger than the window scrolls by itself until its end.
+  const large = e.target.closest?.('.fit.large');
+  if (large && (by > 0 ? large.scrollTop + large.clientHeight < large.scrollHeight - 1 : large.scrollTop > 0)) return;
+  e.preventDefault();
+  if (!by) return;
+  const fresh = t - rolledAt > 150 || Math.sign(by) !== Math.sign(rolled || by);
+  rolledAt = t;
+  if (fresh) rolled = turned = 0;
+  const notch = Math.abs(e.deltaY) >= 80 || e.deltaMode > 0;
+  // What comes while a page is on its way isn't saved up, but for a turn of its own.
+  if (jump || t - landed < 70) { if (jump && fresh && notch) more = Math.sign(by) === -Math.sign(more) ? Math.sign(by) : Math.max(-3, Math.min(3, more + Math.sign(by))); rolled = 0; return; }
+  rolled += by;
+  // A touchpad goes on by itself after the fingers have left it, which shouldn't take two pages.
+  if (Math.abs(rolled) < (notch ? 1 : turned ? 450 : 30)) return;
+  go(near(aim() + Math.sign(rolled)), turned ? 300 : 420);
+  rolled = 0; turned++;
+}, { passive: false });
 glass.addEventListener('focusin', (e) => { if (phone) return; glass.scrollTop = 0; const s = e.target.closest('section'); if (s && e.target.matches(':focus-visible')) go([...seen.children].indexOf(s)); });
 const pages = [...seen.children];
 const FOOT = 62, HEAD = 58;
@@ -121,7 +145,7 @@ function frame(t) {
   // Two files at most show: the one that goes, and the one that comes in from the side.
   const p = Math.min(FILES.length - 1, Math.max(0, scrollY / H));
   let from = Math.floor(p), to = Math.ceil(p), part = p - from;
-  if (jump) { const j = Math.min(1, (t - jump.since) / 420); part = 1 - (1 - j) ** 3; ({ from, to } = jump); if (j === 1) jump = null; }
+  if (jump) { const j = Math.min(1, (t - jump.since) / jump.lasts); part = 1 - (1 - j) ** 3; ({ from, to } = jump); if (j === 1) { jump = null; landed = t; if (more) { const by = Math.sign(more); more -= by; go(near(to + by), 300); } } }
   if (part < .004) to = from; else if (part > .996) from = to;
   if (from === to) part = 0;
   const same = [W, H, from, to, part.toFixed(4), now.w.toFixed(1), now.h.toFixed(1), now.x.toFixed(1), now.y.toFixed(1)].join();
@@ -143,20 +167,18 @@ function frame(t) {
   document.body.classList.toggle('calm', i === 0); document.body.classList.toggle('last', i === FILES.length - 1);
   $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
   hush();
-  $('hint').textContent = HINTS[i];
   for (const all of [tabs, dots]) all.forEach((b, n) => b && (n === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
 }
 if (phone) stack(); else requestAnimationFrame(frame);
 
 // On a phone: a stretch of each file's code, and its window over it.
 function stack() {
-  HINTS.splice(0, HINTS.length, '', "Behind this page is what's inside the file. Paperview turns it into this.", 'Try it: sign with your finger', 'Try it: tap numbers to add them up', 'Try it: tap for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', '');
   pages.forEach((page, i) => {
     const card = document.createElement('section'), win = document.createElement('div');
     card.className = 'card'; win.className = 'win';
     if (tabs[i]) win.append(Object.assign(document.createElement('h2'), { className: 'name', innerHTML: title(i) }));
     page.className += ' page'; win.append(page);
-    if (HINTS[i]) win.append(Object.assign(document.createElement('p'), { className: 'tell', textContent: HINTS[i] }));
+    if (TELLS[i]) win.append(Object.assign(document.createElement('p'), { className: 'tell', textContent: TELLS[i] }));
     card.append(raws[i], win); document.querySelector('main').before(card);
   });
   glass.remove(); $('files').remove(); $('steps').remove(); $('raws').remove();
@@ -168,23 +190,34 @@ function stack() {
 // ---------- the files themselves ----------
 $('bars').innerHTML = Array.from({ length: 40 }, (_, i) => `<i style="width:${2 + ((i * 7 + 3) % 4)}px;margin-right:${2 + ((i * 5) % 3)}px"></i>`).join('');
 
+// Small notes beside what can be tried. Each goes once it has been.
+const notes = {};
+function note(name, host, text) { const n = notes[name] = document.createElement('div'); n.className = 'cue ' + name; n.textContent = text; host.append(n); }
+const tried = (name) => notes[name]?.classList.add('gone');
+if (!phone) { note('file', $('bars').closest('.fit'), 'The code behind is this same file'); note('sign', document.querySelector('.hire .rule'), 'Sign here'); note('next', $('slide'), 'Click for the next slide'); }
 const ink = $('ink'), g = ink.getContext('2d');
 let pen = null;
 const fit = () => { const k = devicePixelRatio || 1; ink.width = ink.offsetWidth * k; ink.height = ink.offsetHeight * k; g.scale(k, k); Object.assign(g, { lineWidth: 3.5, lineCap: 'round', lineJoin: 'round', strokeStyle: '#24418f' }); };
 const spot = (e) => { const r = ink.getBoundingClientRect(), k = ink.offsetWidth / r.width; return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k }; };
-ink.onpointerdown = (e) => { pen = spot(e); pen.m = pen; ink.setPointerCapture(e.pointerId); };
+ink.onpointerdown = (e) => { tried('sign'); pen = spot(e); pen.m = pen; ink.setPointerCapture(e.pointerId); };
 ink.onpointermove = (e) => { if (!pen) return; const n = spot(e), m = { x: (pen.x + n.x) / 2, y: (pen.y + n.y) / 2 }; g.beginPath(); g.moveTo(pen.m.x, pen.m.y); g.quadraticCurveTo(pen.x, pen.y, m.x, m.y); g.stroke(); pen = { ...n, m }; };
 ink.onpointerup = ink.onpointercancel = () => (pen = null);
 
 const ROWS = [['What', 'Who paid', 'Amount', 'Each'], ['Train, there and back', 'Mia', 108, 36], ['Cabin, two nights', 'Sam', 240, 80], ['Boat for the day', 'Leo', 90, 30], ['Food', 'Mia', 75, 25], ['Ice cream', 'Everyone', 27, 9]];
 $('grid').innerHTML = `<table><tr><th></th>${[...'ABCD'].map((c) => `<th>${c}</th>`).join('')}</tr>${ROWS.map((r, y) => `<tr><th>${y + 1}</th>${r.map((v) => `<td${typeof v === 'number' ? ' class="n"' : ''}>${v}</td>`).join('')}</tr>`).join('')}</table>`;
+if (!phone) {
+  const wrap = document.createElement('div'); wrap.className = 'spot';
+  wrap.append($('grid').firstElementChild); $('grid').append(wrap);
+  note('sum', wrap, 'Drag across the numbers');
+  notes.sum.setAttribute('role', 'status');
+}
 const cells = [...document.querySelectorAll('.n')]; let from = -1;
-const pick = (a, b) => { const [ax, ay, bx, by] = [a % 2, a >> 1, b % 2, b >> 1]; let s = 0; cells.forEach((c, i) => { const on = i % 2 >= Math.min(ax, bx) && i % 2 <= Math.max(ax, bx) && i >> 1 >= Math.min(ay, by) && i >> 1 <= Math.max(ay, by); c.classList.toggle('on', on); if (on) s += +c.textContent; }); $('hint').textContent = 'Total: ' + s; };
+const pick = (a, b) => { const [ax, ay, bx, by] = [a % 2, a >> 1, b % 2, b >> 1]; let s = 0; cells.forEach((c, i) => { const on = i % 2 >= Math.min(ax, bx) && i % 2 <= Math.max(ax, bx) && i >> 1 >= Math.min(ay, by) && i >> 1 <= Math.max(ay, by); c.classList.toggle('on', on); if (on) s += +c.textContent; }); if (!phone) notes.sum.textContent = 'Total: ' + s; };
 if (phone) $('grid').onclick = (e) => {
   if (!cells.includes(e.target)) return;
   e.target.classList.toggle('on');
   const on = cells.filter((c) => c.classList.contains('on'));
-  $('grid').closest('.win').querySelector('.tell').textContent = on.length ? 'Total: ' + on.reduce((n, c) => n + +c.textContent, 0) : HINTS[3];
+  $('grid').closest('.win').querySelector('.tell').textContent = on.length ? 'Total: ' + on.reduce((n, c) => n + +c.textContent, 0) : TELLS[3];
 };
 else $('grid').onpointerdown = (e) => { from = cells.indexOf(e.target); if (from >= 0) { e.preventDefault(); pick(from, from); } };
 $('grid').onpointerover = (e) => { const i = cells.indexOf(e.target); if (from >= 0 && i >= 0) pick(from, i); };
@@ -192,7 +225,7 @@ addEventListener('pointerup', () => (from = -1));
 
 const SLIDES = [['Ideas for Saturday', 'Vote before Friday'], ['If it is sunny', 'The boat, the waterfall, then the boat again'], ['If it rains', 'Board games, and Leo makes pancakes']]; let at = -1;
 const next = () => { at = (at + 1) % 3; $('slide').querySelector('h2').textContent = SLIDES[at][0]; $('slide').querySelector('p').textContent = SLIDES[at][1]; };
-next(); $('slide').onclick = next; $('slide').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); next(); } };
+next(); $('slide').onclick = () => { tried('next'); next(); }; $('slide').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('slide').onclick(); } };
 
 const paint = (c, t) => { const { width: w, height: h } = c.getBoundingClientRect(), k = Math.min(devicePixelRatio || 1, 2); if (!w) return; if (c.width !== Math.round(w * k) || c.height !== Math.round(h * k)) { c.width = Math.round(w * k); c.height = Math.round(h * k); } lake(c.getContext('2d'), c.width, c.height, t); };
 let run = 0, time = 0, last = 0;
@@ -218,6 +251,7 @@ const DO = {
     if (on) page.querySelector('[contenteditable]').focus({ preventScroll: true });
   }],
   mark: ['Sign', () => {
+    tried('sign');
     fit();
     const w = Math.min(ink.offsetWidth * .5, 340), x = ink.offsetWidth * .08, y = ink.offsetHeight * .9, h = Math.min(ink.offsetHeight * .6, 100);
     const at = (t) => [x + w * t + h * .22 * Math.sin(t * 27), y - h * (.34 + (.62 - .5 * t) * Math.sin(t * 27 + 1.1) * (.55 + .45 * Math.sin(t * 9 + 1.6)))];
