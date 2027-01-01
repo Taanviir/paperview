@@ -126,6 +126,8 @@ function frame(t) {
   const i = part < .5 ? from : to;
   if (i === at0) return;
   at0 = i;
+  // The first page says one thing. The tabs and the code come with the files.
+  document.body.classList.toggle('calm', i === 0);
   $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
   hush();
   $('hint').textContent = HINTS[i];
@@ -145,7 +147,7 @@ function stack() {
     card.append(raws[i], win); document.querySelector('main').before(card);
   });
   glass.remove(); $('files').remove(); $('steps').remove(); $('raws').remove();
-  document.querySelector('.types').insertAdjacentHTML('afterend', '<p>It runs on Windows and Linux computers, not on phones.</p>');
+  document.querySelector('.what').insertAdjacentHTML('afterend', '<p>It runs on Windows and Linux computers, not on phones.</p>');
   requestAnimationFrame(() => size());
 }
 
