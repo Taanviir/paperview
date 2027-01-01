@@ -1,4 +1,4 @@
-<a href="https://taanviir.github.io/paperview/"><picture>
+<a href="https://paperview.tanvirahmedanas.com/"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-black.png">
   <img src="docs/images/banner-paper.png" alt="Paperview opens files">
 </picture></a>
@@ -7,16 +7,16 @@ One free app for Word documents, PDFs, Excel spreadsheets, PowerPoint slides, ph
 
 **This is an alpha version.** Expect bugs, and keep a copy of any file you edit with it. If something goes wrong, [report it](https://github.com/Taanviir/paperview/issues/new/choose).
 
-[Try it on the website](https://taanviir.github.io/paperview/), or install it.
+[Try it on the website](https://paperview.tanvirahmedanas.com/), or install it.
 
 ## Install
 
-**Windows:** [download the installer](https://taanviir.github.io/paperview/#windows) and open it.
+**Windows:** [download the installer](https://paperview.tanvirahmedanas.com/#windows) and open it.
 
 **Linux:** open a terminal and run:
 
 ```sh
-curl -fsSL https://taanviir.github.io/paperview/install.sh | sh
+curl -fsSL https://paperview.tanvirahmedanas.com/install.sh | sh
 ```
 
 That gets the newest version from GitHub, checks that the download is complete, and installs it. You can [read it first](site/install.sh). [Installing](docs/installing.md) has the other ways, and how to remove it.
@@ -46,7 +46,7 @@ That gets the newest version from GitHub, checks that the download is complete, 
 
 ## What it doesn't do
 
-It doesn't edit Word or Excel files, and it doesn't open the old .doc and .ppt ones. Your files stay on your computer: [when it goes online](https://taanviir.github.io/paperview/privacy.html).
+It doesn't edit Word or Excel files, and it doesn't open the old .doc and .ppt ones. Your files stay on your computer: [when it goes online](https://paperview.tanvirahmedanas.com/privacy.html).
 
 ## How it's made
 
