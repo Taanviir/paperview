@@ -49,6 +49,10 @@ After the maintainer's yes:
 
 Installed copies with automatic updates get it within six hours. If it turns out to harm people, mark the version before as the latest one (`gh release edit vOLD --latest`), so that no one else gets it, and make a new version. Those who have it already don't go back. Never replace a file of a release that's out.
 
+## The site's address
+
+The site is at <https://paperview.tanvirahmedanas.com/>. GitHub Pages serves it. The maintainer's Cloudflare has a CNAME record `paperview` to `taanviir.github.io`, as **DNS only**: through Cloudflare's proxy, they'd see the visitors too. GitHub sends the address from before, `taanviir.github.io/paperview`, on to this one. Versions up to 0.12.2 and older guides use that one, so the record has to stay.
+
 ## Keep the map
 
 A crash report says where in the program it happened, as numbers. Only the map made by the very same build turns those into names, and building again can move things. The step above keeps it in `~/paperview-maps/`, where `build/where.py` looks. Without it, crash reports of that version can't be read any more, so the maintainer keeps a copy of that folder elsewhere too. Ask them for it if yours is missing.
