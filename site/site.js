@@ -139,7 +139,7 @@ function frame(t) {
   const i = part < .5 ? from : to;
   if (i === at0) return;
   at0 = i;
-  // The first page has the files to pick from. The tabs and the code come with them.
+  // The first page has the files to pick from. The tabs come with them, and the code gets clearer.
   document.body.classList.toggle('calm', i === 0); document.body.classList.toggle('last', i === FILES.length - 1);
   $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
   hush();
