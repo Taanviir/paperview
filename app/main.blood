@@ -2208,6 +2208,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
         // Said once, and after that only in Settings.
         if s.rival != "" && s.rival != kept.rival && s.toast == "" { s.toast = rival_text(s.rival) }
     }
+    if !looking { s.editors = find_editors(s.linux) }
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     for (face, spec) in lettering() { r.font(face, spec) }
@@ -2307,6 +2308,7 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
             s.calm = winshell.Host.is_still()
             // Files change while the user is elsewhere. Windows says nothing of those in WSL.
             s.git.again = true
+            if !looking { s.editors = find_editors(s.linux) }
             if winshell.in_wsl(s.tree.root).is_some() && s.press.is_none() { reread_tree(mut s) }
             if s.history && std.sys.Clock.wall().ns - looked_at > 600000000000 { looked_at = std.sys.Clock.wall().ns; let _ = versions.try_send(.Look { folders: s.pins.clone() }) }
         } }
@@ -2921,6 +2923,14 @@ priv fn window_loop(looking: bool, args: Vec<str>, stopped: Option<Stopped>, mov
                 // Paperview deletes its copy when it closes, and what was changed in the other program would go with it.
                 .OpenUsual { path } if is_copy(s, path) && kind_of(path) != .Web => ask_file(mut s, .Usual { of: path.clone() })
                 .OpenUsual { path } => { try { winshell.Host.open_with_default(path)? } catch { e => s.toast = e.text(base_name(path)) } }
+                .OpenIn { editor, dir } => {
+                    if editor < s.editors.len() {
+                        let there: Option<bool> = try std.sys.Fs.exists(dir)
+                        if there != .Some(true) { s.toast = "${base_name(dir)} is no longer there."; continue }
+                        let e = s.editors[editor]
+                        try { winshell.Host.start_with(e.exe, editor_args(e, dir))? } catch { x => s.toast = x.text(e.name) }
+                    }
+                }
                 .RevealPath { path } => { try { winshell.Host.reveal(came_from(s, path) ?? path)? } catch { e => s.toast = e.text(base_name(path)) } }
                 .CopyText { text } => { try { winshell.Host.set_clipboard_text(text)?; s.toast = "Copied." } catch { e => s.toast = e.text("the clipboard") } }
                 .StepAlone { forward } => {

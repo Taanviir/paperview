@@ -229,6 +229,17 @@ int32_t pv_lx_reveal(const uint8_t *s, size_t n) {
     return pv_lx_open((const uint8_t *)dir, strlen(dir), 1u);
 }
 
+// A program and what it's started with, each ending in a zero.
+int32_t pv_lx_start(const uint8_t *all, size_t n) {
+    char *argv[9] = { NULL };
+    size_t k = 0u;
+    if (n == 0u || all[n - 1u] != 0u || all[0] != '/') return EINVAL;
+    for (size_t at = 0u; at < n; at += strlen((const char *)all + at) + 1u) { if (k == 8u) return EINVAL; argv[k++] = (char *)(uintptr_t)(all + at); }
+    GError *e = NULL;
+    (void)g_spawn_async(NULL, argv, NULL, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL, &e);
+    return code_of(e);
+}
+
 int32_t pv_lx_trash(const uint8_t *s, size_t n) {
     g_autofree char *t = g_strndup((const char *)s, n);
     g_autoptr(GFile) f = g_file_new_for_path(t);
