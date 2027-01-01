@@ -895,6 +895,15 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
 static HHOOK g_making;
 static bool g_arrows_turned;
 
+// Windows' own pointers for this, which wheel mice came with: 32652 and on.
+static HCURSOR g_drift;
+void pv_shell_drift_pointer(uint32_t way) {
+    HCURSOR was = g_drift;
+    g_drift = way == 0u || way > 11u ? NULL : LoadCursorW(NULL, MAKEINTRESOURCEW(32651u + way));
+    if (g_drift != NULL) SetCursor(g_drift);
+    else if (was != NULL) SetCursor(LoadCursorW(NULL, IDC_ARROW));
+}
+
 void pv_shell_turn_arrows(uint32_t on) { g_arrows_turned = on != 0u; }
 
 static RECT g_type;
@@ -1081,6 +1090,7 @@ static LRESULT CALLBACK drop_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         add_press(w, PRESS_RIGHT, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
     }
+    if (msg == WM_SETCURSOR && g_drift != NULL && LOWORD(lp) == HTCLIENT) { SetCursor(g_drift); return TRUE; }
     if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONDBLCLK) {
         SetCapture(w);
         add_press(w, PRESS_MIDDLE, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));

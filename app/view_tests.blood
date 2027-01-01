@@ -424,3 +424,19 @@ test "a file with its name over it hears clicks and the wheel at its top" {
     w.input_with(mut s, .Wheel { x: 500.0, y: 500.0, dy: 7.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
     assert s.grip.is_none() && s.scroll > 0.0
 }
+
+test "the wheel scrolls the settings in a small window, and only there" {
+    for (high, moves) in [(420.0f32, true), (1000.0, false)] {
+        let s = State { win_w: 700.0, win_h: high, sidebar: false, installed: true, sheet: .Settings { news: false } }
+        let w = ui.Scene.open<Msg>(256, 700.0, high)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let list = ui.key("win").child("prefs").child("box")
+        let id = (if moves { list.child("list") } else { list }).child("all").child("look")
+        let .Some(was) = w.rect_of(id) else { assert false; return }
+        w.input_with(mut s, .Wheel { x: 350.0, y: high / 2.0, dy: 60.0 }, draw, { mut s, move m, move c => on(mut s, move m, mut c); move c })
+        for _ in 0..60u64 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw) }
+        let .Some(now) = w.rect_of(id) else { assert false; return }
+        assert (now.y < was.y) == moves
+    }
+}

@@ -41,6 +41,7 @@ int32_t pv_lx_place_set(const int32_t *in, size_t n);
 int32_t pv_lx_bar(const int32_t *bar, size_t n);
 int32_t pv_lx_frame(int32_t *out, size_t n);
 void pv_lx_arrows(uint32_t on);
+void pv_lx_drift_pointer(uint32_t way);
 void pv_lx_hide(void);
 int32_t pv_lx_icon(const uint8_t *rgba, size_t n, uint32_t side);
 

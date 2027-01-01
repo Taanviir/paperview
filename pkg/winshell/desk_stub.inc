@@ -28,6 +28,7 @@ int32_t pv_lx_place_set(const int32_t *o, size_t n) { (void)o; (void)n; return -
 int32_t pv_lx_bar(const int32_t *o, size_t n) { (void)o; (void)n; return -1; }
 int32_t pv_lx_frame(int32_t *o, size_t n) { (void)o; (void)n; return -1; }
 void pv_lx_arrows(uint32_t on) { (void)on; }
+void pv_lx_drift_pointer(uint32_t way) { (void)way; }
 void pv_lx_hide(void) {}
 int32_t pv_lx_icon(const uint8_t *s, size_t n, uint32_t side) { (void)s; (void)n; (void)side; return -1; }
 int32_t pv_lx_single(const uint8_t *a, size_t an, const uint8_t *b, size_t bn, uint32_t *f) { (void)a; (void)an; (void)b; (void)bn; (void)f; return -1; }

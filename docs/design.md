@@ -28,13 +28,17 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 - One filled button in a view. Cancel comes before the button that does it, and Enter never deletes.
 - A new part looks like what's beside it. Change one thing at a time, and look at it in light and dark, with long names, with nothing in it, and in a narrow window.
 - On the website: Paperview is an app, a file is named by its kind (Word document, Excel spreadsheet), and someone who has never heard of it has to understand each line. Try it with held keys, a short window and a phone before showing it.
+- Settings say what they do in plain sight, and what else they bring, such as starting with Windows. In tooltips that was missed.
 - It has to feel right, not only work: try small turns of the wheel, pinching, dragging and hovering.
 
 ## The website, and how Paperview shows itself
 
 The idea: a computer sees code, and Paperview shows what's in it. So the page is the code of a file, wall to wall, and the window over it has the file as people see it.
 
-- **Paperview opens files.** That's the line. Under it, the kinds of file in words everyone knows, and that you don't need Microsoft Office or an account.
+- The first page of the site is one line in ordinary type and the kinds of file as buttons with their coloured icons, in the window. A large bold headline felt out of place, and the kinds of file said twice was too much to take in. The tabs come with the first example. The code behind the window is fainter here than behind the examples, and the footer is solid over it. "faster than you can blink" is the punchline, and fades in a moment after the rest. A window that blinked like an eye was tried, and felt weird. Dots at the foot of the window show which page it is. Under the window, on the code, they belonged to nothing. There is one Download button, with Windows and Linux as tabs in its box, and the links are in the footer.
+- What can be tried in an example is said in a small dark note right beside it, which goes once it has been tried. Under the window's dots, and in its toolbar, it was out of place. Not in blue: that's for buttons.
+- On the site, a turn of the wheel is a page, and a wheel that's rolled goes from page to page. `site.js` does that itself, as the browser's own scrolling fought with stopping at each page.
+- **Paperview opens files… faster than you can blink.** That's the line at the top of the site. Opening a Word document, a sheet, slides or a short PDF took 0.21 to 0.26 seconds on the maintainer's PC with the app closed, and a blink takes 0.1 to 0.4. Measure again with `tools/speed-windows.sh` if opening gets slower. Under it, the kinds of file in words everyone knows, and that you don't need Microsoft Office or an account.
 - **Two looks, and no loud colours.** Paper `#ece9e2` in the light and black `#17171b` in the dark, for the website and the README. Shared links show the black one. Blue is only in the logo and the one button. The rest of each set is at the top of `site/style.css`. A colour for each kind of file was tried and was a rainbow, and a page all in blue was too loud.
 - **The letters** are Figtree, bold and close together when large. Code is in the system's monospace.
 - **The window stays still** while files go by inside it, and what's in it works: sign, add up, tick.

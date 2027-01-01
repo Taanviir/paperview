@@ -547,7 +547,7 @@ extern uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t ca
 extern uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len);
 
 static struct {
-    uint64_t host; char *way; bool moving;
+    uint64_t host; char *way; bool moving; uint32_t drift;
     xcb_connection_t *c;
     xcb_window_t w, root;
     int32_t bar[16];
@@ -637,9 +637,9 @@ static void grab(int how, const xcb_button_press_event_t *b) {
 }
 static void toggle_max(void) { tell_wm(A_state, 2u, A_max_v, A_max_h, 1u, 0u); }
 
-// The desktop's cursors for the edges, from the font every X server has.
+// The desktop's cursors for the edges, and then for the ways the middle button scrolls, from the font every X server has.
 static void edge_cursor(int e) {
-    static const uint16_t all[8] = { 134, 138, 136, 96, 14, 16, 12, 70 };
+    static const uint16_t all[19] = { 134, 138, 136, 96, 14, 16, 12, 70, 116, 108, 52, 114, 106, 110, 112, 134, 136, 12, 14 };
     if (e == g.edge) return;
     g.edge = e;
     xcb_cursor_t cur = XCB_CURSOR_NONE;
@@ -732,7 +732,7 @@ bool pv_lx_event(xcb_connection_t *c, xcb_window_t w, xcb_window_t root, xcb_gen
         bool free_hand = (m->state & XCB_BUTTON_MASK_1) == 0u;
         int at = bar_at(m->event_x, m->event_y), e = free_hand ? edge_at(m->event_x, m->event_y) : -1;
         g.hot = at > 0 && e < 0 && (free_hand || g.held == at) ? at : 0;
-        edge_cursor(e);
+        edge_cursor(g.drift > 0u ? 7 + (int)g.drift : e);
         return g.held != 0;
     }
     if (type == XCB_LEAVE_NOTIFY) { g.hot = 0; return false; }
@@ -822,6 +822,7 @@ int32_t pv_lx_frame(int32_t *out, size_t n) {
     return 0;
 }
 
+void pv_lx_drift_pointer(uint32_t way) { g.drift = way > 11u ? 0u : way; if (g.w != 0u) edge_cursor(g.drift > 0u ? 7 + (int)g.drift : -1); }
 void pv_lx_arrows(uint32_t on) { g.arrows = on != 0u; }
 void pv_lx_hide(void) { g_guard.hidden = true; if (g.w != 0u) { xcb_unmap_window(g.c, g.w); xcb_flush(g.c); } }
 
