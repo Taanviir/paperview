@@ -133,7 +133,7 @@ function frame(t) {
   if (i === at0) return;
   at0 = i;
   // The first page has the files to pick from. The tabs and the code come with them.
-  document.body.classList.toggle('calm', i === 0);
+  document.body.classList.toggle('calm', i === 0); document.body.classList.toggle('last', i === FILES.length - 1);
   $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
   hush();
   $('hint').textContent = HINTS[i];
@@ -254,10 +254,18 @@ $('list').addEventListener('click', (e) => { if (e.target.isContentEditable) e.p
 
 // ---------- getting it ----------
 const linux = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
-const show = (e, id) => { e?.preventDefault(); $(id).showModal(); };
-for (const a of document.querySelectorAll('[data-linux]')) a.onclick = (e) => show(e, 'linux');
-for (const a of document.querySelectorAll('[data-get]')) { if (linux) { a.textContent = 'Download for Linux'; a.href = '#linux'; } a.onclick = (e) => show(e, linux ? 'linux' : 'windows'); }
-if (linux) for (const a of document.querySelectorAll('[data-linux]')) { a.textContent = 'Download for Windows'; a.href = '#windows'; a.onclick = (e) => show(e, 'windows'); }
+const SYSTEMS = ['windows', 'linux'];
+function choose(name) {
+  for (const s of SYSTEMS) { const on = s === name, tab = $(s + '-tab'); tab.setAttribute('aria-selected', on); tab.tabIndex = on ? 0 : -1; $(s + '-box').classList.toggle('on', on); $(s + '-box').inert = !on; }
+  $('start').classList.toggle('away', name !== 'windows');
+}
+for (const s of SYSTEMS) {
+  $(s + '-tab').onclick = () => choose(s);
+  $(s + '-tab').onkeydown = (e) => { if (/^Arrow(Left|Right)$/.test(e.key)) { const to = SYSTEMS.find((x) => x !== s); choose(to); $(to + '-tab').focus(); } };
+}
+const show = (e, name) => { e?.preventDefault(); choose(name); $('get').showModal(); $(name + '-tab').focus(); };
+choose(linux ? 'linux' : 'windows');
+for (const a of document.querySelectorAll('[data-get]')) a.onclick = (e) => show(e, linux ? 'linux' : 'windows');
 // It doesn't run on a phone, so the page goes to a computer instead.
 if (phone && !/Windows|X11|CrOS/.test(navigator.userAgent)) for (const a of document.querySelectorAll('[data-get]')) {
   a.textContent = 'Send to my computer'; a.href = location.pathname; a.setAttribute('role', 'button');
@@ -269,9 +277,9 @@ if (phone && !/Windows|X11|CrOS/.test(navigator.userAgent)) for (const a of docu
   };
 }
 // Nothing is downloaded before this. The box stays, as it says what to do next.
-const what = $('windows-what').innerHTML, quiet = $('windows').querySelector('.quiet');
-$('start').onclick = () => { $('windows-title').textContent = 'Paperview is downloading'; $('windows-what').innerHTML = 'Open <b>Paperview-Setup.exe</b> when it has arrived.'; $('start').hidden = true; quiet.textContent = 'Close'; };
-$('windows').onclose = () => { $('windows-title').textContent = 'Paperview for Windows'; $('windows-what').innerHTML = what; $('start').hidden = false; quiet.textContent = 'Cancel'; };
+const what = $('windows-what').innerHTML;
+$('start').onclick = () => { $('get-title').textContent = 'Paperview is downloading'; $('windows-what').innerHTML = 'Open <b>Paperview-Setup.exe</b> when it has arrived.'; $('start').classList.add('away'); };
+$('get').onclose = () => { $('get-title').textContent = 'Download Paperview'; $('windows-what').innerHTML = what; };
 // The README leads straight to a box.
 if (['#windows', '#linux'].includes(location.hash)) show(null, location.hash.slice(1));
 // Browsers that don't know closedby yet.
