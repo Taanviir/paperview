@@ -86,6 +86,13 @@ FILES.forEach((f, i) => {
 $('bar').onpointerdown = (e) => { held = { x: e.clientX - now.x, y: e.clientY - now.y }; $('bar').setPointerCapture(e.pointerId); };
 $('bar').onpointermove = (e) => { if (held) { now.x = e.clientX - held.x; now.y = e.clientY - held.y; } };
 $('bar').onpointerup = $('bar').onpointercancel = () => (held = null);
+const dots = FILES.map(([name], i) => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.ariaLabel = KINDS[i] ? KINDS[i].join(' ') : i ? 'Download' : 'Start';
+  b.onclick = () => go(i);
+  $('dots').append(b);
+  return b;
+});
 const KEYS = { ArrowDown: 1, ArrowRight: 1, PageDown: 1, ArrowUp: -1, ArrowLeft: -1, PageUp: -1, Home: -99, End: 99 };
 addEventListener('keydown', (e) => {
   if (phone || e.target.isContentEditable || document.querySelector('dialog[open]')) return;
@@ -102,7 +109,7 @@ addEventListener('keydown', (e) => {
 glass.addEventListener('focusin', (e) => { if (phone) return; glass.scrollTop = 0; const s = e.target.closest('section'); if (s && e.target.matches(':focus-visible')) go([...seen.children].indexOf(s)); });
 const pages = [...seen.children];
 const FOOT = 62, HEAD = 58;
-const goal = () => { const w = Math.min(1200, innerWidth * .82); return { w, h: Math.min(w * .6, innerHeight - HEAD - FOOT - 44) }; };
+const goal = () => { const w = Math.min(1200, innerWidth * .82); return { w, h: Math.min(w * .6, innerHeight - HEAD - FOOT - 76) }; };
 let told = '', drawn = '', then = 0;
 function frame(t) {
   requestAnimationFrame(frame);
@@ -110,7 +117,7 @@ function frame(t) {
   then = t;
   now.w += (w - now.w) * k; now.h += (h - now.h) * k;
   if (!held) { now.x += (0 - now.x) * k; now.y += (0 - now.y) * k; }
-  if (told !== w + ',' + h) { told = w + ',' + h; glass.style.setProperty('--w', w + 'px'); glass.style.setProperty('--h', h + 'px'); requestAnimationFrame(size); }
+  if (told !== w + ',' + h) { told = w + ',' + h; glass.style.setProperty('--w', w + 'px'); glass.style.setProperty('--h', h + 'px'); $('dots').style.top = (HEAD + H - FOOT + h) / 2 + Math.min(30, (H - HEAD - FOOT - h) / 3.2) - 12 + 'px'; requestAnimationFrame(size); }
   // Two files at most show: the one that goes, and the one that comes in from the side.
   const p = Math.min(FILES.length - 1, Math.max(0, scrollY / H));
   let from = Math.floor(p), to = Math.ceil(p), part = p - from;
@@ -137,7 +144,7 @@ function frame(t) {
   $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
   hush();
   $('hint').textContent = HINTS[i];
-  tabs.forEach((b, n) => b && (n === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
+  for (const all of [tabs, dots]) all.forEach((b, n) => b && (n === i ? b.setAttribute('aria-current', 'true') : b.removeAttribute('aria-current')));
 }
 if (phone) stack(); else requestAnimationFrame(frame);
 
@@ -152,7 +159,7 @@ function stack() {
     if (HINTS[i]) win.append(Object.assign(document.createElement('p'), { className: 'tell', textContent: HINTS[i] }));
     card.append(raws[i], win); document.querySelector('main').before(card);
   });
-  glass.remove(); $('files').remove(); $('steps').remove(); $('raws').remove();
+  glass.remove(); $('files').remove(); $('dots').remove(); $('steps').remove(); $('raws').remove();
   document.querySelector('.what').textContent = 'Tap a file to open it.';
   $('kinds').insertAdjacentHTML('afterend', '<p class="where">Paperview runs on Windows and Linux computers, not on phones.</p>');
   requestAnimationFrame(() => size());
