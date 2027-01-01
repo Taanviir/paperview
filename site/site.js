@@ -76,7 +76,13 @@ const tabs = FILES.map(([name], i) => {
   $('files').append(b);
   return b;
 });
-$('begin').onclick = () => (phone ? document.querySelectorAll('.card')[1].scrollIntoView({ behavior: still ? 'auto' : 'smooth' }) : go(1));
+FILES.forEach((f, i) => {
+  if (!KINDS[i]) return;
+  const b = document.createElement('button');
+  b.type = 'button'; b.innerHTML = `${fileArt(i)}<span>${KINDS[i][0]}</span>`;
+  b.onclick = () => (phone ? document.querySelectorAll('.card')[i].scrollIntoView({ behavior: still ? 'auto' : 'smooth' }) : go(i));
+  $('kinds').append(b);
+});
 $('bar').onpointerdown = (e) => { held = { x: e.clientX - now.x, y: e.clientY - now.y }; $('bar').setPointerCapture(e.pointerId); };
 $('bar').onpointermove = (e) => { if (held) { now.x = e.clientX - held.x; now.y = e.clientY - held.y; } };
 $('bar').onpointerup = $('bar').onpointercancel = () => (held = null);
@@ -126,7 +132,7 @@ function frame(t) {
   const i = part < .5 ? from : to;
   if (i === at0) return;
   at0 = i;
-  // The first page says one thing. The tabs and the code come with the files.
+  // The first page has the files to pick from. The tabs and the code come with them.
   document.body.classList.toggle('calm', i === 0);
   $('bar').innerHTML = `<div class="box">${art('search')}${KINDS[i] ? title(i) : '<b>Paperview</b>'}</div><div class="keys" aria-hidden="true">${art('least')}${art('most')}${art('shut')}</div>`;
   hush();
@@ -147,7 +153,8 @@ function stack() {
     card.append(raws[i], win); document.querySelector('main').before(card);
   });
   glass.remove(); $('files').remove(); $('steps').remove(); $('raws').remove();
-  document.querySelector('.what').insertAdjacentHTML('afterend', '<p>It runs on Windows and Linux computers, not on phones.</p>');
+  document.querySelector('.what').textContent = 'Tap a file to open it.';
+  $('kinds').insertAdjacentHTML('afterend', '<p class="where">Paperview runs on Windows and Linux computers, not on phones.</p>');
   requestAnimationFrame(() => size());
 }
 

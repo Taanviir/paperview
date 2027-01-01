@@ -35,7 +35,7 @@ Anyone who uses files, and is tired of a separate paid app for each kind. Agents
 
 The idea: a computer sees code, and Paperview shows what's in it. So the page is the code of a file, wall to wall, and the window over it has the file as people see it.
 
-- The first page of the site says one thing: the headline in one size, one sentence and one button, in the window. The tabs and the file's code come with the first example. All at once, with the kinds of file said twice, was too much to take in.
+- The first page of the site is one line in ordinary type and the kinds of file as buttons with their coloured icons, in the window. A large bold headline felt out of place, and the kinds of file said twice was too much to take in. The tabs and the file's code come with the first example.
 - **Paperview opens files… faster than you can blink.** That's the line at the top of the site. Opening a Word document, a sheet, slides or a short PDF took 0.21 to 0.26 seconds on the maintainer's PC with the app closed, and a blink takes 0.1 to 0.4. Measure again with `tools/speed-windows.sh` if opening gets slower. Under it, the kinds of file in words everyone knows, and that you don't need Microsoft Office or an account.
 - **Two looks, and no loud colours.** Paper `#ece9e2` in the light and black `#17171b` in the dark, for the website and the README. Shared links show the black one. Blue is only in the logo and the one button. The rest of each set is at the top of `site/style.css`. A colour for each kind of file was tried and was a rainbow, and a page all in blue was too loud.
 - **The letters** are Figtree, bold and close together when large. Code is in the system's monospace.
