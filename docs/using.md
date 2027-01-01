@@ -68,7 +68,7 @@ Switch on **Quick look** in Settings (Ctrl+,). Then select a file in File Explor
 - A web page shows as its code.
 - PowerToys' Peek, QuickLook and Seer can open on Space too. Then both windows show, or only the other app's. Paperview says so once, and in Settings until one of them is off.
 
-For this, a part of Paperview starts with Windows and stays running. It can't see what you type: While you're in a list of files, Windows tells it about Space and Esc, and about the left and right arrows when the file has pages. While a file shows, it also gets Ctrl+F, to look in that file. It gets no other keys. Switching Quick look off ends it.
+For this, a part of Paperview starts with Windows and stays running. It can't see what you type: While you're in a list of files, Windows tells it about Space and Esc, and about the left and right arrows when the file has pages. While a file shows, it also gets Ctrl+F, to look in that file. It gets no other keys. Switching Quick look off ends it, and takes it out of what starts with Windows.
 
 ## The window
 
