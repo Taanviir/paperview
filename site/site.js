@@ -56,7 +56,7 @@ const MARKS = [, ["#d93a32", "<path d='M7.5 18.5c3-1.5 4.5-5 4.5-8.5 0 4 2 6 4.8
 const fileArt = (i) => `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><g stroke="none"><path fill="${MARKS[i][0]}" d="M6 1.5h8.5L20.5 7.5V20a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 20V4A2.5 2.5 0 0 1 6 1.5z"/><path fill="#fff" fill-opacity=".45" d="M14.5 1.5v4a2 2 0 0 0 2 2h4z"/></g><g stroke="#fff" stroke-width="1.9">${MARKS[i][1]}</g></svg>`;
 const KINDS = [, ['PDF'], ['Word', 'document'], ['Excel', 'spreadsheet'], ['PowerPoint', 'slides'], ['Photo'], ['Video'], ['Notes']];
 const title = (i) => `<b>${KINDS[i].join(' ')}</b><i>›</i><span>${FILES[i][0]}</span>`;
-const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is what's inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
+const HINTS = ['', 'The code behind is this same file', 'Try it: sign on the line', 'Try it: drag across the numbers', 'Try it: click for the next slide', 'Photos from an iPhone open too', '', 'Try it: tick what you have packed', ''];
 const glass = $('glass'), seen = $('seen');
 let now = { w: 80, h: 80, x: 0, y: 0 }, held = null, at0 = -1;
 let jump = null, landed = 0, more = 0;
