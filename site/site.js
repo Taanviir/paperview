@@ -59,13 +59,13 @@ const title = (i) => `<b>${KINDS[i].join(' ')}</b><i>›</i><span>${FILES[i][0]}
 const HINTS = ['Scroll down, or pick a kind of file below', "Behind this window is what's inside the file. Paperview turns it into this page.", 'Try it: sign on the line', 'Try it: drag across the numbers to add them up', 'Try it: click for the next slide', 'Photos from an iPhone open too', 'Try it: press Play', 'Try it: tick what you have packed', 'For Windows and Linux'];
 const glass = $('glass'), seen = $('seen');
 let now = { w: 80, h: 80, x: 0, y: 0 }, held = null, at0 = -1;
-let jump = null;
+let jump = null, landed = 0, more = 0;
 const near = (i) => Math.min(FILES.length - 1, Math.max(0, i));
 const aim = () => (jump ? jump.to : near(Math.round(scrollY / innerHeight)));
 // Moves by itself instead of the browser's smooth scrolling, which starts over with every repeat of a held key.
-function go(i) {
-  if (i === aim()) return;
-  if (!still) jump = { from: at0, to: i, since: performance.now() };
+function go(i, lasts = 420) {
+  if (i === aim()) { more = 0; return; }
+  if (still) landed = performance.now() + 200; else jump = { from: at0, to: i, since: performance.now(), lasts };
   scrollTo({ top: i * innerHeight, behavior: 'instant' });
 }
 const tabs = FILES.map(([name], i) => {
@@ -106,6 +106,29 @@ addEventListener('keydown', (e) => {
   // A held key goes on once the file it went to is there.
   if (!(e.repeat && jump)) go(near(aim() + by));
 });
+// The wheel turns one page at a time. Left to the browser, a wheel that's rolled on and on stopped between two pages,
+// was pulled back, and started over. Rolled on, it goes from page to page, a little faster.
+let rolled = 0, rolledAt = 0, turned = 0;
+addEventListener('wheel', (e) => {
+  if (phone || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]')) return;
+  const by = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * [1, 33, innerHeight][e.deltaMode], t = performance.now();
+  // A page that's larger than the window scrolls by itself until its end.
+  const large = e.target.closest?.('.fit.large');
+  if (large && (by > 0 ? large.scrollTop + large.clientHeight < large.scrollHeight - 1 : large.scrollTop > 0)) return;
+  e.preventDefault();
+  if (!by) return;
+  const fresh = t - rolledAt > 150 || Math.sign(by) !== Math.sign(rolled || by);
+  rolledAt = t;
+  if (fresh) rolled = turned = 0;
+  const notch = Math.abs(e.deltaY) >= 80 || e.deltaMode > 0;
+  // What comes while a page is on its way isn't saved up, but for a turn of its own.
+  if (jump || t - landed < 70) { if (jump && fresh && notch) more = Math.sign(by) === -Math.sign(more) ? Math.sign(by) : Math.max(-3, Math.min(3, more + Math.sign(by))); rolled = 0; return; }
+  rolled += by;
+  // A touchpad goes on by itself after the fingers have left it, which shouldn't take two pages.
+  if (Math.abs(rolled) < (notch ? 1 : turned ? 450 : 30)) return;
+  go(near(aim() + Math.sign(rolled)), turned ? 300 : 420);
+  rolled = 0; turned++;
+}, { passive: false });
 glass.addEventListener('focusin', (e) => { if (phone) return; glass.scrollTop = 0; const s = e.target.closest('section'); if (s && e.target.matches(':focus-visible')) go([...seen.children].indexOf(s)); });
 const pages = [...seen.children];
 const FOOT = 62, HEAD = 58;
@@ -121,7 +144,7 @@ function frame(t) {
   // Two files at most show: the one that goes, and the one that comes in from the side.
   const p = Math.min(FILES.length - 1, Math.max(0, scrollY / H));
   let from = Math.floor(p), to = Math.ceil(p), part = p - from;
-  if (jump) { const j = Math.min(1, (t - jump.since) / 420); part = 1 - (1 - j) ** 3; ({ from, to } = jump); if (j === 1) jump = null; }
+  if (jump) { const j = Math.min(1, (t - jump.since) / jump.lasts); part = 1 - (1 - j) ** 3; ({ from, to } = jump); if (j === 1) { jump = null; landed = t; if (more) { const by = Math.sign(more); more -= by; go(near(to + by), 300); } } }
   if (part < .004) to = from; else if (part > .996) from = to;
   if (from === to) part = 0;
   const same = [W, H, from, to, part.toFixed(4), now.w.toFixed(1), now.h.toFixed(1), now.x.toFixed(1), now.y.toFixed(1)].join();
