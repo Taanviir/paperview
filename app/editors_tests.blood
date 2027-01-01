@@ -1,0 +1,26 @@
+namespace paperview
+
+priv fn code_app(name: str, far: FarWay) -> CodeApp { CodeApp { name: name.clone(), exe: "C:\\e.exe", far: far } }
+
+test "a folder in WSL opens over the editor's own way in" {
+    let dir = "\\\\wsl.localhost\\Ubuntu\\home\\me\\my app#1"
+    assert editor_args(code_app("Zed", .Flag), dir) == ["--wsl", "Ubuntu", "/home/me/my app#1"]
+    assert editor_args(code_app("VS Code", .Uri), dir) == ["--folder-uri", "vscode-remote://wsl+Ubuntu/home/me/my%20app%231"]
+    assert editor_args(code_app("Sublime Text", .Plain), dir) == [dir]
+    for far in [FarWay.Flag, FarWay.Uri, FarWay.Plain] { assert editor_args(code_app("x", far), "C:\\work\\a b") == ["C:\\work\\a b"] }
+    assert editor_args(code_app("Kate", .Plain), "/home/me/a") == ["/home/me/a"]
+}
+
+test "any folder offers the editors that are there, and a file doesn't" {
+    let s = State { win_w: 1000.0, win_h: 800.0 }
+    s.editors.push(code_app("Zed", .Flag))
+    s.editors.push(code_app("VS Code", .Uri))
+    for at in [Under.Cards, Under.Name, Under.Within, Under.Row { i: 0 }, Under.Pin { i: 0 }] {
+        let names: Vec<str> = [e.label.clone() for e in file_menu(s, at, "/d/app", true)]
+        assert names.contains("Open in Zed") && names.contains("Open in VS Code")
+    }
+    for e in file_menu(s, .Row { i: 0 }, "/d/a.rs", false) { assert !e.label.starts_with("Open in Zed") }
+    let c = ui.Cmds<Msg>.new()
+    on(mut s, .OpenIn { editor: 1, dir: "/d/app" }, mut c)
+    assert s.todo.len() == 1
+}

@@ -1,0 +1,70 @@
+/// The code editors on this computer, which a folder can be opened in.
+namespace paperview
+
+/// How one is told of a folder inside WSL, so that it runs its tools in there. Plain ones read it over the bridge.
+@derive(Copy, Eq)
+pub enum FarWay { Plain, Uri, Flag }
+
+pub struct CodeApp { pub name: str, pub exe: str, pub far: FarWay }
+
+/// The names, and where each is below the folder for programs.
+priv const ON_WINDOWS: [(str, str, FarWay); 6] = [
+    ("VS Code", "Microsoft VS Code\\Code.exe", .Uri),
+    ("Cursor", "cursor\\Cursor.exe", .Uri),
+    ("Windsurf", "Windsurf\\Windsurf.exe", .Uri),
+    ("Zed", "Zed\\Zed.exe", .Flag),
+    ("VSCodium", "VSCodium\\VSCodium.exe", .Plain),
+    ("Sublime Text", "Sublime Text\\sublime_text.exe", .Plain),
+]
+
+/// The commands, with Flatpak's. `zed` by itself can be a part of the ZFS file system.
+priv const ON_LINUX: [(str, str); 12] = [
+    ("VS Code", "code"), ("VS Code", "com.visualstudio.code"), ("Cursor", "cursor"), ("Windsurf", "windsurf"), ("Zed", ".local/bin/zed"), ("Zed", "zeditor"), ("Zed", "dev.zed.Zed"),
+    ("VSCodium", "codium"), ("VSCodium", "com.vscodium.codium"), ("Sublime Text", "subl"), ("Sublime Text", "com.sublimetext.three"), ("Kate", "kate"),
+]
+
+priv fn app_is_at(path: str) -> bool needs { std.sys.Fs } { let there: Option<bool> = try std.sys.Fs.exists(path); there == .Some(true) }
+
+pub fn find_editors(linux: bool) -> Vec<CodeApp> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<CodeApp> = []
+    if linux {
+        let home = std.sys.Env.var("HOME") ?? ""
+        let dirs: Vec<str> = [d.clone() for d in (std.sys.Env.var("PATH") ?? "").split(":") if d.starts_with("/")]
+        for d in [join(home, ".local/bin"), "/snap/bin", "/var/lib/flatpak/exports/bin", join(home, ".local/share/flatpak/exports/bin")] { dirs.push(d.clone()) }
+        for (name, command) in ON_LINUX {
+            if out.any({ e => e.name == name }) { continue }
+            let at: Vec<str> = if command.contains("/") { [join(home, command)] } else { [join(d, command) for d in dirs] }
+            for p in at { if app_is_at(p) { out.push(CodeApp { name: name.clone(), exe: p.clone(), far: .Plain }); break } }
+        }
+        return out
+    }
+    let places: Vec<str> = []
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(d) { places.push(join(d, "Programs")) }
+    if std.sys.Env.var("ProgramFiles") is .Some(d) { places.push(d.clone()) }
+    for (name, below, far) in ON_WINDOWS {
+        for d in places { let p = join(d, below); if app_is_at(p) { out.push(CodeApp { name: name.clone(), exe: p, far: far }); break } }
+    }
+    out
+}
+
+/// What an editor is started with to open a folder.
+pub fn editor_args(e: CodeApp, dir: str) -> Vec<str> {
+    let .Some((distro, inside)) = winshell.in_wsl(dir) else { return [dir.clone()] }
+    match e.far {
+        .Plain => [dir.clone()]
+        .Flag => ["--wsl", distro, inside]
+        .Uri => ["--folder-uri", "vscode-remote://wsl+${in_uri(distro)}${in_uri(inside)}"]
+    }
+}
+
+priv fn in_uri(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' { out.push(s[i..i + 1]) }
+        else { out.push("%"); out.push(HEX[(b / 16).to_u64()]); out.push(HEX[(b % 16).to_u64()]) }
+    }
+    out
+}
+
+priv const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]

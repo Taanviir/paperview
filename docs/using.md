@@ -112,6 +112,8 @@ Click the page number, or press Ctrl+Shift+O, for the file's **Outline**: its he
 
 Ctrl+G shows the open file's folder as large icons, with previews of pictures, PDFs, documents, slides, spreadsheets and text. Folders come first. Press it again to go back to the file. Alt+↑ goes up a folder. **Open in the sidebar** puts the folder you're looking at in the sidebar.
 
+Right-click any folder, in the list, among the icons or pinned, to open it in a code editor. The menu has the ones you have installed: VS Code, Cursor, Windsurf, Zed, VSCodium or Sublime Text, and Kate on Linux. VS Code, Cursor, Windsurf and Zed open folders in WSL over their own connection to it. VS Code and Cursor need their WSL extension for that.
+
 ## Moving, renaming and deleting
 
 These work in the sidebar and among the large icons. Ctrl+click and Shift+click pick several files.
