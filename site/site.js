@@ -109,7 +109,7 @@ addEventListener('keydown', (e) => {
 glass.addEventListener('focusin', (e) => { if (phone) return; glass.scrollTop = 0; const s = e.target.closest('section'); if (s && e.target.matches(':focus-visible')) go([...seen.children].indexOf(s)); });
 const pages = [...seen.children];
 const FOOT = 62, HEAD = 58;
-const goal = () => { const w = Math.min(1200, innerWidth * .82); return { w, h: Math.min(w * .6, innerHeight - HEAD - FOOT - 76) }; };
+const goal = () => { const w = Math.min(1200, innerWidth * .82); return { w, h: Math.min(w * .6, innerHeight - HEAD - FOOT - 44) }; };
 let told = '', drawn = '', then = 0;
 function frame(t) {
   requestAnimationFrame(frame);
@@ -117,7 +117,7 @@ function frame(t) {
   then = t;
   now.w += (w - now.w) * k; now.h += (h - now.h) * k;
   if (!held) { now.x += (0 - now.x) * k; now.y += (0 - now.y) * k; }
-  if (told !== w + ',' + h) { told = w + ',' + h; glass.style.setProperty('--w', w + 'px'); glass.style.setProperty('--h', h + 'px'); $('dots').style.top = (HEAD + H - FOOT + h) / 2 + Math.min(30, (H - HEAD - FOOT - h) / 3.2) - 12 + 'px'; requestAnimationFrame(size); }
+  if (told !== w + ',' + h) { told = w + ',' + h; glass.style.setProperty('--w', w + 'px'); glass.style.setProperty('--h', h + 'px'); requestAnimationFrame(size); }
   // Two files at most show: the one that goes, and the one that comes in from the side.
   const p = Math.min(FILES.length - 1, Math.max(0, scrollY / H));
   let from = Math.floor(p), to = Math.ceil(p), part = p - from;
@@ -159,7 +159,7 @@ function stack() {
     if (HINTS[i]) win.append(Object.assign(document.createElement('p'), { className: 'tell', textContent: HINTS[i] }));
     card.append(raws[i], win); document.querySelector('main').before(card);
   });
-  glass.remove(); $('files').remove(); $('dots').remove(); $('steps').remove(); $('raws').remove();
+  glass.remove(); $('files').remove(); $('steps').remove(); $('raws').remove();
   document.querySelector('.what').textContent = 'Tap a file to open it.';
   $('kinds').insertAdjacentHTML('afterend', '<p class="where">Paperview runs on Windows and Linux computers, not on phones.</p>');
   requestAnimationFrame(() => size());
