@@ -1,9 +1,6 @@
 /// Settings, what's new, and the keyboard shortcuts, each in a box over the page.
 namespace paperview
 
-priv const LINE: f32 = 42.0
-priv const EDGE_IN: f32 = 16.0
-
 /// A box in the middle of the window, over all of it, as high as what's in it when `h` is 0. A click
 /// beside it does `shut`, but for one with something to answer or to lose. The keys, and Tab, stay in it.
 fn dialog(s: State, key: str, w: f32, h: f32, pad: ui.Insets, move shut: Msg, mut v: ui.View<Msg>, l: Look, inside: |mut ui.View<Msg>|) {
@@ -11,9 +8,10 @@ fn dialog(s: State, key: str, w: f32, h: f32, pad: ui.Insets, move shut: Msg, mu
         if is_modal(s) { top_keys(s, mut v) } else { sheet_keys(s, mut v) }
         let st = v.style(grown(ui.Style { bg: .Some(if s.dark { l.panel } else { l.pop }), radius: 14.0, pad: pad, shadow_blur: 40.0, shadow_dy: 8.0, shadow_alpha: 0.25, clip_children: true }, l.moves.dialog, 0.97))
         v.col("box", ui.Box { w: .Fixed { pt: snap(s, std.f32.min(w, s.win_w * 0.94)) }, h: if h > 0.0 { .Fixed { pt: snap(s, std.f32.min(h, s.win_h - 60.0)) } } else { .Hug }, style: st }) { mut v => inside(mut v) }
-        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+        // Taking the wheel here would take it from a list in the box.
+        v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
     }
-    v.on_input { move e => match e.kind { .Down { .. } if !is_modal(s) => .Send(shut.clone()), .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    v.on_input { move e => match e.kind { .Down { .. } => if is_modal(s) { .Take } else { .Send(shut.clone()) }, _ => .Pass } }
 }
 
 /// The cross at a dialog's corner, as quiet as what's said beside it.
@@ -27,42 +25,50 @@ fn dialog_head(mut v: ui.View<Msg>, title: str, l: Look, move shut: Msg) {
     }
 }
 
-priv fn about_more(s: State) -> f32 { (if s.installed { LINE } else { 0.0 }) + (if s.has_old { LINE } else { 0.0 }) }
-
-/// How many rows each group has, and the lines under them.
 priv fn clashes(s: State) -> bool { s.quick_look && s.rival != "" }
 
-priv fn first_rows(s: State) -> u64 { 2 + (if clashes(s) { 1 } else { 0 }) + (if s.linux { 0 } else { 2 }) + (if s.installed { 1 } else { 0 }) }
+priv const PREFS_W: f32 = 620.0
+priv const PREFS_IN: f32 = 30.0
 
 pub fn settings_view(s: State, mut v: ui.View<Msg>, l: Look) {
     if s.sheet is .Settings { news } && news { news_view(s, mut v, l); return }
-    let h = 34.0 + 44.0 + first_rows(s).to_f32() * LINE + 8.0 + 14.0 + 68.0 + about_more(s) + 14.0 + 28.0
-    dialog(s, "prefs", 500.0, h, ui.Insets { left: 20.0, top: 18.0, right: 20.0, bottom: 16.0 }, .Settings, mut v, l) { mut v =>
-        v.col("in", ui.Box { h: .Fill }) { mut v =>
-            v.col("top", ui.Box { h: .Fixed { pt: 44.0 }, pad: ui.Insets { left: 6.0 } }) { mut v => dialog_head(mut v, "Settings", l, .Settings) }
-            group(mut v, "one", first_rows(s).to_f32() * LINE, l) { mut v => first_group(s, mut v, l) }
-            v.spacer("gap", .Fill, .Fixed { pt: 14.0 })
-            group(mut v, "two", 60.0 + about_more(s), l) { mut v => about_group(s, mut v, l) }
-            v.spacer("under", .Fill, .Fixed { pt: 14.0 })
-            v.row("foot", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
-                quiet_word(mut v, "keys", "Shortcuts", l, .Keys)
-                v.space()
-                quiet_word(mut v, "news", "What's new", l, .News)
-                v.space()
-                quiet_word(mut v, "privacy", "Privacy", l, .Privacy)
-                v.space()
-                quiet_word(mut v, "report", "Report a problem", l, .Report)
-            }
+    let room = s.win_h - 60.0
+    let long = prefs_h(s) > room
+    dialog(s, "prefs", PREFS_W, if long { room } else { 0.0 }, ui.Insets { left: 0.0, top: 20.0, right: 0.0, bottom: 18.0 }, .Settings, mut v, l) { mut v =>
+        v.row("top", ui.Box { h: .Hug, pad: ui.Insets { left: PREFS_IN, right: PREFS_IN - 7.0, bottom: 8.0 } }) { mut v => dialog_head(mut v, "Settings", l, .Settings) }
+        if long { v.scroll("list", ui.Box { h: .Fill }) { mut v => all_settings(s, mut v, l) } } else { all_settings(s, mut v, l) }
+        if long { v.rect("under", ui.Box { h: .Fixed { pt: 1.0 / s.scale }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+        v.row("foot", ui.Box { h: .Fixed { pt: 40.0 }, align: .End, gap: 14.0, pad: ui.Insets { left: PREFS_IN - 8.0 } }) { mut v =>
+            quiet_word(mut v, "keys", "Shortcuts", l, .Keys)
+            quiet_word(mut v, "news", "What's new", l, .News)
+            quiet_word(mut v, "privacy", "Privacy", l, .Privacy)
+            quiet_word(mut v, "report", "Report a problem", l, .Report)
         }
     }
 }
 
-priv fn group(mut v: ui.View<Msg>, key: str, h: f32, l: Look, inside: |mut ui.View<Msg>|) {
-    v.col(key, ui.Box { h: .Fixed { pt: h + 8.0 }, pad: ui.Insets { left: EDGE_IN, top: 4.0, bottom: 4.0 }, style: v.style(ui.Style { bg: .Some(l.subtle), radius: 10.0 }) }) { mut v => inside(mut v) }
+/// About how high all of it is, to tell whether it has to scroll.
+priv fn prefs_h(s: State) -> f32 {
+    let h: f32 = 20.0 + 36.5 + 40.0 + 18.0 + 58.0 + 25.0 + 76.0
+    for (on, lines) in [(!s.linux, 2.0f32), (true, 2.0), (!s.linux, 2.0), (s.installed, 1.0), (s.installed, 1.0), (s.has_old, 2.0)] { if on { h += 46.0 + 19.0 * lines } }
+    h + (if clashes(s) { 22.0 } else { 0.0 })
+}
+
+priv fn all_settings(s: State, mut v: ui.View<Msg>, l: Look) {
+    v.col("all", ui.Box { h: .Hug, pad: ui.Insets { left: PREFS_IN, right: PREFS_IN } }) { mut v =>
+        first_group(s, mut v, l)
+        v.row("between", ui.Box { h: .Hug, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => v.rect("line", ui.Box { h: .Fixed { pt: 1.0 / s.scale }, style: v.style(ui.Style { bg: .Some(l.line) }) }) }
+        about_group(s, mut v, l)
+    }
 }
 
 priv fn quiet_word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
     act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), hover_bg: .Some(l.hover) }, move msg) { mut v => v.text("w", text, text_of_size(mut v, 12.5, l.muted)) }
+}
+
+/// A button beside a setting, as wide as its words need.
+priv fn soft_word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
+    act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }, ui.Style { radius: 7.0, pad: ui.Insets.xy(13.0, 0.0), bg: .Some(l.hover), hover_bg: .Some(l.active), pressed_bg: .Some(l.scroll) }, move msg) { mut v => v.text("w", text, text_of_size(mut v, 13.0, l.text)) }
 }
 
 /// A word in the colour of a link, that does something.
@@ -70,18 +76,20 @@ fn blue_word(mut v: ui.View<Msg>, key: str, text: str, l: Look, move msg: Msg) {
     act(mut v, key, .None, text, .Plain, false, ui.Box { w: .Hug, align: .Center }, ui.Style { radius: 6.0, pad: ui.Insets.xy(11.0, 5.0), hover_bg: .Some(l.hover), pressed_bg: .Some(l.active) }, move msg) { mut v => v.text("w", text, text_of_size(mut v, 13.5, l.accent)) }
 }
 
-/// `out` is how much of the group's edge the control at the end takes.
-priv fn setting(mut v: ui.View<Msg>, key: str, name: str, tip: str, out: f32, l: Look, last: |mut ui.View<Msg>|) {
-    v.row(key, ui.Box { h: .Fixed { pt: LINE }, gap: 8.0, align: .Center, pad: ui.Insets { right: EDGE_IN - out } }) { mut v =>
-        v.text("t", name, text_of_size(mut v, 13.5, l.text))
-        v.space()
-        last(mut v)
+/// What it does is always in view, as its name alone doesn't say.
+priv fn setting(mut v: ui.View<Msg>, key: str, name: str, say: str, warn: str, l: Look, last: |mut ui.View<Msg>|) {
+    v.row(key, ui.Box { h: .Hug, gap: 36.0, align: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v =>
+        v.col("says", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            v.text("t", name, strong_of(mut v, 14.5, l.text))
+            if say != "" { v.text_box("s", say, .Fill, .Hug, text_of_size(mut v, 13.5, l.muted)) }
+            if warn != "" { v.text_box("w", warn, .Fill, .Hug, text_of_size(mut v, 13.5, l.edited)) }
+        }
+        v.row("last", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => last(mut v) }
     }
-    if tip != "" { tells(mut v, tip, l) }
 }
 
 priv fn first_group(s: State, mut v: ui.View<Msg>, l: Look) {
-    setting(mut v, "theme", "Theme", "", 4.0, l) { mut v =>
+    setting(mut v, "theme", "Theme", "", "", l) { mut v =>
         v.row("pick", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(2.0, 2.0), style: v.style(ui.Style { bg: .Some(l.hover), radius: 8.0 }) }) { mut v =>
             for (i, name, text) in [(0u64, "", "System"), (1u64, "light", "Light"), (2u64, "dark", "Dark")] {
                 let on = s.theme == name
@@ -91,32 +99,30 @@ priv fn first_group(s: State, mut v: ui.View<Msg>, l: Look) {
             }
         }
     }
-    if !s.linux { setting(mut v, "look", "Quick look", "Press Space on a file in File Explorer to see it. For that, part of Paperview starts with Windows.", 0.0, l) { mut v => switch_box(mut v, "on", "Quick look", s.quick_look, l, .SwitchLook) } }
-    if clashes(s) { v.row("clash", ui.Box { h: .Fixed { pt: LINE }, align: .Center }) { mut v => v.text("t", rival_text(s.rival), text_of_size(mut v, 12.5, l.edited)) } }
-    setting(mut v, "history", "File history", "Keeps earlier versions of the documents you open and those in pinned folders, on this computer", 0.0, l) { mut v => switch_box(mut v, "on", "File history", s.history, l, .History { ask: .Switch }) }
-    if !s.linux { setting(mut v, "agents", "Agents", "Claude Code, Codex and Pi can show you files, comment on them, and see what you have open when you say \"this\". They can't change anything through Paperview.", 0.0, l) { mut v =>
+    if !s.linux { setting(mut v, "look", "Quick look", "Press Space on a file in File Explorer to see it.\nPart of Paperview then starts with Windows.", if clashes(s) { rival_text(s.rival) } else { "" }, l) { mut v => switch_box(mut v, "on", "Quick look", s.quick_look, l, .SwitchLook) } }
+    setting(mut v, "history", "File history", "Keeps earlier versions of the documents you open and those in pinned folders, on this computer.", "", l) { mut v => switch_box(mut v, "on", "File history", s.history, l, .History { ask: .Switch }) }
+    if !s.linux { setting(mut v, "agents", "Agents", "Claude Code, Codex and Pi can show you files, comment on them and see what you have open. They can't change anything through Paperview.", "", l) { mut v =>
         if s.agents.on { for i in 0..s.agents.places.len() { agent_mark(mut v, "m$i", By { key: s.agents.places[i].clone() }, 18.0, l) } }
         switch_box(mut v, "on", "Agents", s.agents.on, l, .Agents { ask: .Switch })
     } }
-    if s.installed { setting(mut v, "types", "Default app", "Pick which files Windows opens with Paperview", 8.0, l) { mut v => blue_word(mut v, "go", "Choose files…", l, .DefaultApps) } }
+    if s.installed { setting(mut v, "types", "Default app", "Pick which files Windows opens with Paperview.", "", l) { mut v => soft_word(mut v, "go", "Choose files…", l, .DefaultApps) } }
 }
 
 priv fn about_group(s: State, mut v: ui.View<Msg>, l: Look) {
-    let blue = !(s.update is .Ready { .. } || s.update is .Out { .. })
-    v.row("about", ui.Box { h: .Fixed { pt: 60.0 }, gap: 12.0, align: .Center, pad: ui.Insets { right: EDGE_IN - (if blue { 8.0 } else { 0.0 }) } }) { mut v =>
-        if !s.app_art.is_none() { v.image("i", ui.Size { w: 30.0, h: 30.0 }, s.app_art) }
+    v.row("about", ui.Box { h: .Fixed { pt: 64.0 }, gap: 14.0, align: .Center }) { mut v =>
+        if !s.app_art.is_none() { v.image("i", ui.Size { w: 36.0, h: 36.0 }, s.app_art) }
         v.col("says", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("v", "Paperview $VERSION alpha", strong_of(mut v, 13.5, l.text))
+            v.text("v", "Paperview $VERSION alpha", strong_of(mut v, 14.5, l.text))
             let say = update_text(s.update)
             if say != "" { v.text("s", cut(say, 44), text_of_size(mut v, 12.5, l.muted)) }
         }
         v.space()
         if s.update is .Ready { .. } { primary(mut v, "go", "Restart to update", l, .UpdateGo) }
         else if s.update is .Out { .. } { primary(mut v, "go", "Download page", l, .UpdateGo) }
-        else if !(s.update is .Asking) && !(s.update is .Getting { .. }) { blue_word(mut v, "ask", "Check for updates", l, .UpdateAsk) }
+        else if !(s.update is .Asking) && !(s.update is .Getting { .. }) { soft_word(mut v, "ask", "Check for updates", l, .UpdateAsk) }
     }
-    if s.installed { setting(mut v, "auto", "Automatic updates", "Checks GitHub every few hours and downloads new versions", 0.0, l) { mut v => switch_box(mut v, "on", "Automatic updates", s.auto_update, l, .SwitchUpdates) } }
-    if s.has_old { setting(mut v, "old", "Older Paperview", "Settings, signatures and earlier versions it left on this computer. Paperview has its own copies.", 8.0, l) { mut v => blue_word(mut v, "go", "Delete…", l, .DropOld) } }
+    if s.installed { setting(mut v, "auto", "Automatic updates", "Checks GitHub every few hours and downloads new versions.", "", l) { mut v => switch_box(mut v, "on", "Automatic updates", s.auto_update, l, .SwitchUpdates) } }
+    if s.has_old { setting(mut v, "old", "Older Paperview", "Settings, signatures and earlier versions it left on this computer. Paperview has its own copies.", "", l) { mut v => soft_word(mut v, "go", "Delete…", l, .DropOld) } }
 }
 
 priv fn news_view(s: State, mut v: ui.View<Msg>, l: Look) {
