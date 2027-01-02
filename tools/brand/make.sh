@@ -10,3 +10,6 @@ for look in paper black; do
     cp .work/shots/brand-$look.png docs/images/banner-$look.png
 done
 cp .work/shots/brand-link.png site/link-preview.png
+# GitHub takes this one by hand, in the repository's settings.
+SITE=$here PAGE='index.html?paper' WIDTH=1280 HEIGHT=640 tools/site-picture.sh brand wait:500 shot:github
+cp .work/shots/brand-github.png .work/github-preview.png
