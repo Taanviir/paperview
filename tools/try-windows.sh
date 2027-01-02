@@ -4,7 +4,7 @@
 #   tools/try-windows.sh ~/a.docx settings ctrl:188 wait:700 shot:1    (188 is the comma: Settings) makes .work/shots/settings-1.png
 #
 # Steps, in pixels of the window and with Windows' key numbers:
-#   wait:MS size:W,H click:X,Y double:X,Y right:X,Y middle:X,Y middrag:X,Y,X,Y hover:X,Y drag:X,Y,X,Y wheel:X,Y,DELTA pinch:X,Y,DELTA,TIMES type:TEXT
+#   wait:MS size:W,H click:X,Y double:X,Y right:X,Y middle:X,Y middrag:X,Y,X,Y hover:X,Y drag:X,Y,X,Y draw:X,Y;X,Y;... wheel:X,Y,DELTA pinch:X,Y,DELTA,TIMES type:TEXT
 #   key:N ctrl:N shift:N alt:N both:N (Ctrl+Shift) shot:NAME close
 #   lag:TEXT (Ctrl+F, then TEXT: when the window froze and when it changed, in ms)
 #   names (what a screen reader is told) windows (what's open)

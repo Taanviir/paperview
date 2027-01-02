@@ -1,6 +1,6 @@
 <a href="https://paperview.tanvirahmedanas.com/"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-black.png">
-  <img src="docs/images/banner-paper.png" alt="Paperview opens files">
+  <img src="docs/images/banner-paper.png" alt="Paperview opens files… faster than you can blink">
 </picture></a>
 
 One free app for Word documents, PDFs, Excel spreadsheets, PowerPoint slides, photos and videos, on Windows and Linux. You don't need Microsoft Office or an account.
@@ -23,7 +23,7 @@ That gets the newest version from GitHub, checks that the download is complete, 
 
 ## What it does
 
-![A Word document open in Paperview with a signature and a date on it](docs/images/document.png)
+![A Word document open in Paperview with a signature on it](docs/images/document.png)
 
 - Opens .docx, .pdf, .pptx, .xlsx, .xls, .ods, .csv, pictures (iPhone photos too), videos, music, emails, zip files, Markdown and web pages. Any other text file opens too, with its code coloured.
 - Finds files and folders by name, and words inside files, from one search (Ctrl+O). It searches folders in WSL too.
@@ -42,7 +42,7 @@ That gets the newest version from GitHub, checks that the download is complete, 
 
 | Markdown with a diagram | Your signature |
 | --- | --- |
-| ![A Markdown file with a flowchart, a table and a task list](docs/images/markdown.png) | ![The box where you draw a signature](docs/images/signature.png) |
+| ![A Markdown file with a flowchart, a table and a task list](docs/images/markdown.png) | ![The box where you draw your signature](docs/images/signature.png) |
 
 ## What it doesn't do
 
