@@ -323,6 +323,7 @@ $('start').onclick = () => { $('get-title').textContent = 'Paperview is download
 $('get').onclose = () => { $('get-title').textContent = 'Download Paperview'; $('windows-what').innerHTML = what; };
 // The README leads straight to a box.
 if (['#windows', '#linux'].includes(location.hash)) show(null, location.hash.slice(1));
+if (location.hash === '#download') show(null, linux ? 'linux' : 'windows');
 // Browsers that don't know closedby yet.
 if (!('closedBy' in HTMLDialogElement.prototype)) for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', (e) => {
   if (e.target !== d) return;
